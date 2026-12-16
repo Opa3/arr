@@ -6,6 +6,7 @@ Für alle, die an `arr` selbst arbeiten. Wer es nur benutzen will, braucht [die 
 
 ```
 bin/arr                  Einstieg (stellt src/ in den Suchpfad, ruft arrcli.cli.main)
+get.sh                   holt arr (git clone/pull) und ruft install.sh: der Einzeiler
 install.sh               richtet den Befehl `arr` ein und ruft `arr install`
 src/arrcli/
   catalog.py             Dienste (Image, Port, Ordner …) und Pakete: die einzige Liste
@@ -14,6 +15,8 @@ src/arrcli/
   envfile.py             .env lesen und schreiben (Anführungszeichen, Rechte 0600)
   prepare.py             Ordner, Besitzer, Zeitzone, Standardwerte für .env
   install.py, commands.py, cli.py   die Befehle
+  vpn.py                 `arr vpn`: Zustand, Prüfung, Start/Stopp, Einstellung von gluetun
+  custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
   docker.py              alles, was `docker` aufruft (eine Klasse, in Tests ersetzbar)
   http.py                kleiner JSON-Client auf urllib; maskiert Schlüssel in Fehlern
   connect/keys.py        API-Keys und Ports aus den Dateien der Dienste lesen
@@ -40,7 +43,7 @@ Regeln, die der Aufbau durchsetzt:
 ```bash
 pip install -e '.[dev]'          # pytest, ruff, shellcheck-py
 ruff check src tests && ruff format --check src tests
-shellcheck -x install.sh
+shellcheck -x install.sh get.sh
 pytest
 ```
 
@@ -52,7 +55,8 @@ docker build --target check --build-arg PYTHON_IMAGE=python:3.9-slim .    # ält
 ```
 
 Die Tests rufen `docker compose config` für jede sinnvolle Paket-Kombination auf (ohne Docker-Dienst;
-sie werden übersprungen, wenn `docker compose` fehlt) und sprechen mit Nachbauten von AudioARR und
+sie werden übersprungen, wenn `docker compose` fehlt; die Tests von `get.sh` brauchen `git` und
+laufen gegen ein lokales Repository) und sprechen mit Nachbauten von AudioARR und
 Filmarr (`tests/fakes.py`), die der Dokumentation der Apps folgen: Ersteinrichtung mit `setup code`,
 API-Key mit CSRF, Einstellungen, Verbindungen.
 
@@ -87,7 +91,17 @@ Server probiert (Probebetrieb):
 - Jellyfins Datenbank als Quelle für den API-Schlüssel (Tabelle `ApiKeys` aus der Dokumentation und
   den Quellen, nicht an mehreren Versionen geprüft)
 - der qBittorrent-Zugang aus dem vorläufigen Passwort und die `host_whitelist` von SABnzbd
-- gluetun mit einem echten Anbieter, auch der HTTP-Proxy für AudioARR
+- gluetun mit einem echten Anbieter, auch der HTTP-Proxy für AudioARR, der weitergeleitete Port
+  (`arr vpn status` liest ihn aus `/tmp/gluetun/forwarded_port`, nicht an einer echten gluetun-
+  Version geprüft) und die Umgebung des laufenden Containers in `arr vpn config`
+- Mousehole: das Image `tmmrtn/mousehole`, sein Zustandsordner (`MOUSEHOLE_STATE_DIR_PATH`, hier
+  `/var/lib/mousehole`), der Lauf als `PUID:PGID`, die Anmeldung mit `MOUSEHOLE_AUTH_PASSWORD`, die
+  Liste `MOUSEHOLE_ALLOWED_HOSTS` und der Lauf im Tunnel. Die Angaben stammen aus der Beschreibung
+  des Images auf Docker Hub, nicht aus einem Lauf
+- `get.sh` gegen das echte GitHub (die Tests laufen gegen ein lokales Repository und einen
+  nachgebauten `git`), und die Abfrage des Tokens im Terminal
+- `docker login ghcr.io` aus `arr install` mit einem echten Token
+- die Merkdatei `/etc/arr/home` auf einem echten System (nicht schreibbar, anderer Benutzer)
 - SearXNG mit eingebetteter Konfiguration (`configs:` braucht Docker Compose ab 2.23.1)
 
 Nicht gebaut, bewusst: die Verknüpfung der Dienste untereinander (Radarr und Sonarr mit Prowlarr und

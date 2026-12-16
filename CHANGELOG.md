@@ -15,3 +15,17 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   Apps; die Apps untereinander verbinden. Auch für ein vorhandenes System wie YAMS.
 - `install.sh` richtet den Befehl `arr` ein und installiert auf Wunsch Docker.
 - VPN über gluetun für qBittorrent und Prowlarr.
+- `get.sh`: ein Befehl, der `arr` holt und die Einrichtung startet (`curl … | sudo bash`); holt
+  auch ein privates Repository mit `GITHUB_TOKEN`.
+- `arr install` fragt nach dem Ordner von `arr` und dem Medienordner (mit Vorschlägen, Hinweis zum
+  freien Platz und einer Zusammenfassung vor dem Schreiben); ein anderer Ordner als `/opt/arr` wird
+  in `/etc/arr/home` gemerkt. Die Anmeldung bei `ghcr.io` fragt GitHub-Name und Token (ohne Echo)
+  oder liest `ARR_GHCR_USER` und `ARR_GHCR_TOKEN`.
+- `arr vpn status | check | start | stop | restart | logs | config | set`; `arr vpn config` zeigt
+  die Einstellung von gluetun und vergleicht sie mit dem laufenden Container.
+- `arr config list | get | set | unset | apply`: Einstellungen und Geheimnisse zentral in `.env`;
+  Geheimnisse werden ohne Echo oder über die Standardeingabe gesetzt und nie angezeigt.
+- Paket `mam` mit [Mousehole](https://hub.docker.com/r/tmmrtn/mousehole) für MyAnonamouse, im VPN-Tunnel.
+- `arr custom list | edit | example`: eigene Dienste in `compose.custom.yaml`; `arr start` & Co.
+  kennen ihre Namen.
+- `arr self-update` nutzt `GITHUB_TOKEN` für ein privates Repository.
