@@ -1,10 +1,13 @@
 # Anleitung: arr einrichten und betreiben
 
 `arr` richtet auf einem Linux-Server in einem Rutsch ein, was man für Hörbücher, Filme und Serien
-braucht: die Dienste laufen als Docker-Container, die Dateien dafür schreibt `arr` selbst, und
-AudioARR und Filmarr bekommen die API-Keys der anderen Dienste eingetragen, ohne dass du sie
-abtippst. Das Vorbild ist [YAMS](https://yams.media): ein Installer und ein Befehl, der alles
-starten, stoppen und aktualisieren kann.
+braucht: die Dienste laufen als Docker-Container, die Dateien dafür schreibt `arr` selbst, und ein
+Befehl startet, stoppt und aktualisiert alles. Das Vorbild ist [YAMS](https://yams.media).
+
+**AudioARR und Filmarr** sind zwei eigene Apps des Autors, deren Images privat sind. Sie sind
+Pakete für sich (`audioarr`, `filmarr`): wer Zugang zu den Images hat, nimmt sie dazu, und `arr`
+trägt ihnen dann die API-Keys der anderen Dienste ein, ohne dass du sie abtippst. Alles andere in
+dieser Anleitung gilt ohne sie.
 
 Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetzungen),
 [Installieren](#2-installieren), [Pakete und Dienste](#3-pakete-und-dienste),
@@ -24,8 +27,8 @@ Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetz
   es mit dem offiziellen Skript von get.docker.com zu installieren.
 - Python 3.9 oder neuer und `git` (bei Debian 11 und Ubuntu 22.04 oder neuer schon dabei). `arr`
   braucht sonst nichts: keine Pakete aus dem Netz, keine virtuelle Umgebung.
-- Zum Laden der Images von AudioARR und Filmarr eine Anmeldung bei `ghcr.io`: die beiden Images
-  liegen in einer privaten Registry. Ein GitHub-Token mit dem Recht `read:packages` reicht
+- **Nur für die Pakete `audioarr` und `filmarr`**: eine Anmeldung bei `ghcr.io`, denn die beiden
+  Images liegen in einer privaten Registry. Ein GitHub-Token mit dem Recht `read:packages` reicht
   ([Token anlegen](https://github.com/settings/tokens)). `arr install` fragt danach, wenn die
   Anmeldung fehlt: nach dem GitHub-Namen und dem Token (die Eingabe bleibt unsichtbar), und ruft
   damit `docker login` auf. Das Token geht über die Standardeingabe an Docker, steht nie in einer
@@ -52,27 +55,27 @@ curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash
 Befehl `arr` ein und startet `arr install`. Alles hinter `bash -s --` geht an `arr install`, zum
 Beispiel `… | sudo bash -s -- --packages audiobooks,movies -y`.
 
-**Solange das Repository privat ist**, geht die Adresse oben nicht (GitHub verlangt eine
-Anmeldung). Dann mit einem Zugang auschecken (Name und Token als Passwort, SSH-Schlüssel oder
-`gh auth login`) und das Skript starten:
+**Erst lesen, dann ausführen** (ein Skript aus dem Netz mit `sudo` zu starten, ist immer ein
+Vertrauensvorschuss): das Repository holen, `get.sh` und `install.sh` ansehen, dann starten:
 
 ```bash
 git clone https://github.com/Opa3/arr.git /opt/arr-cli
 sudo /opt/arr-cli/install.sh
 ```
 
-`get.sh` kann auch ein privates Repository holen, wenn ein GitHub-Token mit Leserecht in
-`GITHUB_TOKEN` steht (oder es danach fragt, wenn ein Terminal da ist; die Eingabe bleibt
-unsichtbar). Das Token geht nur über die Umgebung an `git`, nie in eine Befehlszeile und nie in
-`.git/config`. `arr self-update` nutzt `GITHUB_TOKEN` genauso.
+Liegt `arr` bei dir in einem privaten Repository (ein eigener Fork), holt `get.sh` es mit einem
+GitHub-Token mit Leserecht in `GITHUB_TOKEN` (oder fragt danach, wenn ein Terminal da ist; die
+Eingabe bleibt unsichtbar), und `ARR_REPO` nennt die Adresse. Das Token geht nur über die Umgebung
+an `git`, nie in eine Befehlszeile und nie in `.git/config`. `arr self-update` nutzt
+`GITHUB_TOKEN` genauso.
 
 `install.sh` prüft Python und Docker, legt den Befehl `arr` an (`/usr/local/bin/arr`, zeigt auf den
 Ordner von `arr`) und startet `arr install`. Das fragt:
 
 ```
 Was soll installiert werden?
-  1) [ ] audiobooks: Audiobookshelf und AudioARR, dazu Prowlarr und qBittorrent
-  2) [ ] movies: Radarr, Jellyfin, Bazarr und Filmarr, dazu Prowlarr und qBittorrent
+  1) [ ] audiobooks: Audiobookshelf, dazu Prowlarr und qBittorrent
+  2) [ ] movies: Radarr, Jellyfin und Bazarr, dazu Prowlarr und qBittorrent
   ...
 Nummern mit Komma, Enter für die Vorauswahl:
 
@@ -100,7 +103,7 @@ Ohne Fragen, zum Beispiel für ein Skript:
 
 ```bash
 sudo ./install.sh -y --packages audiobooks,movies,series,requests \
-     --media-dir /srv/media --user elias --tz Europe/Berlin
+     --media-dir /srv/media --user media --tz Europe/Berlin
 ```
 
 Ohne Terminal oder mit `-y` gelten die Vorschläge (`/opt/arr`, `/srv/media`), sofern nichts
@@ -114,9 +117,9 @@ Was dabei passiert:
    Konfigurationsordner unter `/opt/arr/config`) und gibt die neuen Ordner dem Benutzer, der in
    `PUID:PGID` steht. Ordner, die es schon gibt, fasst es nicht an.
 3. Es lässt Docker Compose die erzeugte Datei prüfen und lädt die Images.
-4. Es startet alles, wartet, bis die Container laufen, und **trägt die API-Keys ein**: zuerst
-   Admin-Zugang und API-Key für AudioARR und Filmarr (siehe [verbinden.md](verbinden.md)), dann die
-   Schlüssel von Radarr, Sonarr, Prowlarr … dort hinein.
+4. Es startet alles und wartet, bis die Container laufen. Sind AudioARR oder Filmarr dabei,
+   **trägt es die API-Keys ein**: zuerst Admin-Zugang und API-Key für die beiden Apps (siehe
+   [verbinden.md](verbinden.md)), dann die Schlüssel von Radarr, Sonarr, Prowlarr … dort hinein.
 5. Am Ende stehen alle Adressen im Terminal, und was danach von Hand bleibt.
 
 Nur Dateien schreiben und noch nicht starten: `--no-start`. Nicht verbinden: `--no-connect`.
@@ -143,14 +146,16 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 
 | Paket | Dienste | Hinweis |
 |---|---|---|
-| `audiobooks` | Audiobookshelf, AudioARR, Prowlarr, qBittorrent | alles rund um Hörbücher |
-| `movies` | Radarr, Jellyfin, Bazarr, Filmarr, Prowlarr, qBittorrent | alles rund um Filme |
-| `series` | Sonarr, Jellyfin, Bazarr, Filmarr, Prowlarr, qBittorrent | alles rund um Serien |
+| `audiobooks` | Audiobookshelf, Prowlarr, qBittorrent | alles rund um Hörbücher |
+| `movies` | Radarr, Jellyfin, Bazarr, Prowlarr, qBittorrent | alles rund um Filme |
+| `series` | Sonarr, Jellyfin, Bazarr, Prowlarr, qBittorrent | alles rund um Serien |
+| `audioarr` | AudioARR | eigene App des Autors, **privates Image** (`ghcr.io`-Anmeldung nötig); braucht `audiobooks` |
+| `filmarr` | Filmarr | eigene App des Autors, **privates Image**; braucht `movies` oder `series` |
 | `requests` | Seerr | Anfragen von Leuten; braucht `movies` oder `series` |
 | `usenet` | SABnzbd | zweiter Weg zum Laden, neben Torrents |
 | `vpn` | gluetun | schickt qBittorrent, Prowlarr und Mousehole durchs VPN, siehe [VPN](#5-vpn-und-myanonamouse) |
 | `mam` | Mousehole | hält die Adresse bei MyAnonamouse aktuell; braucht `audiobooks` |
-| `websearch` | SearXNG | Websuche für die KI-Hilfen von AudioARR; braucht `audiobooks` |
+| `websearch` | SearXNG | Websuche für die KI-Hilfen von AudioARR; braucht `audioarr` |
 
 Einzelne Dienste weglassen: `--without filmarr` beim Installieren, später `arr remove filmarr`.
 Einen einzelnen Dienst dazunehmen geht auch: `arr add sabnzbd`. `arr packages` und `arr services`
@@ -170,8 +175,8 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 
 Alle Container hängen in einem Docker-Netz `arr_network` (Vorgabe `172.29.60.0/24`, in `.env`
 unter `ARR_SUBNET` änderbar) und sind dort unter ihrem Namen erreichbar: AudioARR spricht Radarr
-als `http://radarr:7878` an. Die Images kommen von LinuxServer.io (`:latest`), AudioARR und
-Filmarr von `ghcr.io/opa3/…` in der Version aus `.env`.
+als `http://radarr:7878` an. Die Images kommen von den Projekten selbst oder von LinuxServer.io
+(`:latest`); AudioARR und Filmarr (privat) von `ghcr.io/opa3/…` in der Version aus `.env`.
 
 ## 4. Befehle
 
@@ -278,9 +283,10 @@ arr add mam        # bei der Installation: --packages audiobooks,vpn,mam
 
 ## 6. Nach der Installation: was von Hand bleibt
 
-`arr` richtet die Dienste ein und verbindet **AudioARR und Filmarr** mit ihnen. Was in den Diensten
-selbst zu entscheiden ist (Benutzer, Indexer, Bibliotheken), macht es nicht für dich. In dieser
-Reihenfolge geht es am glattesten:
+`arr` richtet die Dienste ein (und verbindet **AudioARR und Filmarr** mit ihnen, wenn sie dabei
+sind). Was in den Diensten selbst zu entscheiden ist (Benutzer, Indexer, Bibliotheken), macht es
+nicht für dich. In dieser Reihenfolge geht es am glattesten (die Schritte zu AudioARR und Filmarr
+sind nur für die, die sie installiert haben):
 
 1. **Audiobookshelf** (`:13378`): beim ersten Öffnen das Root-Konto anlegen, eine Bibliothek vom Typ
    „Hörbücher“ mit dem Ordner `/data/books` erstellen, dann einen API-Schlüssel des Admin-Kontos holen
@@ -374,7 +380,7 @@ auch eigene Zeilen).
 **Die Dienste von Drittanbietern** (Radarr, Jellyfin …) laufen auf `:latest`: `arr update` lädt
 neue Images und startet neu. `arr pull` lädt nur vor, ohne etwas zu ändern.
 
-**AudioARR und Filmarr** haben feste Versionen in `.env`, damit ein Update nicht überrascht. Neue
+**AudioARR und Filmarr** (wenn installiert) haben feste Versionen in `.env`, damit ein Update nicht überrascht. Neue
 Versionen stehen in deren Änderungsprotokoll, und manche bauen die Datenbank um. Deshalb erst
 sichern, dann stellen:
 
@@ -387,17 +393,18 @@ arr update --audioarr 0.13.0 --filmarr 0.4.0
 Jellyfins Zwischenspeicher in ein `.tar.gz` (nur für den Besitzer lesbar: **es enthält Passwörter
 und API-Keys**) und startet wieder. `--hot` sichert, ohne zu stoppen. Die Medien sichert das nicht.
 
-**arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`; ist das Repository privat, gibst du `GITHUB_TOKEN` mit, siehe [Installieren](#2-installieren)), oder mit `get.sh` noch einmal. Die neue Version schreibt
+**arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`; liegt es in einem privaten Fork, gibst du `GITHUB_TOKEN` mit, siehe [Installieren](#2-installieren)), oder mit `get.sh` noch einmal. Die neue Version schreibt
 `compose.yaml` beim nächsten Lauf neu; deine `.env` und `compose.custom.yaml` bleiben.
 
 ## 10. arr neben YAMS oder mit einem vorhandenen System
 
-**Vorhandenes YAMS (oder ein anderes System) behalten und nur die Schlüssel eintragen:**
-AudioARR und Filmarr laufen schon, die anderen Dienste liegen in einem YAMS-Ordner. Dann liest
+**Vorhandenes YAMS (oder ein anderes System) behalten und nur die Schlüssel eintragen** (für
+Leute mit AudioARR und Filmarr): beide Apps laufen schon, die anderen Dienste liegen in einem
+YAMS-Ordner. Dann liest
 `arr connect` direkt aus dessen Konfigurationsordnern:
 
 ```bash
-arr connect --config-root /opt/yams/config --host-ip 10.10.70.100
+arr connect --config-root /opt/yams/config --host-ip 192.168.1.20
 ```
 
 Die Adressen der Dienste sind dann `http://<Server-IP>:<Port>` (`--address host`), weil AudioARR
@@ -430,7 +437,7 @@ YAMS und sichert vorher beides.
 | gluetun kommt nicht hoch (`unhealthy`) | `arr vpn logs`: meistens stimmen Anbieter, Schlüssel oder Adresse nicht. `arr config set WIREGUARD_PRIVATE_KEY`, `arr vpn set --provider …`, dann `arr config apply`. |
 | Mousehole lässt sich im Browser nicht öffnen oder sagt, der Host sei nicht erlaubt | der Name oder die IP, mit der du es aufrufst, steht nicht in `MOUSEHOLE_ALLOWED_HOSTS`: `arr config set MOUSEHOLE_ALLOWED_HOSTS "localhost,…"`, `arr config apply`. Das Passwort zeigt `arr credentials`. |
 | Mousehole meldet, MAM kenne die Sitzung nicht | der MAM-Cookie fehlt oder gehört zu einer anderen Adresse: bei MAM eine neue Sitzung für die Adresse im Tunnel anlegen (`arr vpn status` zeigt sie) und den Cookie in Mousehole eintragen. |
-| `arr self-update` scheitert beim Holen | das Repository ist privat: `GITHUB_TOKEN` (Leserecht) in der Umgebung, oder `get.sh` noch einmal ausführen. |
+| `arr self-update` scheitert beim Holen | ist `arr` bei dir ein privater Fork: `GITHUB_TOKEN` (Leserecht) in der Umgebung, oder `get.sh` noch einmal ausführen. Sonst: Netz und lokale Änderungen im Ordner von `arr` prüfen. |
 | Nichts geht, weil `.env` kaputt ist | `arr config regenerate` meldet, was fehlt. Eine Sicherung davon liegt in jeder `arr backup`-Datei. |
 
 Hilft das nicht: `arr logs <Dienst>` und `arr status` zeigen mehr, und die Ausgabe von

@@ -29,3 +29,15 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 - `arr custom list | edit | example`: eigene Dienste in `compose.custom.yaml`; `arr start` & Co.
   kennen ihre Namen.
 - `arr self-update` nutzt `GITHUB_TOKEN` für ein privates Repository.
+
+### Geändert
+
+- AudioARR und Filmarr sind Pakete für sich (`audioarr`, `filmarr`). Ihre Images sind privat; die
+  Pakete `audiobooks`, `movies` und `series` laufen ohne sie und ohne Anmeldung bei `ghcr.io`.
+  `websearch` braucht jetzt `audioarr`. Eine `arr.json` aus der Zeit davor wird beim Lesen
+  ergänzt, damit nichts verschwindet. `arr connect` sagt, wenn keine der beiden Apps da ist,
+  dass es nichts zu verbinden gibt.
+- Fehlt die Zeitzone auf dem Server, nimmt `arr` UTC (vorher Europe/Berlin).
+- Die Abschlussmeldung von `arr install` und `arr remove` nennt nur, was zur Auswahl passt;
+  `arr remove` nennt bei Abhängigkeiten, was mit entfernt werden muss.
+- CI läuft nur auf GitHub-Runnern (das Repository ist öffentlich).

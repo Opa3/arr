@@ -60,7 +60,7 @@ def detect_timezone() -> str:
             return link.split("zoneinfo/", 1)[1]
     except OSError:
         pass
-    return "Europe/Berlin"
+    return "UTC"
 
 
 def detect_owner(username: str = "") -> Tuple[str, int, int]:
@@ -97,9 +97,11 @@ def default_env(
         "MEDIA_ROOT": media_dir,
         "CONFIG_ROOT": str(home.path / "config"),
         "ARR_SUBNET": DEFAULT_SUBNET,
-        "AUDIOARR_VERSION": AUDIOARR_VERSION,
-        "FILMARR_VERSION": FILMARR_VERSION,
     }
+    if "audioarr" in state.services():
+        defaults["AUDIOARR_VERSION"] = AUDIOARR_VERSION
+    if "filmarr" in state.services():
+        defaults["FILMARR_VERSION"] = FILMARR_VERSION
     for key, value in defaults.items():
         values.setdefault(key, value)
     if "searxng" in state.services():

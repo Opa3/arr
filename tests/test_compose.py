@@ -185,10 +185,14 @@ def _combinations() -> List[List[str]]:
     combos: List[List[str]] = []
     for size in range(1, len(media) + 1):
         for picked in itertools.combinations(media, size):
+            apps = (["audioarr"] if "audiobooks" in picked else []) + (
+                ["filmarr"] if {"movies", "series"} & set(picked) else []
+            )
             combos.append(list(picked))
-            combos.append(list(picked) + extras)
+            combos.append(list(picked) + apps)
+            combos.append(list(picked) + apps + extras)
             if "audiobooks" in picked:
-                combos.append(list(picked) + extras + ["mam"])
+                combos.append(list(picked) + apps + extras + ["mam"])
     combos.append(["audiobooks", "vpn"])
     combos.append(["audiobooks", "mam"])
     combos.append(["audiobooks", "vpn", "mam"])

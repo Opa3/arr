@@ -8,7 +8,7 @@
 #
 #   curl -fsSL .../get.sh | sudo bash -s -- --packages audiobooks,movies -y
 #
-# While the repository is private, GitHub wants a token with read access to it. Give it as
+# If the repository is private (your own fork, say), GitHub wants a token with read access. Give it as
 # GITHUB_TOKEN (or ARR_GITHUB_TOKEN) in the environment, or let this script ask for it. The
 # token is handed to git through the environment, never put on a command line and never stored
 # in the checkout (`.git/config` keeps the plain URL).
@@ -78,7 +78,7 @@ if ! fetch 2>/dev/null; then
   # Most likely a private repository: ask once for a token, then try again.
   if [ -z "$TOKEN" ] && [ "$HAVE_TTY" -eq 1 ]; then
     say "Das Repository ist nicht ohne Anmeldung erreichbar (privat?)."
-    say "Gebraucht wird ein GitHub-Token mit Lese-Recht auf Opa3/arr (Eingabe bleibt unsichtbar)."
+    say "Gebraucht wird ein GitHub-Token mit Lese-Recht auf $REPO (Eingabe bleibt unsichtbar)."
     read -r -s -p "GitHub-Token: " TOKEN </dev/tty
     printf '\n'
   fi

@@ -31,14 +31,31 @@ def test_container_name_is_the_service_name() -> None:
 
 def test_audiobooks_package_content() -> None:
     selection = Selection(["audiobooks"])
-    assert selection.services() == ["audioarr", "audiobookshelf", "prowlarr", "qbittorrent"]
+    assert selection.services() == ["audiobookshelf", "prowlarr", "qbittorrent"]
+    both = Selection(["audiobooks", "audioarr"])
+    assert both.services() == ["audioarr", "audiobookshelf", "prowlarr", "qbittorrent"]
+
+
+def test_only_the_app_packages_need_a_login_to_a_private_registry() -> None:
+    # Anyone can install every package but `audioarr` and `filmarr` without an account.
+    for name, package in PACKAGES.items():
+        private = [s for s in package.services if SERVICES[s].private_image]
+        assert bool(private) == (name in ("audioarr", "filmarr")), name
+
+
+def test_the_apps_need_their_media_packages() -> None:
+    assert Selection(["audioarr"]).problems()
+    assert Selection(["audiobooks", "filmarr"]).problems()
+    assert not Selection(["audiobooks", "audioarr"]).problems()
+    assert not Selection(["series", "filmarr"]).problems()
 
 
 def test_shared_services_appear_once() -> None:
     selection = Selection(["movies", "series"])
     names = selection.services()
     assert len(names) == len(set(names))
-    assert {"radarr", "sonarr", "jellyfin", "filmarr", "bazarr"} <= set(names)
+    assert {"radarr", "sonarr", "jellyfin", "bazarr"} <= set(names)
+    assert "filmarr" not in names
 
 
 def test_services_off_and_on() -> None:
@@ -60,9 +77,10 @@ def test_requests_need_movies_or_series() -> None:
     assert not Selection(["requests", "movies"]).problems()
 
 
-def test_websearch_needs_audiobooks() -> None:
+def test_websearch_needs_audioarr() -> None:
     assert Selection(["websearch", "movies"]).problems()
-    assert not Selection(["websearch", "audiobooks"]).problems()
+    assert Selection(["websearch", "audiobooks"]).problems()
+    assert not Selection(["websearch", "audiobooks", "audioarr"]).problems()
 
 
 def test_resolve_orders_and_dedups() -> None:

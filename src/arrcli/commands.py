@@ -247,11 +247,26 @@ def _final(ctx: Context, state: State) -> None:
         c.say("  " + line)
     c.say("")
     c.say("Was von Hand bleibt (Einzelheiten: docs/anleitung.md, „Nach der Installation“):")
-    todo = [
-        "Jellyfin und Audiobookshelf beim ersten Öffnen einrichten (Benutzer, Bibliotheken)",
-        "Indexer in Prowlarr eintragen, Radarr und Sonarr mit Prowlarr und qBittorrent verbinden",
-        "Seerr mit Jellyfin verbinden, in AudioARR und Filmarr die Anmeldung (Keycloak) einrichten",
-    ]
+    services = state.services()
+    todo = []
+    first_open = [SERVICES[n].title for n in ("jellyfin", "audiobookshelf") if n in services]
+    if first_open:
+        todo.append(
+            f"{' und '.join(first_open)} beim ersten Öffnen einrichten (Benutzer, Bibliotheken)"
+        )
+    todo.append(
+        "Indexer in Prowlarr eintragen"
+        + (
+            ", Radarr und Sonarr mit Prowlarr und qBittorrent verbinden"
+            if "radarr" in services or "sonarr" in services
+            else ""
+        )
+    )
+    if "seerr" in services:
+        todo.append("Seerr mit Jellyfin verbinden")
+    apps = [SERVICES[n].title for n in ("audioarr", "filmarr") if n in services]
+    if apps:
+        todo.append(f"in {' und '.join(apps)} die Anmeldung (zum Beispiel Keycloak) einrichten")
     if "mousehole" in state.services():
         todo.append(
             f"Mousehole öffnen (http://{ip}:5010, Passwort: arr credentials) und den "
@@ -334,9 +349,14 @@ def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
     for name, key in (("audioarr", "AUDIOARR_VERSION"), ("filmarr", "FILMARR_VERSION")):
         if name in state.services():
             c.say(f"{SERVICES[name].title}: {env.get(key)}")
+    apps = [SERVICES[n].title for n in ("audioarr", "filmarr") if n in state.services()]
     c.warn(
-        "Neue Versionen können Daten umbauen. Vorher sichern: arr backup <Ordner>. "
-        "Die Hinweise zu den Versionen stehen im CHANGELOG von AudioARR und Filmarr."
+        "Neue Versionen können Daten umbauen. Vorher sichern: arr backup <Ordner>."
+        + (
+            f" Die Hinweise zu den Versionen stehen im CHANGELOG von {' und '.join(apps)}."
+            if apps
+            else ""
+        )
     )
     if not c.confirm("Jetzt alle Container aktualisieren?", default=False):
         c.say("Abgebrochen.")
@@ -526,7 +546,16 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
                 state.services_off.append(name)
     problems = state.selection().problems()
     if problems:
-        raise UserError(" ".join(problems))
+        left_over = [
+            p
+            for p in state.packages
+            if PACKAGES[p].needs_one_of
+            and not any(n in state.packages for n in PACKAGES[p].needs_one_of)
+        ]
+        hint = (
+            f" Zusammen entfernen: arr remove {' '.join(a.names + left_over)}" if left_over else ""
+        )
+        raise UserError(" ".join(problems) + hint)
     gone = [n for n in before if n not in state.services()]
     if not gone:
         c.say("Nichts zu entfernen (die Dienste gehören noch zu anderen Paketen).")
@@ -726,6 +755,12 @@ def _options(a: argparse.Namespace, base: wire.Options) -> wire.Options:
 
 
 def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
+    if not _wanted_apps(state.services(), a):
+        ctx.console.say(
+            "AudioARR und Filmarr sind nicht eingerichtet, es gibt nichts zu verbinden. "
+            "Dazunehmen: arr add audioarr filmarr (die Images sind privat)."
+        )
+        return 0
     store = wire.SecretStore(ctx.home.secrets, ctx.home.save_secrets)
     config_root = Path(a.config_root or env.get("CONFIG_ROOT") or ctx.home.path / "config")
     options = _options(
@@ -904,8 +939,8 @@ def cmd_self_update(ctx: Context, a: argparse.Namespace) -> int:
     )
     if result.returncode != 0:
         raise UserError(
-            "`git pull` ist fehlgeschlagen (lokale Änderungen oder kein Zugriff). Ist das "
-            "Repository privat: GITHUB_TOKEN setzen oder get.sh noch einmal ausführen."
+            "`git pull` ist fehlgeschlagen (lokale Änderungen oder kein Zugriff). Liegt arr in "
+            "einem privaten Fork: GITHUB_TOKEN setzen oder get.sh noch einmal ausführen."
         )
     ctx.console.ok("arr ist aktuell. Die Versionen der Dienste ändert das nicht (arr update).")
     return 0
