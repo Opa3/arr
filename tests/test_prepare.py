@@ -22,6 +22,16 @@ def test_default_env_keeps_what_is_there(tmp_path: Path) -> None:
     assert "SEARXNG_SECRET" not in env and "VPN_PORT_FORWARDING" not in env
 
 
+def test_versions_of_the_apps_are_only_written_for_installed_apps(tmp_path: Path) -> None:
+    plain = prepare.default_env(
+        State(packages=["audiobooks"]), Home(tmp_path), {}, "/m", 1, 1, "UTC"
+    )
+    assert "AUDIOARR_VERSION" not in plain and "FILMARR_VERSION" not in plain
+    both = State(packages=["audiobooks", "movies", "audioarr", "filmarr"])
+    env = prepare.default_env(both, Home(tmp_path), {}, "/m", 1, 1, "UTC")
+    assert env["AUDIOARR_VERSION"] and env["FILMARR_VERSION"]
+
+
 def test_default_env_makes_secrets_only_once(tmp_path: Path) -> None:
     state = State(packages=["audiobooks", "websearch"])
     first = prepare.default_env(state, Home(tmp_path), {}, "/m", 1, 1, "UTC")

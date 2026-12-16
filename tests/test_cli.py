@@ -85,7 +85,9 @@ def run(home: Path, *args: str) -> int:
     return main(["--home", str(home), *args])
 
 
-def install(home: Path, tmp_path: Path, packages: str = "audiobooks,movies", *more: str) -> int:
+def install(
+    home: Path, tmp_path: Path, packages: str = "audiobooks,movies,audioarr,filmarr", *more: str
+) -> int:
     return run(
         home, "-y", "install", "--packages", packages, "--no-start",
         "--media-dir", str(tmp_path / "media"), *COMMON, *more,
@@ -144,7 +146,7 @@ def test_install_writes_everything_without_starting(
 ) -> None:
     assert install(home, tmp_path) == 0
 
-    assert state(home)["packages"] == ["audiobooks", "movies"]
+    assert state(home)["packages"] == ["audiobooks", "movies", "audioarr", "filmarr"]
     env = envfile.read(home / ".env")
     assert env["MEDIA_ROOT"] == str(tmp_path / "media")
     assert env["CONFIG_ROOT"] == str(home / "config")
@@ -229,7 +231,7 @@ def test_vpn_install_needs_a_key_and_keeps_it_out_of_compose(
 
 
 def test_searxng_secret_is_generated(home: Path, tmp_path: Path, calls: Calls) -> None:
-    assert install(home, tmp_path, "audiobooks,websearch") == 0
+    assert install(home, tmp_path, "audiobooks,audioarr,websearch") == 0
     assert len(envfile.read(home / ".env")["SEARXNG_SECRET"]) == 64
 
 
@@ -244,7 +246,7 @@ def test_install_with_start_pulls_and_starts(
         "audioarr",  # everything running at once
     ]
     code = run(
-        home, "-y", "install", "--packages", "audiobooks", "--no-connect",
+        home, "-y", "install", "--packages", "audiobooks,audioarr", "--no-connect",
         "--media-dir", str(tmp_path / "media"), *COMMON,
     )  # fmt: skip
     assert code == 0
@@ -352,7 +354,9 @@ def test_add_a_package(installed: Path, calls: Calls) -> None:
     assert run(installed, "-y", "add", "series") == 0
     assert "sonarr" in (installed / "compose.yaml").read_text()
     assert (installed / "config" / "sonarr").is_dir()
-    assert state(installed)["packages"] == ["audiobooks", "movies", "series"]
+    assert state(installed)["packages"] == [
+        "audiobooks", "movies", "series", "audioarr", "filmarr",
+    ]  # fmt: skip
     assert calls.compose[0] == ("pull", "sonarr")
     assert ("up", "-d") in calls.compose
 
@@ -381,7 +385,7 @@ def test_add_vpn_asks_for_the_key(
 def test_add_refuses_a_package_that_cannot_work(
     installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert run(installed, "-y", "remove", "movies") == 0
+    assert run(installed, "-y", "remove", "movies", "filmarr") == 0
     calls.compose.clear()
     assert run(installed, "-y", "add", "requests") == 1  # needs movies or series
     assert "braucht" in capsys.readouterr().err
@@ -389,14 +393,18 @@ def test_add_refuses_a_package_that_cannot_work(
     assert calls.compose == []
 
 
-def test_remove_a_service_and_a_package(installed: Path, calls: Calls) -> None:
+def test_remove_a_service_and_a_package(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
     assert run(installed, "-y", "remove", "bazarr") == 0
     assert "bazarr" not in (installed / "compose.yaml").read_text()
     assert state(installed)["services_off"] == ["bazarr"]
     assert calls.compose[-1] == ("up", "-d", "--remove-orphans")
     assert (installed / "config" / "bazarr").is_dir()  # settings stay
 
-    assert run(installed, "-y", "remove", "movies") == 0
+    assert run(installed, "-y", "remove", "movies") == 1  # Filmarr would be left without films
+    assert "arr remove movies filmarr" in capsys.readouterr().err
+    assert run(installed, "-y", "remove", "movies", "filmarr") == 0
     text = (installed / "compose.yaml").read_text()
     assert "radarr" not in text and "filmarr" not in text
     assert "audioarr" in text and "qbittorrent" in text  # still needed by audiobooks
@@ -409,7 +417,8 @@ def test_remove_asks_first(installed: Path, calls: Calls) -> None:
 
 
 def test_remove_shared_services_does_nothing(installed: Path, calls: Calls) -> None:
-    assert run(installed, "-y", "remove", "audiobooks") == 0
+    assert run(installed, "-y", "remove", "audiobooks") == 1  # AudioARR needs audiobooks
+    assert run(installed, "-y", "remove", "audiobooks", "audioarr") == 0
     text = (installed / "compose.yaml").read_text()
     assert "audioarr" not in text and "prowlarr" in text  # movies still wants prowlarr
 
@@ -508,17 +517,17 @@ def test_connect_adopts_an_existing_setup(
     calls.logs_text = "setup code: SETUP-1234\n"
     with FakeApp("audioarr") as audioarr, FakeApp("filmarr") as filmarr:
         code = run(
-            home, "connect", "--config-root", str(yams), "--host-ip", "10.10.70.100",
+            home, "connect", "--config-root", str(yams), "--host-ip", "192.168.1.20",
             "--audioarr-url", audioarr.url, "--filmarr-url", filmarr.url,
         )  # fmt: skip
         assert code == 0, capsys.readouterr()
         kinds = {c["kind"]: c["base_url"] for c in filmarr.connections}
         assert kinds == {
-            "radarr": "http://10.10.70.100:7878",
-            "prowlarr": "http://10.10.70.100:9696",
-            "sabnzbd": "http://10.10.70.100:8080",
+            "radarr": "http://192.168.1.20:7878",
+            "prowlarr": "http://192.168.1.20:9696",
+            "sabnzbd": "http://192.168.1.20:8080",
         }
-        assert audioarr.settings["prowlarr"]["url"] == "http://10.10.70.100:9696"
+        assert audioarr.settings["prowlarr"]["url"] == "http://192.168.1.20:9696"
         out = capsys.readouterr()
         for secret in ("radarr-key", "prowlarr-key", "sab-key", audioarr.api_key, filmarr.api_key):
             assert secret not in out.out + out.err
@@ -634,7 +643,7 @@ def stdin(monkeypatch: pytest.MonkeyPatch):
 def test_config_list_hides_secrets_unless_asked(
     home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    install(home, tmp_path, "audiobooks,websearch,mam")
+    install(home, tmp_path, "audiobooks,audioarr,websearch,mam")
     secret = envfile.read(home / ".env")["SEARXNG_SECRET"]
     password = envfile.read(home / ".env")["MOUSEHOLE_AUTH_PASSWORD"]
     capsys.readouterr()
@@ -970,7 +979,7 @@ def test_install_asks_for_the_folders_and_suggests_best_practice(
 ) -> None:  # fmt: skip
     arr_dir, media = tmp_path / "chosen-arr", tmp_path / "chosen-media"
     asked = interactive(["n", str(arr_dir), str(media), "j"])  # VPN? no. Folders. Confirm.
-    code = main(["install", "--packages", "audiobooks", "--no-start", *COMMON])
+    code = main(["install", "--packages", "audiobooks,audioarr", "--no-start", *COMMON])
     assert code == 0
     out = capsys.readouterr().out
     assert "/opt/arr" in " ".join(asked.prompts) and "/srv/media" in " ".join(asked.prompts)
@@ -989,14 +998,14 @@ def test_install_warns_about_little_room(
 ) -> None:  # fmt: skip
     monkeypatch.setattr("arrcli.commands._free_space", lambda path: 2 * 1000**3)
     interactive(["n", str(tmp_path / "a"), str(tmp_path / "m"), "j"])
-    assert main(["install", "--packages", "audiobooks", "--no-start", *COMMON]) == 0
+    assert main(["install", "--packages", "audiobooks,audioarr", "--no-start", *COMMON]) == 0
     out = capsys.readouterr().out
     assert out.count("Das ist wenig") == 2 and "2.0 GB" in out
 
 
 def test_install_can_be_cancelled_at_the_summary(tmp_path: Path, calls: Calls, interactive) -> None:
     interactive(["n", str(tmp_path / "a"), str(tmp_path / "m"), "n"])
-    assert main(["install", "--packages", "audiobooks", "--no-start", *COMMON]) == 1
+    assert main(["install", "--packages", "audiobooks,audioarr", "--no-start", *COMMON]) == 1
     assert not (tmp_path / "a" / "arr.json").exists()
     assert not Home.pointer_file().exists()
 
@@ -1005,7 +1014,7 @@ def test_install_rejects_a_relative_folder(
     tmp_path: Path, calls: Calls, interactive, capsys: pytest.CaptureFixture[str]
 ) -> None:
     interactive(["n", "relative/path"])
-    assert main(["install", "--packages", "audiobooks", "--no-start", *COMMON]) == 1
+    assert main(["install", "--packages", "audiobooks,audioarr", "--no-start", *COMMON]) == 1
     assert "vollständigen Pfad" in capsys.readouterr().err
 
 
@@ -1013,7 +1022,7 @@ def test_install_with_a_given_home_does_not_ask_for_it(
     home: Path, tmp_path: Path, calls: Calls, interactive
 ) -> None:
     asked = interactive(["n", str(tmp_path / "media"), "j"])
-    code = run(home, "install", "--packages", "audiobooks", "--no-start", *COMMON)
+    code = run(home, "install", "--packages", "audiobooks,audioarr", "--no-start", *COMMON)
     assert code == 0
     assert not any("Ordner für arr" in prompt for prompt in asked.prompts)
     assert (home / "arr.json").exists()
@@ -1045,7 +1054,7 @@ def private_images(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> List[Tuple[
 
 def start_install(home: Path, tmp_path: Path) -> int:
     return run(
-        home, "install", "--packages", "audiobooks", "--no-connect",
+        home, "install", "--packages", "audiobooks,audioarr", "--no-connect",
         "--media-dir", str(tmp_path / "media"), *COMMON,
     )  # fmt: skip
 
@@ -1055,11 +1064,11 @@ def test_install_logs_in_to_ghcr_with_the_environment(
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
     monkeypatch.setenv("ARR_GHCR_USER", "someone")
-    monkeypatch.setenv("ARR_GHCR_TOKEN", "ghp_secrettoken")
+    monkeypatch.setenv("ARR_GHCR_TOKEN", "fake-token-1")
     assert start_install(home, tmp_path) == 0
-    assert private_images == [("ghcr.io", "someone", "ghp_secrettoken")]
+    assert private_images == [("ghcr.io", "someone", "fake-token-1")]
     captured = capsys.readouterr()
-    assert "ghp_secrettoken" not in captured.out + captured.err
+    assert "fake-token-1" not in captured.out + captured.err
 
 
 def test_install_asks_for_the_ghcr_token_without_echo(
@@ -1068,13 +1077,13 @@ def test_install_asks_for_the_ghcr_token_without_echo(
 ) -> None:  # fmt: skip
     monkeypatch.delenv("ARR_GHCR_USER", raising=False)
     monkeypatch.delenv("ARR_GHCR_TOKEN", raising=False)
-    asked = interactive(["n", "j", "someone"], secrets=["ghp_typedtoken"])
-    code = run(home, "install", "--packages", "audiobooks", "--no-connect",
+    asked = interactive(["n", "j", "someone"], secrets=["fake-token-2"])
+    code = run(home, "install", "--packages", "audiobooks,audioarr", "--no-connect",
                "--media-dir", str(tmp_path / "media"), *COMMON)  # fmt: skip
     assert code == 0
-    assert private_images == [("ghcr.io", "someone", "ghp_typedtoken")]
+    assert private_images == [("ghcr.io", "someone", "fake-token-2")]
     assert any("GitHub-Token" in prompt for prompt in asked.secret_prompts)
-    assert not any("ghp_typedtoken" in prompt for prompt in asked.prompts)
+    assert not any("fake-token-2" in prompt for prompt in asked.prompts)
 
 
 def test_install_without_a_login_and_without_a_terminal_says_how(
@@ -1093,11 +1102,11 @@ def test_a_refused_ghcr_login_is_reported(
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
     monkeypatch.setenv("ARR_GHCR_USER", "someone")
-    monkeypatch.setenv("ARR_GHCR_TOKEN", "ghp_badtoken")
+    monkeypatch.setenv("ARR_GHCR_TOKEN", "fake-token-3")
     monkeypatch.setattr(Docker, "login", lambda self, registry, user, token: "unauthorized")
     assert start_install(home, tmp_path) == 1
     captured = capsys.readouterr()
-    assert "unauthorized" in captured.err and "ghp_badtoken" not in captured.out + captured.err
+    assert "unauthorized" in captured.err and "fake-token-3" not in captured.out + captured.err
 
 
 # --- arr itself --------------------------------------------------------------------------------
@@ -1121,11 +1130,11 @@ def test_self_update_logs_in_to_github_through_the_environment(
     monkeypatch.setattr("arrcli.commands.subprocess.run", fake_run)
     for name in [n for n in os.environ if n.startswith("GIT_CONFIG_")]:
         monkeypatch.delenv(name)
-    monkeypatch.setenv("GITHUB_TOKEN", "ghp_updatetoken")
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token-4")
     assert run(home, "self-update") == 0
-    assert all("ghp_updatetoken" not in part for part in seen["command"])
+    assert all("fake-token-4" not in part for part in seen["command"])
     header = seen["env"]["GIT_CONFIG_VALUE_0"]
-    assert base64.b64decode(header.rsplit(" ", 1)[1]).decode() == "x-access-token:ghp_updatetoken"
+    assert base64.b64decode(header.rsplit(" ", 1)[1]).decode() == "x-access-token:fake-token-4"
     assert seen["env"]["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraheader"
     assert seen["env"]["GIT_CONFIG_COUNT"] == "1"
 
@@ -1143,3 +1152,29 @@ def test_self_update_logs_in_to_github_through_the_environment(
     monkeypatch.delenv("GITHUB_TOKEN")
     assert run(home, "self-update") == 0
     assert "GIT_CONFIG_KEY_2" not in seen["env"] and seen["env"]["GIT_CONFIG_COUNT"] == "2"
+
+
+# --- without AudioARR and Filmarr (their images are private) -------------------------------------
+
+
+def test_the_free_packages_need_no_login_and_no_private_image(
+    home: Path, tmp_path: Path, private_images, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = run(
+        home, "install", "--packages", "audiobooks,movies,series,requests,usenet", "--no-connect",
+        "--media-dir", str(tmp_path / "media"), *COMMON,
+    )  # fmt: skip
+    assert code == 0, capsys.readouterr()
+    assert private_images == []  # no login asked for, none made
+    text = (home / "compose.yaml").read_text()
+    assert "ghcr.io/opa3" not in text and "audioarr" not in text and "filmarr" not in text
+    assert "AUDIOARR_VERSION" not in text
+
+
+def test_connect_without_the_apps_says_there_is_nothing_to_do(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert install(home, tmp_path, "audiobooks,movies") == 0
+    capsys.readouterr()
+    assert run(home, "connect") == 0
+    assert "nichts zu verbinden" in capsys.readouterr().out

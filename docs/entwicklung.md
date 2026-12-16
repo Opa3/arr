@@ -60,8 +60,9 @@ laufen gegen ein lokales Repository) und sprechen mit Nachbauten von AudioARR un
 Filmarr (`tests/fakes.py`), die der Dokumentation der Apps folgen: Ersteinrichtung mit `setup code`,
 API-Key mit CSRF, Einstellungen, Verbindungen.
 
-CI (`.github/workflows/ci.yml`) baut dasselbe `Dockerfile` für Python 3.9 und 3.13. Auf GitHub-
-Runnern ab Werk; mit der Repository-Variable `CI_RUNS_ON` auf einem eigenen Runner.
+CI (`.github/workflows/ci.yml`) baut dasselbe `Dockerfile` für Python 3.9 und 3.13, auf
+GitHub-Runnern. Ein eigener Runner ist bewusst nicht vorgesehen: das Repository ist öffentlich, und
+ein eigener Runner dürfte keinen Code aus Pull Requests von Fremden ausführen.
 
 ## Wenn AudioARR oder Filmarr ein neues Release bekommt
 

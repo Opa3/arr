@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from arrcli.config import DEFAULT_HOME, Home, is_secret
+from arrcli.config import DEFAULT_HOME, Home, State, is_secret
 
 
 @pytest.mark.parametrize(
@@ -88,3 +89,25 @@ def test_an_empty_services_map_has_no_custom_services(tmp_path: Path) -> None:
     home = Home(tmp_path)
     home.custom_file.write_text("services: {}\nnetworks:\n  x:\n    y: z\n", encoding="utf-8")
     assert home.custom_services() == []
+
+
+def test_an_old_installation_keeps_its_apps(tmp_path: Path) -> None:
+    # Before version 2 the packages audiobooks, movies and series brought AudioARR and Filmarr
+    # along. Reading such an arr.json must not make them disappear on the next `arr config apply`.
+    home = Home(tmp_path)
+    home.state_file.write_text(
+        json.dumps({"version": 1, "packages": ["audiobooks", "series", "vpn"]}), encoding="utf-8"
+    )
+    state = home.load_state()
+    assert state.version == 2
+    assert state.packages == ["audiobooks", "series", "vpn", "audioarr", "filmarr"]
+    assert "audioarr" in state.services() and "filmarr" in state.services()
+    assert not state.selection().problems()
+
+
+def test_a_new_installation_is_not_changed_when_read(tmp_path: Path) -> None:
+    home = Home(tmp_path)
+    home.save_state(State(packages=["audiobooks", "movies"]))
+    state = home.load_state()
+    assert state.packages == ["audiobooks", "movies"]
+    assert "audioarr" not in state.services() and "filmarr" not in state.services()

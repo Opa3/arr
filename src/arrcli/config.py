@@ -18,7 +18,9 @@ DEFAULT_HOME = "/opt/arr"
 HOME_POINTER = "/etc/arr/home"
 """``arr install`` writes the folder here when it is not the default, so later commands find it
 without ``--home``. ``ARR_HOME_FILE`` names another file (tests)."""
-STATE_VERSION = 1
+STATE_VERSION = 2
+"""2: AudioARR and Filmarr are packages of their own (before, ``audiobooks`` and ``movies``
+brought them along)."""
 
 # Order and headings of ``.env``.
 ENV_SECTIONS = [
@@ -190,7 +192,14 @@ class Home:
         except json.JSONDecodeError as error:
             raise UserError(f"{self.state_file} ist kein gültiges JSON: {error}") from None
         known = {k: v for k, v in raw.items() if k in State.__dataclass_fields__}
-        return State(**known)
+        state = State(**known)
+        if state.version < 2:  # an installation from before AudioARR and Filmarr were packages
+            wanted = {"audiobooks": "audioarr", "movies": "filmarr", "series": "filmarr"}
+            for package, app in wanted.items():
+                if package in state.packages and app not in state.packages:
+                    state.packages.append(app)
+            state.version = STATE_VERSION
+        return state
 
     def save_state(self, state: State) -> None:
         self.path.mkdir(parents=True, exist_ok=True)

@@ -1,5 +1,9 @@
 # Die Dienste mit AudioARR und Filmarr verbinden
 
+Dieser Teil gilt nur, wenn die Pakete `audioarr` und `filmarr` installiert sind (oder wenn die beiden
+Apps schon anderswo laufen, siehe unten). Ohne sie gibt es nichts zu verbinden: `arr connect` sagt
+das und tut nichts.
+
 `arr connect` liest die API-Keys der Dienste dort, wo sie sie selbst hinschreiben, und trägt sie in
 AudioARR und Filmarr ein. Du tippst keinen Schlüssel ab und musst keinen in einer Weboberfläche
 suchen. `arr install` ruft es am Ende selbst auf; später laufen lassen kannst du es jederzeit, zum
@@ -85,7 +89,7 @@ von Hand einträgst.
 ## Ein vorhandenes System verbinden (zum Beispiel YAMS)
 
 ```bash
-arr connect --config-root /opt/yams/config --host-ip 10.10.70.100
+arr connect --config-root /opt/yams/config --host-ip 192.168.1.20
 ```
 
 `arr` schaut in den Ordner, nimmt jeden Dienst, den es dort findet (Unterordner `radarr`, `sonarr`,

@@ -15,9 +15,9 @@ concurrency:
 jobs:
   check:
     name: check (Python ${{ matrix.python }})
-    # GitHub-hosted by default; set the repository variable CI_RUNS_ON (a JSON string or list,
-    # for example "self-hosted") to use your own runner.
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    # GitHub-hosted on purpose: this repository is public, and a self-hosted runner must not run
+    # code from pull requests of strangers.
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false

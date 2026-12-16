@@ -360,11 +360,11 @@ def test_explicit_address_wins() -> None:
 
 
 def test_adopt_mode_uses_host_addresses(config_root: Path, apps: Dict[str, FakeApp]) -> None:
-    options = _options(config_root, apps, address_mode="host", host_ip="10.10.70.100")
+    options = _options(config_root, apps, address_mode="host", host_ip="192.168.1.20")
     _run(options, Store(), apps)
     kinds = {c["kind"]: c for c in apps["filmarr"].connections}
-    assert kinds["radarr"]["base_url"] == "http://10.10.70.100:7878"
-    assert apps["audioarr"].settings["prowlarr"]["url"] == "http://10.10.70.100:9696"
+    assert kinds["radarr"]["base_url"] == "http://192.168.1.20:7878"
+    assert apps["audioarr"].settings["prowlarr"]["url"] == "http://192.168.1.20:9696"
     # The two apps still reach each other by container name only when arr runs them;
     # the links use the *inner* addresses given in the options.
     assert apps["filmarr"].settings["audioarr"]["url"] == options.audioarr_inner
