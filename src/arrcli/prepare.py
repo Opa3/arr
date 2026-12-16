@@ -106,6 +106,10 @@ def default_env(
         values.setdefault("SEARXNG_SECRET", secrets.token_hex(32))
     if GLUETUN in state.services():
         values.setdefault("VPN_PORT_FORWARDING", "on" if state.vpn_port_forwarding else "off")
+    if "mousehole" in state.services():
+        # Its web page only answers to the names listed here: the server's own address must be in.
+        values.setdefault("MOUSEHOLE_ALLOWED_HOSTS", f"localhost,127.0.0.1,[::1],{host_ip()}")
+        values.setdefault("MOUSEHOLE_AUTH_PASSWORD", secrets.token_urlsafe(18))
     return values
 
 

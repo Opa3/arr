@@ -165,6 +165,24 @@ SERVICES: Dict[str, Service] = {
             config_file="sabnzbd.ini",
         ),
         Service(
+            "mousehole",
+            "Mousehole",
+            "Hält die IP bei MyAnonamouse (MAM) aktuell; läuft mit VPN im selben Tunnel",
+            "docker.io/tmmrtn/mousehole:latest",
+            port=5010,
+            config_path="/var/lib/mousehole",
+            drop_ids=True,
+            env=(
+                ("MOUSEHOLE_STATE_DIR_PATH", "/var/lib/mousehole"),
+                ("MOUSEHOLE_ALLOWED_HOSTS", "${MOUSEHOLE_ALLOWED_HOSTS}"),
+                (
+                    "MOUSEHOLE_AUTH_PASSWORD",
+                    "${MOUSEHOLE_AUTH_PASSWORD:?MOUSEHOLE_AUTH_PASSWORD fehlt in .env}",
+                ),
+            ),
+            vpn_capable=True,
+        ),
+        Service(
             "searxng",
             "SearXNG",
             "Websuche für die KI-Hilfen von AudioARR (ohne eigenen Port)",
@@ -236,6 +254,14 @@ PACKAGES: Dict[str, Package] = {
             "VPN",
             "gluetun: qBittorrent und Prowlarr laufen im VPN",
             (GLUETUN,),
+            kind="extra",
+        ),
+        Package(
+            "mam",
+            "MAM",
+            "Mousehole hält die IP bei MyAnonamouse aktuell (braucht Hörbücher)",
+            ("mousehole",),
+            needs_one_of=("audiobooks",),
             kind="extra",
         ),
         Package(

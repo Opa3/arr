@@ -3,26 +3,28 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import os
 import re
+import shutil
 import socket
 import subprocess
+import sys
 import tarfile
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
-from arrcli import __version__, install, prepare
+from arrcli import __version__, install, prepare, vpn
 from arrcli.catalog import GLUETUN, PACKAGES, SERVICE_ORDER, SERVICES, service_titles
-from arrcli.config import State
+from arrcli.config import ENV_SECTIONS, Home, State, is_secret
 from arrcli.connect import wire
 from arrcli.connect.managed import qbittorrent_bootstrap, sabnzbd_allow_hosts
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.ui import UserError
 
-IP_ENDPOINTS = ["https://ipinfo.io/ip", "https://api.ipify.org", "https://checkip.amazonaws.com"]
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
 
 
@@ -60,19 +62,100 @@ def _ports_in_use(ports: List[int]) -> List[int]:
 
 # --- install ---------------------------------------------------------------------------------
 
+DEFAULT_MEDIA = "/srv/media"
+
+
+def _free_space(path: Path) -> int:
+    """Free bytes on the file system that holds ``path`` (or the nearest folder that exists)."""
+    node = path
+    while not node.exists() and node != node.parent:
+        node = node.parent
+    return shutil.disk_usage(node).free
+
+
+def _size(number: int) -> str:
+    value = float(number)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1000 or unit == "TB":
+            return f"{value:.0f} {unit}" if unit in ("B", "KB", "MB") else f"{value:.1f} {unit}"
+        value /= 1000
+    return str(number)  # pragma: no cover
+
+
+def _absolute(text: str, what: str) -> Path:
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        raise UserError(f"{what}: bitte einen vollständigen Pfad angeben (mit / am Anfang).")
+    return path
+
+
+def _ask_folder(
+    ctx: Context, question: str, default: str, advice: str, least_gb: int, what: str
+) -> Path:
+    """Ask for a folder, with the suggestion and the reason for it, and say how much room there
+    is. Only asked when there is a terminal."""
+    c = ctx.console
+    c.say("")
+    c.say(question)
+    c.dim(f"  {advice}")
+    path = _absolute(c.ask(what, default), what)
+    free = _free_space(path)
+    c.dim(f"  Frei auf dem Laufwerk: {_size(free)}")
+    if free < least_gb * 1000**3:
+        c.warn(f"Das ist wenig (empfohlen: mindestens {least_gb} GB). Anderen Ordner nehmen?")
+    return path
+
+
+def _choose_folders(ctx: Context, a: argparse.Namespace) -> Tuple[Context, Path]:
+    """The folder of arr and the media folder: flags first, else asked (with a suggestion and
+    the reason for it), else the suggestion."""
+    c = ctx.console
+    home_given = bool(a.home or os.environ.get("ARR_HOME"))
+    media = a.media_dir
+    if c.interactive and not home_given:
+        folder = _ask_folder(
+            ctx,
+            "Wohin sollen arr und die Einstellungen der Dienste?",
+            str(ctx.home.path),
+            "Vorschlag: /opt/arr. Braucht wenig Platz; am besten auf der schnellen Systemplatte. "
+            "`arr backup` sichert genau diesen Ordner.",
+            5,
+            "Ordner für arr",
+        )
+        if folder != ctx.home.path:
+            home = Home(folder)
+            ctx = Context(home, c, Docker(home))
+    if media:
+        media_path = _absolute(media, "--media-dir")
+    elif c.interactive:
+        media_path = _ask_folder(
+            ctx,
+            "Wo liegen die Medien?",
+            DEFAULT_MEDIA,
+            "Vorschlag: /srv/media, ein Ordner auf einem großen Laufwerk für Filme, Serien, "
+            "Hörbücher und Downloads zusammen. Nur auf einem Laufwerk gehen Hardlinks beim "
+            "Import: nichts braucht doppelt Platz.",
+            100,
+            "Medienordner",
+        )
+    else:
+        media_path = Path(DEFAULT_MEDIA)
+    return ctx, media_path.resolve()
+
 
 def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
-    c, home = ctx.console, ctx.home
+    c = ctx.console
     problems = Docker.problems()
     if problems:
         for problem in problems:
             c.fail(problem)
         raise UserError("Docker ist nicht bereit (siehe oben).")
-    if home.installed():
-        raise UserError(
-            f"arr ist in {home.path} schon eingerichtet. Pakete ändern: `arr add` und "
-            "`arr remove`; Dateien neu schreiben: `arr config regenerate`."
-        )
+    already = (
+        "arr ist in {} schon eingerichtet. Pakete ändern: `arr add` und `arr remove`; "
+        "Dateien neu schreiben: `arr config regenerate`."
+    )
+    if ctx.home.installed():
+        raise UserError(already.format(ctx.home.path))
 
     c.head("arr einrichten")
     packages = install.pick_packages(ctx, a.packages)
@@ -97,26 +180,39 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     if problems:
         raise UserError(" ".join(problems))
 
-    media = a.media_dir or c.ask(
-        "Medienordner (Filme, Serien, Hörbücher und Downloads liegen darin)", "/srv/media"
-    )
+    ctx, media = _choose_folders(ctx, a)
+    home = ctx.home
+    if home.installed():
+        raise UserError(already.format(home.path))
     username, puid, pgid = prepare.detect_owner(a.user or "")
     if a.puid is not None:
         puid = a.puid
     if a.pgid is not None:
         pgid = a.pgid
     owner = f"{username} ({puid}:{pgid})" if username else f"der Benutzer-ID {puid}:{pgid}"
-    c.say(f"Die Dateien gehören {owner}. Ändern mit --user NAME.")
     tz = a.tz or prepare.detect_timezone()
 
-    env = prepare.default_env(state, home, home.env(), str(Path(media).resolve()), puid, pgid, tz)
+    c.head("Das wird eingerichtet")
+    c.say(f"  Pakete:      {', '.join(state.packages)}")
+    c.say(f"  Dienste:     {service_titles(state.services())}")
+    c.say(f"  arr:         {home.path}")
+    c.say(f"  Medien:      {media}")
+    c.say(f"  Dateien von: {owner}  (ändern mit --user NAME)")
+    c.say(f"  Zeitzone:    {tz}")
+    if c.interactive and not c.confirm("So einrichten?", default=True):
+        c.say("Abgebrochen.")
+        return 1
+
+    env = prepare.default_env(state, home, home.env(), str(media), puid, pgid, tz)
     if state.vpn_enabled:
         install.ask_vpn(ctx, state, env, a.vpn_provider or "", a.vpn_type or "")
     install.write_all(ctx, state, env)
+    warning = home.remember()
+    if warning:
+        c.warn(warning)
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)
     c.ok(f"Dateien geschrieben: {home.compose_file}, {home.env_file}, {home.state_file}")
-    c.say(f"Installiert werden: {service_titles(state.services())}.")
 
     if a.no_start:
         c.say("Gestartet wird nicht (--no-start). Danach: arr start")
@@ -151,11 +247,17 @@ def _final(ctx: Context, state: State) -> None:
         c.say("  " + line)
     c.say("")
     c.say("Was von Hand bleibt (Einzelheiten: docs/anleitung.md, „Nach der Installation“):")
-    for text in (
+    todo = [
         "Jellyfin und Audiobookshelf beim ersten Öffnen einrichten (Benutzer, Bibliotheken)",
         "Indexer in Prowlarr eintragen, Radarr und Sonarr mit Prowlarr und qBittorrent verbinden",
         "Seerr mit Jellyfin verbinden, in AudioARR und Filmarr die Anmeldung (Keycloak) einrichten",
-    ):
+    ]
+    if "mousehole" in state.services():
+        todo.append(
+            f"Mousehole öffnen (http://{ip}:5010, Passwort: arr credentials) und den "
+            "MAM-Cookie eintragen"
+        )
+    for text in todo:
         c.say(f"  - {text}")
     c.say("Die Admin-Zugänge, die arr angelegt hat, zeigt `arr credentials`.")
 
@@ -164,8 +266,10 @@ def _final(ctx: Context, state: State) -> None:
 
 
 def _services_arg(ctx: Context, names: List[str]) -> List[str]:
+    """Service names from the command line: those arr installed, and those the person put into
+    ``compose.custom.yaml``."""
     state, _ = _load(ctx)
-    known = state.services()
+    known = state.services() + [n for n in ctx.home.custom_services() if n not in state.services()]
     for name in names:
         if name not in known:
             raise UserError(f"„{name}“ ist nicht installiert. Installiert: {', '.join(known)}")
@@ -298,42 +402,12 @@ def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
     return 0
 
 
-# --- vpn check -------------------------------------------------------------------------------
-
-
-def _ip(prefix: List[str]) -> str:
-    for url in IP_ENDPOINTS:
-        result = subprocess.run(
-            [*prefix, "curl", "-s", "--connect-timeout", "5", url],
-            capture_output=True, text=True, check=False,
-        )  # fmt: skip
-        out = result.stdout.strip()
-        if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", out):
-            return out
-    return ""
+# --- vpn check ------------------------------------------------------------------------------
 
 
 def cmd_check_vpn(ctx: Context, a: argparse.Namespace) -> int:
-    c = ctx.console
-    state, _ = _load(ctx)
-    if not state.vpn_enabled:
-        c.say("Das VPN ist nicht eingerichtet (Paket „vpn“).")
-        return 0
-    mine = _ip([])
-    c.say(f"Deine Adresse: {mine or 'nicht zu ermitteln'}")
-    status = 0
-    for name in state.tunnelled():
-        theirs = _ip(["docker", "exec", name])
-        c.say(f"{SERVICES[name].title}: {theirs or 'nicht zu ermitteln'}")
-        if not theirs:
-            c.warn(f"{name} erreicht das Netz nicht (gluetun verbunden? `arr logs gluetun`).")
-            status = 1
-        elif theirs == mine:
-            c.fail(f"{name} geht mit deiner echten Adresse ins Netz!")
-            status = 1
-        else:
-            c.ok(f"{name} geht über das VPN.")
-    return status
+    """The old name of ``arr vpn check``."""
+    return vpn.check(ctx, a)
 
 
 # --- lists -----------------------------------------------------------------------------------
@@ -378,14 +452,19 @@ def cmd_packages(ctx: Context, a: argparse.Namespace) -> int:
 # --- add, remove, config ---------------------------------------------------------------------
 
 
-def _classify(name: str) -> str:
+def _classify(ctx: Context, name: str) -> str:
     if name in PACKAGES:
         return "package"
     if name in SERVICES:
         return "service"
+    if name in ctx.home.custom_services():
+        raise UserError(
+            f"„{name}“ steht in compose.custom.yaml und gehört dir: `arr start {name}`, "
+            "`arr stop`, `arr logs` gehen, entfernt wird er dort (arr custom edit)."
+        )
     raise UserError(
         f"„{name}“ ist weder ein Paket noch ein Dienst. Pakete: {', '.join(PACKAGES)}. "
-        f"Dienste: {', '.join(SERVICES)}."
+        f"Dienste: {', '.join(SERVICES)}. Eigene Dienste: arr custom."
     )
 
 
@@ -394,7 +473,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     state, env = _load(ctx)
     before = state.services()
     for name in a.names:
-        if _classify(name) == "package":
+        if _classify(ctx, name) == "package":
             if name not in state.packages:
                 state.packages.append(name)
             for svc in PACKAGES[name].services:
@@ -414,6 +493,9 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
         c.say("Nichts Neues: das ist schon alles installiert.")
         return 0
     c.say(f"Kommt dazu: {service_titles(added)}")
+    if "mousehole" in added and "mousehole" not in state.vpn_services:
+        # Mousehole must show MAM the same address as qBittorrent, so it goes into the tunnel too.
+        state.vpn_services.append("mousehole")
     env = prepare.default_env(
         state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
     )
@@ -434,7 +516,7 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     state, env = _load(ctx)
     before = state.services()
     for name in a.names:
-        if _classify(name) == "package":
+        if _classify(ctx, name) == "package":
             if name in state.packages:
                 state.packages.remove(name)
         else:
@@ -459,6 +541,77 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     return 0
 
 
+CONFIG_ACTIONS = ["show", "list", "get", "set", "unset", "regenerate", "apply"]
+KEY_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def _check_value(key: str, value: str) -> None:
+    """Values that would break the compose file or an app are refused here, not at the start."""
+    if key in ("PUID", "PGID") and not value.isdigit():
+        raise UserError(f"{key} ist eine Zahl (Benutzer- oder Gruppen-ID).")
+    if key == "VPN_PORT_FORWARDING" and value not in ("on", "off"):
+        raise UserError("VPN_PORT_FORWARDING ist on oder off.")
+    if key in ("AUDIOARR_VERSION", "FILMARR_VERSION") and not VERSION_PATTERN.match(value):
+        raise UserError(f"„{value}“ ist keine Version wie 1.2.3.")
+    if key == "ARR_SUBNET":
+        import ipaddress
+
+        try:
+            ipaddress.ip_network(value, strict=False)
+        except ValueError:
+            raise UserError(f"„{value}“ ist kein Netz wie 172.29.60.0/24.") from None
+
+
+def _secret_value(ctx: Context, key: str) -> str:
+    """A secret from the terminal (no echo) or from standard input, never from the command
+    line: that would show it in the process list and the shell history."""
+    c = ctx.console
+    if c.interactive:
+        return c.ask(f"Wert für {key} (wird nicht angezeigt)", secret=True)
+    if sys.stdin.isatty():
+        raise UserError(f"{key} ist ein Geheimnis und braucht ein Terminal oder `echo … | arr …`.")
+    return sys.stdin.read().strip()
+
+
+def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> None:
+    key = a.key or ""
+    if not KEY_NAME.match(key):
+        raise UserError("Welcher Wert? `arr config set NAME [WERT]`, der Name in Großbuchstaben.")
+    if is_secret(key):
+        if a.value not in (None, "-"):
+            raise UserError(
+                f"{key} ist ein Geheimnis: nicht auf die Befehlszeile (sie stünde in der "
+                f"Prozessliste und im Verlauf der Shell). `arr config set {key}` fragt ohne "
+                f"Echo, oder `echo … | arr config set {key} -`."
+            )
+        value = _secret_value(ctx, key)
+        if not value:
+            raise UserError("Leere Geheimnisse setzt arr nicht. Entfernen: arr config unset NAME")
+    elif a.value == "-":
+        value = sys.stdin.read().strip()
+    elif a.value is None:
+        raise UserError(f"Welcher Wert? `arr config set {key} WERT`.")
+    else:
+        value = a.value
+    _check_value(key, value)
+    if env.get(key) == value:
+        ctx.console.say(f"{key} hat diesen Wert schon.")
+        return
+    env[key] = value
+    ctx.home.save_env(env)
+    ctx.console.ok(f"{key} gesetzt. Übernehmen: arr config apply")
+
+
+def _config_list(ctx: Context, env: Dict[str, str], show_secrets: bool) -> None:
+    ordered = [k for _heading, keys in ENV_SECTIONS for k in keys if k in env]
+    ordered += [k for k in env if k not in ordered]
+    for key in ordered:
+        value = env[key]
+        if is_secret(key) and not show_secrets:
+            value = "<gesetzt>" if value else "<leer>"
+        ctx.console.say(f"{key}={value}")
+
+
 def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, env = _load(ctx)
@@ -466,6 +619,9 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
         c.say(f"Ordner:      {ctx.home.path}")
         c.say(f"Pakete:      {', '.join(state.packages) or '-'}")
         c.say(f"Dienste:     {', '.join(state.services())}")
+        custom = ctx.home.custom_services()
+        if custom:
+            c.say(f"Eigene:      {', '.join(custom)}")
         c.say(f"Medien:      {env.get('MEDIA_ROOT')}")
         c.say(f"Benutzer:    {env.get('PUID')}:{env.get('PGID')}  Zeitzone: {env.get('TZ')}")
         if state.vpn_enabled:
@@ -473,13 +629,39 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
                 f"VPN:         {env.get('VPN_SERVICE_PROVIDER')} ({state.vpn_type}), "
                 f"im Tunnel: {', '.join(state.tunnelled())}"
             )
+        c.dim(
+            "Alle Werte: arr config list. Ändern: arr config set NAME WERT, dann: arr config apply"
+        )
         return 0
+    if a.action == "list":
+        _config_list(ctx, env, a.show_secrets)
+        return 0
+    if a.action == "get":
+        if not a.key or a.key not in env:
+            raise UserError(f"{a.key or 'Dieser Name'} steht nicht in .env (arr config list).")
+        c.say(env[a.key])
+        return 0
+    if a.action == "set":
+        _config_set(ctx, env, a)
+        return 0
+    if a.action == "unset":
+        if not a.key or a.key not in env:
+            raise UserError(f"{a.key or 'Dieser Name'} steht nicht in .env (arr config list).")
+        del env[a.key]
+        ctx.home.save_env(env)
+        c.ok(f"{a.key} entfernt. Übernehmen: arr config apply")
+        return 0
+    # regenerate, apply: write the files again from arr.json and .env; apply also restarts
     env = prepare.default_env(
         state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
     )
     install.write_all(ctx, state, env)
+    install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)
     c.ok("compose.yaml neu geschrieben und geprüft.")
+    if a.action == "apply":
+        ctx.docker.compose("up", "-d")
+        c.ok("Übernommen: geänderte Container wurden neu erstellt.")
     return 0
 
 
@@ -673,7 +855,7 @@ def _report(ctx: Context, report: wire.Report) -> int:
 
 def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
     secrets = ctx.home.secrets()
-    if not secrets:
+    if not secrets and not ctx.home.env().get("MOUSEHOLE_AUTH_PASSWORD"):
         ctx.console.say("arr hat keine Zugänge angelegt.")
         return 0
     for name, values in secrets.items():
@@ -683,19 +865,48 @@ def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
             ctx.console.say(f"{name}: Benutzer {user}  Passwort {password}")
         if a.show_keys and values.get("api_key"):
             ctx.console.say(f"{name}: API-Key {values['api_key']}")
+    password = ctx.home.env().get("MOUSEHOLE_AUTH_PASSWORD")
+    if password:
+        ctx.console.say(f"mousehole: Passwort {password}  (steht in .env)")
     return 0
 
 
 # --- arr itself ------------------------------------------------------------------------------
 
 
+def github_token_env() -> Dict[str, str]:
+    """Environment for git so that it logs in to github.com with ``ARR_GITHUB_TOKEN`` (or
+    ``GITHUB_TOKEN``) without the token ever being on a command line or in ``.git/config``.
+    Settings that git already gets this way (``GIT_CONFIG_COUNT``) are kept."""
+    token = os.environ.get("ARR_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if not token:
+        return {}
+    try:
+        index = int(os.environ.get("GIT_CONFIG_COUNT", "0"))
+    except ValueError:
+        index = 0
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return {
+        "GIT_CONFIG_COUNT": str(index + 1),
+        f"GIT_CONFIG_KEY_{index}": "http.https://github.com/.extraheader",
+        f"GIT_CONFIG_VALUE_{index}": f"Authorization: Basic {basic}",
+    }
+
+
 def cmd_self_update(ctx: Context, a: argparse.Namespace) -> int:
     root = Path(__file__).resolve().parents[2]
     if not (root / ".git").exists():
         raise UserError(f"{root} ist kein Git-Ordner. arr wurde nicht mit install.sh eingerichtet.")
-    result = subprocess.run(["git", "-C", str(root), "pull", "--ff-only"], check=False)
+    result = subprocess.run(
+        ["git", "-C", str(root), "pull", "--ff-only"],
+        check=False,
+        env={**os.environ, **github_token_env()},
+    )
     if result.returncode != 0:
-        raise UserError("`git pull` ist fehlgeschlagen (lokale Änderungen oder kein Zugriff).")
+        raise UserError(
+            "`git pull` ist fehlgeschlagen (lokale Änderungen oder kein Zugriff). Ist das "
+            "Repository privat: GITHUB_TOKEN setzen oder get.sh noch einmal ausführen."
+        )
     ctx.console.ok("arr ist aktuell. Die Versionen der Dienste ändert das nicht (arr update).")
     return 0
 

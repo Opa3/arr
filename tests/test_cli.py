@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import argparse
+import base64
+import io
 import json
+import os
 import stat
 import tarfile
 from pathlib import Path
@@ -10,7 +14,11 @@ import pytest
 
 from arrcli import envfile
 from arrcli.cli import main
+from arrcli.commands import _choose_folders
+from arrcli.config import Home
+from arrcli.context import Context
 from arrcli.docker import Docker
+from arrcli.ui import Console
 
 from fakes import FakeApp
 
@@ -24,6 +32,11 @@ class Calls:
         self.compose: List[Tuple[str, ...]] = []
         self.logs_text = ""
         self.running: Optional[List[str]] = None  # None: everything the installation has
+        self.states: Dict[str, Tuple[str, str]] = {}  # container -> (state, health)
+        self.envs: Dict[str, Dict[str, str]] = {}  # container -> its environment
+        self.ips: Dict[str, str] = {}  # container -> the address it shows to the internet
+        self.host_ip = "203.0.113.5"  # the address of the server itself
+        self.forwarded_port = ""
 
 
 @pytest.fixture
@@ -46,6 +59,16 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
         ),
     )
     monkeypatch.setattr(Docker, "login_needed", lambda self, image: False)
+    monkeypatch.setattr(Docker, "container_state", lambda self, name: seen.states.get(name))
+    monkeypatch.setattr(Docker, "container_env", lambda self, name: seen.envs.get(name, {}))
+
+    def exec_in(self: Docker, container: str, *command: str) -> str:
+        if command[0] == "cat":
+            return seen.forwarded_port
+        return seen.ips.get(container, "")
+
+    monkeypatch.setattr(Docker, "exec", exec_in)
+    monkeypatch.setattr("arrcli.vpn.host_public_ip", lambda: seen.host_ip)
     monkeypatch.setattr("arrcli.connect.apps.time.sleep", lambda _s: None)
     monkeypatch.setattr("arrcli.commands.time.sleep", lambda _s: None)
     monkeypatch.setattr("arrcli.install.time.sleep", lambda _s: None)
@@ -560,3 +583,557 @@ def test_connect_managed_install_uses_container_names(
 
 def _names(items: Iterator[Any]) -> List[str]:  # keeps typing imports used
     return [str(i) for i in items]
+
+
+# --- config: one place for settings and secrets ------------------------------------------------
+
+
+class Asked:
+    """The questions a person was asked at the terminal."""
+
+    def __init__(self) -> None:
+        self.prompts: List[str] = []
+        self.secret_prompts: List[str] = []
+
+
+@pytest.fixture
+def interactive(monkeypatch: pytest.MonkeyPatch):
+    """Make arr think it has a terminal and answer its questions from the given lists."""
+
+    def start(answers: Optional[List[str]] = None, secrets: Optional[List[str]] = None) -> Asked:
+        asked = Asked()
+        typed, hidden = iter(answers or []), iter(secrets or [])
+
+        def fake_input(prompt: str = "") -> str:
+            asked.prompts.append(prompt)
+            return next(typed)
+
+        def fake_getpass(prompt: str = "") -> str:
+            asked.secret_prompts.append(prompt)
+            return next(hidden)
+
+        monkeypatch.setattr(
+            "arrcli.cli.Console",
+            lambda assume_yes=False: Console(assume_yes=assume_yes, interactive=True),
+        )
+        monkeypatch.setattr("builtins.input", fake_input)
+        monkeypatch.setattr("getpass.getpass", fake_getpass)
+        return asked
+
+    return start
+
+
+@pytest.fixture
+def stdin(monkeypatch: pytest.MonkeyPatch):
+    def feed(text: str) -> None:
+        monkeypatch.setattr("sys.stdin", io.StringIO(text))
+
+    return feed
+
+
+def test_config_list_hides_secrets_unless_asked(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install(home, tmp_path, "audiobooks,websearch,mam")
+    secret = envfile.read(home / ".env")["SEARXNG_SECRET"]
+    password = envfile.read(home / ".env")["MOUSEHOLE_AUTH_PASSWORD"]
+    capsys.readouterr()
+    assert run(home, "config", "list") == 0
+    out = capsys.readouterr().out
+    assert "SEARXNG_SECRET=<gesetzt>" in out and "MOUSEHOLE_AUTH_PASSWORD=<gesetzt>" in out
+    assert secret not in out and password not in out
+    assert "PUID=1000" in out
+    run(home, "config", "list", "--show-secrets")
+    assert f"SEARXNG_SECRET={secret}" in capsys.readouterr().out
+
+
+def test_config_get_and_unset(installed: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert run(installed, "config", "get", "PUID") == 0
+    assert capsys.readouterr().out.strip() == "1000"
+    assert run(installed, "config", "get", "NOPE") == 1
+    assert "NOPE" in capsys.readouterr().err
+    run(installed, "config", "set", "MY_OWN_SETTING", "keep")
+    assert envfile.read(installed / ".env")["MY_OWN_SETTING"] == "keep"
+    assert run(installed, "config", "unset", "MY_OWN_SETTING") == 0
+    assert "MY_OWN_SETTING" not in envfile.read(installed / ".env")
+
+
+def test_config_set_checks_values_before_they_break_something(
+    installed: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for key, value in (
+        ("PUID", "abc"),
+        ("VPN_PORT_FORWARDING", "maybe"),
+        ("AUDIOARR_VERSION", "latest"),
+        ("ARR_SUBNET", "not-a-net"),
+        ("lowercase", "x"),
+    ):
+        assert run(installed, "config", "set", key, value) == 1, key
+    assert envfile.read(installed / ".env")["PUID"] == "1000"
+    assert run(installed, "config", "set", "PUID", "1001") == 0
+    assert envfile.read(installed / ".env")["PUID"] == "1001"
+    assert run(installed, "config", "set", "PUID") == 1  # a plain setting needs its value
+    capsys.readouterr()
+
+
+def test_config_set_refuses_secrets_on_the_command_line(
+    installed: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(installed, "config", "set", "MOUSEHOLE_AUTH_PASSWORD", "typed-on-the-line") == 1
+    err = capsys.readouterr().err
+    assert "Befehlszeile" in err and "typed-on-the-line" not in err
+    assert "typed-on-the-line" not in (installed / ".env").read_text()
+
+
+def test_config_set_takes_secrets_from_standard_input(
+    home: Path, tmp_path: Path, calls: Calls, stdin
+) -> None:
+    install(home, tmp_path, "audiobooks,mam")
+    stdin("from-stdin-secret\n")
+    assert run(home, "-y", "config", "set", "MOUSEHOLE_AUTH_PASSWORD", "-") == 0
+    env = envfile.read(home / ".env")
+    assert env["MOUSEHOLE_AUTH_PASSWORD"] == "from-stdin-secret"
+    assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600
+    assert "from-stdin-secret" not in (home / "compose.yaml").read_text()
+    stdin("\n")
+    assert run(home, "-y", "config", "set", "MOUSEHOLE_AUTH_PASSWORD", "-") == 1  # not empty
+
+
+def test_config_set_asks_for_secrets_without_echo(
+    home: Path, tmp_path: Path, calls: Calls, interactive
+) -> None:
+    install(home, tmp_path, "audiobooks,mam")
+    asked = interactive(secrets=["typed-in-the-prompt"])
+    assert run(home, "config", "set", "MOUSEHOLE_AUTH_PASSWORD") == 0
+    assert envfile.read(home / ".env")["MOUSEHOLE_AUTH_PASSWORD"] == "typed-in-the-prompt"
+    assert any("nicht angezeigt" in prompt for prompt in asked.secret_prompts)
+
+
+def test_config_apply_rewrites_the_files_and_restarts(installed: Path, calls: Calls) -> None:
+    run(installed, "config", "set", "TZ", "Europe/London")
+    (installed / "compose.yaml").write_text("garbage", encoding="utf-8")
+    assert run(installed, "config", "apply") == 0
+    assert "garbage" not in (installed / "compose.yaml").read_text()
+    assert ("up", "-d") in calls.compose
+    assert envfile.read(installed / ".env")["TZ"] == "Europe/London"
+
+
+# --- arr vpn -----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def vpn_installed(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    assert install(home, tmp_path, "audiobooks,mam", "--vpn", "--vpn-provider", "protonvpn") == 0
+    calls.compose.clear()
+    return home
+
+
+def test_vpn_needs_the_vpn_package(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for action in ("status", "check", "start", "stop", "config", "set"):
+        assert run(installed, "vpn", action) == 1
+    assert "arr add vpn" in capsys.readouterr().err
+    assert calls.compose == []
+
+
+def test_vpn_status_shows_the_tunnel_and_the_address(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("gluetun", "qbittorrent", "prowlarr", "mousehole"):
+        calls.states[name] = ("running", "healthy")
+    calls.ips["gluetun"] = "198.51.100.7"
+    assert run(vpn_installed, "vpn", "status") == 0
+    out = capsys.readouterr().out
+    assert "198.51.100.7" in out and "mousehole" in out and "healthy" in out
+
+
+def test_vpn_status_says_when_the_tunnel_is_down(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.states["gluetun"] = ("exited", "")
+    assert run(vpn_installed, "vpn", "status") == 1
+    assert "arr vpn start" in capsys.readouterr().out
+
+
+def test_vpn_status_shows_the_forwarded_port(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(vpn_installed, "vpn", "set", "--port-forwarding", "on", "--no-apply")
+    calls.states["gluetun"] = ("running", "healthy")
+    calls.ips["gluetun"] = "198.51.100.7"
+    calls.forwarded_port = "51820"
+    capsys.readouterr()
+    assert run(vpn_installed, "vpn", "status") == 0
+    assert "51820" in capsys.readouterr().out
+
+
+def test_vpn_check_compares_every_service_with_the_server(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("gluetun", "qbittorrent", "prowlarr", "mousehole"):
+        calls.states[name] = ("running", "")
+        calls.ips[name] = "198.51.100.7"
+    assert run(vpn_installed, "vpn", "check") == 0
+    assert "203.0.113.5" in capsys.readouterr().out  # the server's own address
+
+    calls.ips["qbittorrent"] = calls.host_ip  # a leak
+    assert run(vpn_installed, "vpn", "check") == 1
+    assert "echten Adresse" in capsys.readouterr().err
+
+    calls.ips["qbittorrent"] = "198.51.100.7"
+    calls.states["prowlarr"] = ("exited", "")
+    assert run(vpn_installed, "vpn", "check") == 1
+    assert "prowlarr läuft nicht" in capsys.readouterr().out
+
+
+def test_check_vpn_is_the_same_check(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("qbittorrent", "prowlarr", "mousehole"):
+        calls.states[name] = ("running", "")
+        calls.ips[name] = "198.51.100.7"
+    assert run(vpn_installed, "check-vpn") == 0
+    assert "geht über das VPN" in capsys.readouterr().out
+
+
+def test_vpn_start_stop_restart_logs(vpn_installed: Path, calls: Calls) -> None:
+    members = ["qbittorrent", "prowlarr", "mousehole", "gluetun"]
+    assert run(vpn_installed, "vpn", "start") == 0
+    assert calls.compose[-1] == ("up", "-d", *members)
+    assert run(vpn_installed, "vpn", "stop") == 0
+    assert calls.compose[-1] == ("stop", *members)  # the services first, gluetun last
+    calls.compose.clear()
+    assert run(vpn_installed, "vpn", "restart") == 0
+    assert [call[0] for call in calls.compose] == ["stop", "up"]
+    calls.compose.clear()
+    assert run(vpn_installed, "vpn", "logs", "--tail", "50", "-f") == 0
+    assert calls.compose[-1] == ("logs", "--tail", "50", "--follow", "gluetun")
+
+
+def test_vpn_config_shows_the_settings_but_no_secret(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    assert run(vpn_installed, "vpn", "config") == 0
+    out = capsys.readouterr().out
+    assert "protonvpn" in out and "WIREGUARD_PRIVATE_KEY" in out and "gesetzt" in out
+    assert "wg-secret-value-123" not in out
+    assert "gluetun ist nicht angelegt" in out
+
+
+def test_vpn_config_warns_when_the_running_gluetun_differs(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.states["gluetun"] = ("running", "healthy")
+    calls.envs["gluetun"] = {
+        "VPN_SERVICE_PROVIDER": "mullvad",  # arr.json says protonvpn
+        "VPN_TYPE": "wireguard",
+        "SERVER_COUNTRIES": "",
+        "VPN_PORT_FORWARDING": "off",
+        "FIREWALL_OUTBOUND_SUBNETS": "172.29.60.0/24",
+        "WIREGUARD_PRIVATE_KEY": "wg-secret-value-123",
+    }
+    capsys.readouterr()
+    assert run(vpn_installed, "vpn", "config") == 0
+    out = capsys.readouterr().out
+    assert "weicht ab" in out and "mullvad" in out and "arr config apply" in out
+    assert "wg-secret-value-123" not in out
+
+
+def test_vpn_set_changes_the_env_and_applies(vpn_installed: Path, calls: Calls) -> None:
+    code = run(
+        vpn_installed, "vpn", "set", "--countries", "Germany,Netherlands", "--port-forwarding", "on"
+    )
+    assert code == 0
+    env = envfile.read(vpn_installed / ".env")
+    assert env["SERVER_COUNTRIES"] == "Germany,Netherlands" and env["VPN_PORT_FORWARDING"] == "on"
+    assert env["WIREGUARD_PRIVATE_KEY"] == "wg-secret-value-123"  # kept
+    assert calls.compose[-1] == ("up", "-d")
+
+
+def test_vpn_set_without_apply_only_writes(vpn_installed: Path, calls: Calls) -> None:
+    assert run(vpn_installed, "vpn", "set", "--provider", "mullvad", "--no-apply") == 0
+    assert envfile.read(vpn_installed / ".env")["VPN_SERVICE_PROVIDER"] == "mullvad"
+    assert calls.compose == []
+
+
+def test_vpn_set_changes_what_runs_in_the_tunnel(vpn_installed: Path, calls: Calls) -> None:
+    assert run(vpn_installed, "vpn", "set", "--services", "qbittorrent", "--no-apply") == 0
+    assert state(vpn_installed)["vpn_services"] == ["qbittorrent"]
+    text = (vpn_installed / "compose.yaml").read_text()
+    assert text.count('network_mode: "service:gluetun"') == 1
+
+
+def test_vpn_set_refuses_what_cannot_work(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(vpn_installed, "vpn", "set") == 1  # nothing to change
+    assert "Nichts zu ändern" in capsys.readouterr().err
+    assert run(vpn_installed, "vpn", "set", "--services", "radarr") == 1
+    assert "kann nicht im Tunnel laufen" in capsys.readouterr().err
+    assert calls.compose == []
+
+
+# --- mousehole ---------------------------------------------------------------------------------
+
+
+def test_the_mam_package_installs_mousehole_with_a_password_and_hosts(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert install(home, tmp_path, "audiobooks,mam") == 0
+    env = envfile.read(home / ".env")
+    assert len(env["MOUSEHOLE_AUTH_PASSWORD"]) >= 20
+    assert "localhost" in env["MOUSEHOLE_ALLOWED_HOSTS"].split(",")
+    assert env["MOUSEHOLE_AUTH_PASSWORD"] not in (home / "compose.yaml").read_text()
+    assert (home / "config" / "mousehole").is_dir()
+    capsys.readouterr()
+    assert run(home, "credentials") == 0
+    assert env["MOUSEHOLE_AUTH_PASSWORD"] in capsys.readouterr().out
+
+
+def test_mam_without_audiobooks_is_refused(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert install(home, tmp_path, "movies,mam") == 1
+    assert "braucht" in capsys.readouterr().err
+
+
+def test_adding_mam_puts_mousehole_into_an_existing_tunnel(
+    vpn_installed: Path, calls: Calls
+) -> None:
+    run(vpn_installed, "-y", "remove", "mam")
+    data = state(vpn_installed)
+    data["vpn_services"] = ["qbittorrent", "prowlarr"]  # an older arr.json
+    (vpn_installed / "arr.json").write_text(json.dumps(data), encoding="utf-8")
+    assert run(vpn_installed, "-y", "add", "mam") == 0
+    assert "mousehole" in state(vpn_installed)["vpn_services"]
+    assert 'network_mode: "service:gluetun"' in (vpn_installed / "compose.yaml").read_text()
+
+
+# --- own services ------------------------------------------------------------------------------
+
+
+def test_custom_list_example_and_edit(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    capsys.readouterr()
+    assert run(installed, "custom") == 0
+    assert "Keine eigenen Dienste" in capsys.readouterr().out
+    assert run(installed, "custom", "example") == 0
+    assert "einfach" in capsys.readouterr().out
+    assert run(installed, "custom", "example", "einfach") == 0
+    assert "image:" in capsys.readouterr().out  # a snippet to paste
+    assert run(installed, "custom", "example", "nope") == 1
+
+    (installed / "compose.custom.yaml").write_text(
+        'name: arr\nservices:\n  whoami:\n    image: "traefik/whoami"\n', encoding="utf-8"
+    )
+    calls.states["whoami"] = ("running", "")
+    monkeypatch.setenv("EDITOR", "true")  # an "editor" that changes nothing
+    assert run(installed, "custom", "edit") == 0
+    capsys.readouterr()
+    assert run(installed, "custom") == 0
+    out = capsys.readouterr().out
+    assert "whoami" in out and "läuft" in out
+
+
+def test_custom_edit_reports_what_docker_compose_refuses(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setenv("EDITOR", "true")
+    monkeypatch.setattr(Docker, "validate", lambda self: "services.x must be a mapping")
+    assert run(installed, "custom", "edit") == 1
+    assert "must be a mapping" in capsys.readouterr().err
+
+
+def test_arr_commands_work_on_own_services(installed: Path, calls: Calls) -> None:
+    (installed / "compose.custom.yaml").write_text(
+        'name: arr\nservices:\n  whoami:\n    image: "traefik/whoami"\n', encoding="utf-8"
+    )
+    assert run(installed, "start", "whoami") == 0
+    assert any("whoami" in call for call in calls.compose)
+    assert run(installed, "-y", "add", "whoami") == 1  # it is yours, arr does not manage it
+
+
+# --- the questions of arr install --------------------------------------------------------------
+
+
+def test_install_asks_for_the_folders_and_suggests_best_practice(
+    tmp_path: Path, calls: Calls, interactive, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    arr_dir, media = tmp_path / "chosen-arr", tmp_path / "chosen-media"
+    asked = interactive(["n", str(arr_dir), str(media), "j"])  # VPN? no. Folders. Confirm.
+    code = main(["install", "--packages", "audiobooks", "--no-start", *COMMON])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "/opt/arr" in " ".join(asked.prompts) and "/srv/media" in " ".join(asked.prompts)
+    assert "Hardlinks" in out and "Frei auf dem Laufwerk" in out
+    assert "Das wird eingerichtet" in out
+    assert envfile.read(arr_dir / ".env")["MEDIA_ROOT"] == str(media.resolve())
+    assert (media / "books").is_dir() and (arr_dir / "config" / "audioarr").is_dir()
+    # arr remembers the folder, so the next commands find it without --home.
+    assert Home.locate("").path == arr_dir
+    assert main(["config"]) == 0
+
+
+def test_install_warns_about_little_room(
+    tmp_path: Path, calls: Calls, interactive, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setattr("arrcli.commands._free_space", lambda path: 2 * 1000**3)
+    interactive(["n", str(tmp_path / "a"), str(tmp_path / "m"), "j"])
+    assert main(["install", "--packages", "audiobooks", "--no-start", *COMMON]) == 0
+    out = capsys.readouterr().out
+    assert out.count("Das ist wenig") == 2 and "2.0 GB" in out
+
+
+def test_install_can_be_cancelled_at_the_summary(tmp_path: Path, calls: Calls, interactive) -> None:
+    interactive(["n", str(tmp_path / "a"), str(tmp_path / "m"), "n"])
+    assert main(["install", "--packages", "audiobooks", "--no-start", *COMMON]) == 1
+    assert not (tmp_path / "a" / "arr.json").exists()
+    assert not Home.pointer_file().exists()
+
+
+def test_install_rejects_a_relative_folder(
+    tmp_path: Path, calls: Calls, interactive, capsys: pytest.CaptureFixture[str]
+) -> None:
+    interactive(["n", "relative/path"])
+    assert main(["install", "--packages", "audiobooks", "--no-start", *COMMON]) == 1
+    assert "vollständigen Pfad" in capsys.readouterr().err
+
+
+def test_install_with_a_given_home_does_not_ask_for_it(
+    home: Path, tmp_path: Path, calls: Calls, interactive
+) -> None:
+    asked = interactive(["n", str(tmp_path / "media"), "j"])
+    code = run(home, "install", "--packages", "audiobooks", "--no-start", *COMMON)
+    assert code == 0
+    assert not any("Ordner für arr" in prompt for prompt in asked.prompts)
+    assert (home / "arr.json").exists()
+
+
+def test_install_without_a_media_dir_suggests_srv_media(tmp_path: Path) -> None:
+    ctx = Context(Home(tmp_path / "arr"), Console(assume_yes=True), Docker(Home(tmp_path / "arr")))
+    _, media = _choose_folders(ctx, argparse.Namespace(home=str(tmp_path), media_dir=None))
+    assert media == Path("/srv/media")
+
+
+# --- the login for the private images ----------------------------------------------------------
+
+
+@pytest.fixture
+def private_images(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> List[Tuple[str, str, str]]:
+    """The images need a login until ``docker login`` has been called."""
+    logins: List[Tuple[str, str, str]] = []
+    monkeypatch.setattr(Docker, "login_needed", lambda self, image: not logins)
+
+    def login(self: Docker, registry: str, user: str, token: str) -> str:
+        logins.append((registry, user, token))
+        return ""
+
+    monkeypatch.setattr(Docker, "login", login)
+    monkeypatch.setattr("arrcli.commands._ports_in_use", lambda ports: [])
+    return logins
+
+
+def start_install(home: Path, tmp_path: Path) -> int:
+    return run(
+        home, "install", "--packages", "audiobooks", "--no-connect",
+        "--media-dir", str(tmp_path / "media"), *COMMON,
+    )  # fmt: skip
+
+
+def test_install_logs_in_to_ghcr_with_the_environment(
+    home: Path, tmp_path: Path, private_images, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_GHCR_USER", "someone")
+    monkeypatch.setenv("ARR_GHCR_TOKEN", "ghp_secrettoken")
+    assert start_install(home, tmp_path) == 0
+    assert private_images == [("ghcr.io", "someone", "ghp_secrettoken")]
+    captured = capsys.readouterr()
+    assert "ghp_secrettoken" not in captured.out + captured.err
+
+
+def test_install_asks_for_the_ghcr_token_without_echo(
+    home: Path, tmp_path: Path, private_images, interactive, monkeypatch: pytest.MonkeyPatch,
+    calls: Calls,
+) -> None:  # fmt: skip
+    monkeypatch.delenv("ARR_GHCR_USER", raising=False)
+    monkeypatch.delenv("ARR_GHCR_TOKEN", raising=False)
+    asked = interactive(["n", "j", "someone"], secrets=["ghp_typedtoken"])
+    code = run(home, "install", "--packages", "audiobooks", "--no-connect",
+               "--media-dir", str(tmp_path / "media"), *COMMON)  # fmt: skip
+    assert code == 0
+    assert private_images == [("ghcr.io", "someone", "ghp_typedtoken")]
+    assert any("GitHub-Token" in prompt for prompt in asked.secret_prompts)
+    assert not any("ghp_typedtoken" in prompt for prompt in asked.prompts)
+
+
+def test_install_without_a_login_and_without_a_terminal_says_how(
+    home: Path, tmp_path: Path, private_images, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.delenv("ARR_GHCR_USER", raising=False)
+    monkeypatch.delenv("ARR_GHCR_TOKEN", raising=False)
+    assert start_install(home, tmp_path) == 1
+    out = capsys.readouterr()
+    assert "ARR_GHCR_TOKEN" in out.out and "ghcr.io" in out.err
+
+
+def test_a_refused_ghcr_login_is_reported(
+    home: Path, tmp_path: Path, private_images, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_GHCR_USER", "someone")
+    monkeypatch.setenv("ARR_GHCR_TOKEN", "ghp_badtoken")
+    monkeypatch.setattr(Docker, "login", lambda self, registry, user, token: "unauthorized")
+    assert start_install(home, tmp_path) == 1
+    captured = capsys.readouterr()
+    assert "unauthorized" in captured.err and "ghp_badtoken" not in captured.out + captured.err
+
+
+# --- arr itself --------------------------------------------------------------------------------
+
+
+def test_self_update_logs_in_to_github_through_the_environment(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: Dict[str, Any] = {}
+
+    def fake_run(command: List[str], **kwargs: Any) -> Any:
+        seen["command"], seen["env"] = command, kwargs.get("env", {})
+        return type("Done", (), {"returncode": 0})()
+
+    monkeypatch.setattr("arrcli.commands.subprocess.run", fake_run)
+    for name in [n for n in os.environ if n.startswith("GIT_CONFIG_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_updatetoken")
+    assert run(home, "self-update") == 0
+    assert all("ghp_updatetoken" not in part for part in seen["command"])
+    header = seen["env"]["GIT_CONFIG_VALUE_0"]
+    assert base64.b64decode(header.rsplit(" ", 1)[1]).decode() == "x-access-token:ghp_updatetoken"
+    assert seen["env"]["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraheader"
+    assert seen["env"]["GIT_CONFIG_COUNT"] == "1"
+
+    # Settings git already gets through GIT_CONFIG_COUNT stay where they are.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "a.b")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "c.d")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "2")
+    assert run(home, "self-update") == 0
+    assert seen["env"]["GIT_CONFIG_COUNT"] == "3"
+    assert seen["env"]["GIT_CONFIG_KEY_0"] == "a.b" and seen["env"]["GIT_CONFIG_VALUE_1"] == "2"
+    assert seen["env"]["GIT_CONFIG_KEY_2"] == "http.https://github.com/.extraheader"
+
+    monkeypatch.delenv("GITHUB_TOKEN")
+    assert run(home, "self-update") == 0
+    assert "GIT_CONFIG_KEY_2" not in seen["env"] and seen["env"]["GIT_CONFIG_COUNT"] == "2"

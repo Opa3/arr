@@ -7,6 +7,7 @@ import sys
 from typing import List, Optional
 
 from arrcli import commands as cmd
+from arrcli import custom, vpn
 from arrcli.config import Home
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -20,6 +21,9 @@ Beispiele:
   arr update                          neue Images laden und neu starten
   arr add series                      Serien dazunehmen
   arr connect --config-root /opt/yams/config     vorhandenes YAMS mit AudioARR/Filmarr verbinden
+  arr vpn [status|check|start|stop|logs|config|set]   das VPN (gluetun) betreiben
+  arr config [list|get|set|unset|apply]    Einstellungen und Geheimnisse (.env) verwalten
+  arr custom [list|edit|example]      eigene Dienste in compose.custom.yaml
 Anleitung: docs/anleitung.md"""
 
 
@@ -27,7 +31,7 @@ def _common(default: object) -> argparse.ArgumentParser:
     parent = argparse.ArgumentParser(add_help=False)
     parent.add_argument(
         "--home", default=default, metavar="ORDNER",
-        help="Ordner der Installation (Vorgabe: $ARR_HOME oder /opt/arr)",
+        help="Ordner der Installation (Vorgabe: $ARR_HOME, /etc/arr/home oder /opt/arr)",
     )  # fmt: skip
     parent.add_argument(
         "-y", "--yes", action="store_true", default=default or False,
@@ -91,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("destination", metavar="ORDNER")
     p.add_argument("--hot", action="store_true", help="ohne die Dienste vorher zu stoppen")
 
-    add("check-vpn", cmd.cmd_check_vpn, "prüfen, ob qBittorrent und Prowlarr im VPN sind")
+    add("check-vpn", cmd.cmd_check_vpn, "wie `arr vpn check`")
     p = add("urls", cmd.cmd_urls, "die Adressen der Dienste zeigen")
     p.add_argument("--host", help="Adresse des Servers (Vorgabe: die erste des Servers)")
     add("services", cmd.cmd_services, "alle Dienste, die arr kennt")
@@ -100,8 +104,44 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("names", nargs="+", metavar="Paket|Dienst")
     p = add("remove", cmd.cmd_remove, "ein Paket oder einen Dienst wegnehmen")
     p.add_argument("names", nargs="+", metavar="Paket|Dienst")
-    p = add("config", cmd.cmd_config, "Einstellungen zeigen oder die Dateien neu schreiben")
-    p.add_argument("action", choices=["show", "regenerate"], nargs="?", default="show")
+    p = add("config", cmd.cmd_config, "Einstellungen und Geheimnisse (.env) zentral verwalten")
+    p.add_argument(
+        "action",
+        choices=cmd.CONFIG_ACTIONS,
+        nargs="?",
+        default="show",
+        help="show | list | get NAME | set NAME [WERT] | unset NAME | regenerate | apply",
+    )
+    p.add_argument("key", nargs="?", metavar="NAME")
+    p.add_argument("value", nargs="?", metavar="WERT")
+    p.add_argument("--show-secrets", action="store_true", help="bei list auch Geheimnisse zeigen")
+
+    p = add("vpn", vpn.cmd_vpn, "das VPN (gluetun) betreiben: status, check, start, stop …")
+    p.add_argument(
+        "action",
+        choices=vpn.ACTIONS,
+        metavar="Aktion",
+        nargs="?",
+        default="status",
+        help="status (Vorgabe) | check | start | stop | restart | logs | config | set",
+    )
+    p.add_argument("-f", "--follow", action="store_true", help="bei logs: mitlesen")
+    p.add_argument("--tail", type=int, default=200, help="bei logs: so viele Zeilen")
+    p.add_argument("--provider", help="bei set: VPN-Anbieter (siehe gluetun-Wiki)")
+    p.add_argument(
+        "--type", choices=["wireguard", "openvpn"], help="bei set: WireGuard oder OpenVPN"
+    )
+    p.add_argument("--countries", help='bei set: Länder, getrennt mit Komma ("" für alle)')
+    p.add_argument("--port-forwarding", choices=["on", "off"], help="bei set")
+    p.add_argument(
+        "--services", help="bei set: Dienste im Tunnel, zum Beispiel qbittorrent,prowlarr"
+    )
+    p.add_argument("--no-apply", action="store_true", help="bei set: nur schreiben, nicht starten")
+
+    p = add("custom", custom.cmd_custom, "eigene Dienste in compose.custom.yaml")
+    p.add_argument("action", choices=custom.ACTIONS, nargs="?", default="list",
+                   help="list | edit | example [NAME]")  # fmt: skip
+    p.add_argument("name", nargs="?", metavar="NAME")
 
     p = add("connect", cmd.cmd_connect, "API-Keys der Dienste in AudioARR und Filmarr eintragen")
     p.add_argument(
