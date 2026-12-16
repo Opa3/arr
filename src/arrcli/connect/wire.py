@@ -1,0 +1,416 @@
+"""Entering what ``keys.py`` found into AudioARR and Filmarr, and linking the two apps.
+
+Rules that hold everywhere in here:
+
+* Nothing that is already set up is overwritten unless ``force`` is on: a person may have
+  changed it in the web UI on purpose, and the apps do not tell their secrets back.
+* A service that arr cannot find a key for is skipped with the reason, never guessed.
+* ``dry_run`` reads and plans, but creates no account and changes no setting.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from arrcli.catalog import SERVICES
+from arrcli.connect.apps import App, new_admin_password, wait_for_setup_code
+from arrcli.connect.keys import Found, discover
+from arrcli.http import Http, HttpError
+from arrcli.ui import UserError
+
+FILMARR_KINDS = ["seerr", "radarr", "sonarr", "jellyfin", "bazarr", "prowlarr", "sabnzbd"]
+"""Connections of Filmarr that need only an address and an API key. qBittorrent follows
+separately: it needs a login."""
+AUDIOARR_KEYED = ["prowlarr", "sabnzbd"]
+
+
+@dataclass
+class Options:
+    config_root: Path
+    installed: List[str]
+    """Services to consider. For an install by arr: the installed ones; otherwise every service
+    that has a config folder."""
+    tunnelled: List[str] = field(default_factory=list)
+    address_mode: str = "container"
+    """``container``: ``http://radarr:7878`` (apps and services in one Docker network);
+    ``host``: ``http://<host ip>:<published port>`` (works for any setup, e.g. YAMS)."""
+    host_ip: str = ""
+    audioarr_url: str = "http://127.0.0.1:8585"
+    filmarr_url: str = "http://127.0.0.1:8586"
+    audioarr_inner: str = "http://audioarr:8585"
+    filmarr_inner: str = "http://filmarr:8586"
+    keys: Dict[str, str] = field(default_factory=dict)
+    qbittorrent_user: str = ""
+    qbittorrent_password: str = ""
+    abs_token: str = ""
+    abs_url: str = ""
+    urls: Dict[str, str] = field(default_factory=dict)
+    dirs: Dict[str, Path] = field(default_factory=dict)
+    force: bool = False
+    dry_run: bool = False
+    rotate_keys: bool = False
+
+
+@dataclass
+class Line:
+    level: str
+    """``ok``, ``skip``, ``warn`` or ``fail``."""
+    text: str
+
+
+@dataclass
+class Report:
+    lines: List[Line] = field(default_factory=list)
+
+    def add(self, level: str, text: str) -> None:
+        self.lines.append(Line(level, text))
+
+    @property
+    def failed(self) -> bool:
+        return any(line.level == "fail" for line in self.lines)
+
+
+class SecretStore:
+    """``.arr-secrets.json``: what arr made up itself (admin passwords, API keys)."""
+
+    def __init__(self, load: Callable[[], Dict[str, Any]], save: Callable[[Dict[str, Any]], None]):
+        self._load, self._save = load, save
+
+    def get(self, name: str) -> Dict[str, Any]:
+        return dict(self._load().get(name, {}))
+
+    def put(self, name: str, **values: Any) -> None:
+        data = self._load()
+        data[name] = {**data.get(name, {}), **values}
+        self._save(data)
+
+
+# --- addresses -----------------------------------------------------------------------------
+
+
+def service_url(name: str, found: Found, options: Options) -> str:
+    """How the apps reach a service."""
+    if name in options.urls:
+        return options.urls[name].rstrip("/")
+    svc = SERVICES.get(name)
+    if options.address_mode == "host":
+        port = svc.published_port if svc else found.port
+        return f"http://{options.host_ip}:{port}{found.url_base}"
+    host = "gluetun" if name in options.tunnelled else name
+    return f"http://{host}:{found.port}{found.url_base}"
+
+
+# --- access to the two apps ----------------------------------------------------------------
+
+
+def ensure_access(
+    app: App,
+    options: Options,
+    store: SecretStore,
+    get_logs: Callable[[str], str],
+    report: Report,
+) -> Optional[str]:
+    """An API key for the app: the one given, the one arr saved, or a new account's."""
+    saved = store.get(app.name)
+    for source, key in (
+        ("angegeben", options.keys.get(app.name)),
+        ("gespeichert", saved.get("api_key")),
+    ):
+        if key and app.key_works(key):
+            return key
+        if key:
+            report.add("warn", f"{app.title}: der {source}e API-Key gilt nicht (mehr).")
+
+    if app.waiting_for_setup():
+        if options.dry_run:
+            report.add("skip", f"{app.title}: würde den Admin-Zugang anlegen (Trockenlauf).")
+            return None
+        code = wait_for_setup_code(get_logs, app.name)
+        if not code:
+            raise UserError(
+                f"Im Log von {app.name} steht kein „setup code“. Läuft der Container, und ist "
+                f"das Log nicht schon voll? `docker logs {app.name} | grep 'setup code'`"
+            )
+        password = new_admin_password()
+        key = app.set_up(code, "admin", password)
+        store.put(app.name, api_key=key, admin_user="admin", admin_password=password)
+        report.add(
+            "ok",
+            f"{app.title}: Admin-Zugang „admin“ angelegt (Passwort: `arr credentials`) "
+            "und API-Key erzeugt.",
+        )
+        return key
+
+    if options.rotate_keys and saved.get("admin_password"):
+        if options.dry_run:
+            report.add("skip", f"{app.title}: würde einen neuen API-Key erzeugen (Trockenlauf).")
+            return None
+        key = app.log_in_and_new_key(saved["admin_user"], saved["admin_password"])
+        store.put(app.name, api_key=key)
+        report.add("warn", f"{app.title}: neuer API-Key erzeugt, der alte gilt nicht mehr.")
+        return key
+
+    raise UserError(
+        f"{app.title} hat schon einen Admin, und arr kennt keinen gültigen API-Key. In "
+        f"{app.title} unter Einstellungen → Anmeldung → „API-Key erzeugen“ einen holen und "
+        f"mit --{app.name}-key (oder ARR_{app.name.upper()}_KEY) übergeben. "
+        "Mit --rotate-keys macht arr das selbst, wenn es den Admin angelegt hat."
+    )
+
+
+# --- Filmarr -------------------------------------------------------------------------------
+
+
+def wire_filmarr(http: Http, found: Dict[str, Found], options: Options, report: Report) -> None:
+    existing: Dict[str, Dict[str, Any]] = {}
+    for row in http.get("/api/v1/connections") or []:
+        existing[row["kind"]] = row
+
+    plan: List[Dict[str, Any]] = []
+    for kind in FILMARR_KINDS:
+        item = found.get(kind)
+        if item is None or kind not in options.installed:
+            continue
+        if not item.ok:
+            report.add("skip", f"Filmarr ← {SERVICES[kind].title}: {item.problem}.")
+            continue
+        plan.append(
+            {"kind": kind, "base_url": service_url(kind, item, options), "api_key": item.api_key}
+        )
+    if "qbittorrent" in options.installed:
+        if options.qbittorrent_user and options.qbittorrent_password:
+            qb = Found("qbittorrent", port=SERVICES["qbittorrent"].port)
+            plan.append(
+                {
+                    "kind": "qbittorrent",
+                    "base_url": service_url("qbittorrent", qb, options),
+                    "username": options.qbittorrent_user,
+                    "password": options.qbittorrent_password,
+                }
+            )
+        else:
+            report.add("skip", "Filmarr ← qBittorrent: Benutzer und Passwort fehlen.")
+
+    for entry in plan:
+        _apply_connection(http, existing.get(entry["kind"]), entry, options, report)
+
+
+def _apply_connection(
+    http: Http,
+    current: Optional[Dict[str, Any]],
+    entry: Dict[str, Any],
+    options: Options,
+    report: Report,
+) -> None:
+    title = SERVICES[entry["kind"]].title
+    label = f"Filmarr ← {title}"
+    if current and not options.force:
+        report.add("skip", f"{label}: schon eingetragen (mit --force überschreiben).")
+        return
+    if options.dry_run:
+        report.add("skip", f"{label}: würde {entry['base_url']} eintragen (Trockenlauf).")
+        return
+    try:
+        if current:
+            changes = {k: v for k, v in entry.items() if k != "kind"}
+            row = http.patch(f"/api/v1/connections/{current['id']}", changes)
+        else:
+            row = http.post("/api/v1/connections", entry)
+        result = http.post(f"/api/v1/connections/{row['id']}/test") or {}
+    except HttpError as error:
+        report.add("fail", f"{label}: {error.message}")
+        return
+    verb = "aktualisiert" if current else "eingetragen"
+    if result.get("ok"):
+        version = f" (Version {result['version']})" if result.get("version") else ""
+        report.add("ok", f"{label}: {verb}, Verbindung geht{version}.")
+    else:
+        report.add("warn", f"{label}: {verb}, aber der Test sagt: {result.get('message', '?')}")
+
+
+# --- AudioARR ------------------------------------------------------------------------------
+
+
+def wire_audioarr(http: Http, found: Dict[str, Found], options: Options, report: Report) -> None:
+    for name in AUDIOARR_KEYED:
+        item = found.get(name)
+        if item is None or name not in options.installed:
+            continue
+        if not item.ok:
+            report.add("skip", f"AudioARR ← {SERVICES[name].title}: {item.problem}.")
+            continue
+        values = {"url": service_url(name, item, options), "api_key": item.api_key}
+        _apply_section(http, name, values, "api_key_set", options, report)
+
+    if "qbittorrent" in options.installed:
+        if options.qbittorrent_user and options.qbittorrent_password:
+            qb = Found("qbittorrent", port=SERVICES["qbittorrent"].port)
+            values = {
+                "url": service_url("qbittorrent", qb, options),
+                "username": options.qbittorrent_user,
+                "password": options.qbittorrent_password,
+            }
+            _apply_section(http, "qbittorrent", values, "password_set", options, report)
+        else:
+            report.add("skip", "AudioARR ← qBittorrent: Benutzer und Passwort fehlen.")
+
+    if "audiobookshelf" in options.installed:
+        if options.abs_token:
+            url = options.abs_url or (
+                f"http://{options.host_ip}:13378"
+                if options.address_mode == "host"
+                else "http://audiobookshelf:80"
+            )
+            _apply_section(
+                http, "audiobookshelf", {"url": url, "token": options.abs_token},
+                "token_set", options, report,
+            )  # fmt: skip
+            _choose_library(http, options, report)
+        else:
+            report.add(
+                "skip",
+                "AudioARR ← Audiobookshelf: Token fehlt (Audiobookshelf → Einstellungen → "
+                "Benutzer → Konto → API-Token, dann --abs-token).",
+            )
+
+
+def _apply_section(
+    http: Http,
+    section: str,
+    values: Dict[str, str],
+    secret_flag: str,
+    options: Options,
+    report: Report,
+) -> None:
+    title = section if section not in SERVICES else SERVICES[section].title
+    label = f"AudioARR ← {title}"
+    try:
+        current = http.get(f"/api/v1/settings/{section}") or {}
+        if current.get("url") and current.get(secret_flag) and not options.force:
+            report.add("skip", f"{label}: schon eingetragen (mit --force überschreiben).")
+            return
+        if options.dry_run:
+            report.add("skip", f"{label}: würde {values['url']} eintragen (Trockenlauf).")
+            return
+        http.patch(f"/api/v1/settings/{section}", values)
+        result = http.post(f"/api/v1/settings/{section}/test", {}) or {}
+    except HttpError as error:
+        report.add("fail", f"{label}: {error.message}")
+        return
+    if result.get("ok"):
+        report.add("ok", f"{label}: eingetragen, Verbindung geht.")
+    else:
+        report.add(
+            "warn", f"{label}: eingetragen, aber der Test sagt: {result.get('message', '?')}"
+        )
+
+
+def _choose_library(http: Http, options: Options, report: Report) -> None:
+    """Point AudioARR at the Audiobookshelf library that shows ``/data/books``."""
+    if options.dry_run:
+        return
+    try:
+        current = http.get("/api/v1/settings/audiobookshelf") or {}
+        if current.get("library_id") and not options.force:
+            return
+        answer = http.post("/api/v1/settings/audiobookshelf/libraries", {}) or {}
+        books = [lib for lib in answer.get("libraries", []) if lib.get("media_type") == "book"]
+        root = (http.get("/api/v1/settings/library") or {}).get("root", "/data/books")
+        match = [lib for lib in books if root in lib.get("folders", [])] or (
+            books if len(books) == 1 else []
+        )
+        if len(match) == 1:
+            http.patch("/api/v1/settings/audiobookshelf", {"library_id": match[0]["id"]})
+            report.add("ok", f"AudioARR ← Audiobookshelf: Bibliothek „{match[0]['name']}“ gewählt.")
+        else:
+            report.add(
+                "warn",
+                "AudioARR ← Audiobookshelf: keine eindeutige Bibliothek für "
+                f"{root}. In AudioARR unter Einstellungen → Verbindungen wählen.",
+            )
+    except HttpError as error:
+        report.add("fail", f"AudioARR ← Audiobookshelf (Bibliothek): {error.message}")
+
+
+# --- the two apps know each other ----------------------------------------------------------
+
+
+def link_apps(
+    audioarr: Optional[Http], filmarr: Optional[Http],
+    keys: Dict[str, str], options: Options, report: Report,
+) -> None:  # fmt: skip
+    """AudioARR gets Filmarr's address and key, Filmarr gets AudioARR's. Each only reads from
+    the other. The shared overview stays off: switching it on is the person's choice."""
+    if audioarr is None or filmarr is None:
+        return
+    pairs = (
+        ("AudioARR ← Filmarr", audioarr, "filmarr", options.filmarr_inner, keys["filmarr"],
+         "/api/v1/settings/filmarr/test"),
+        ("Filmarr ← AudioARR", filmarr, "audioarr", options.audioarr_inner, keys["audioarr"],
+         "/api/v1/companions/audioarr/test"),
+    )  # fmt: skip
+    for label, http, section, url, key, test in pairs:
+        try:
+            current = http.get(f"/api/v1/settings/{section}") or {}
+            if current.get("url") and current.get("api_key_set") and not options.force:
+                report.add("skip", f"{label}: schon eingetragen (mit --force überschreiben).")
+                continue
+            if options.dry_run:
+                report.add("skip", f"{label}: würde {url} eintragen (Trockenlauf).")
+                continue
+            http.patch(f"/api/v1/settings/{section}", {"url": url, "api_key": key})
+            result = http.post(test, {}) or {}
+        except HttpError as error:
+            report.add("fail", f"{label}: {error.message}")
+            continue
+        if result.get("ok"):
+            report.add("ok", f"{label}: verbunden.")
+        else:
+            report.add(
+                "warn", f"{label}: eingetragen, aber der Test sagt: {result.get('message', '?')}"
+            )
+
+
+# --- the whole run -------------------------------------------------------------------------
+
+
+def run(
+    options: Options,
+    store: SecretStore,
+    get_logs: Callable[[str], str],
+    wanted_apps: List[str],
+) -> Report:
+    report = Report()
+    names = [n for n in options.installed if n not in ("audioarr", "filmarr")]
+    found = discover(options.config_root, names, options.dirs)
+    for name, item in found.items():
+        if item.ok:
+            report.add("ok", f"{SERVICES[name].title}: API-Key gefunden ({item.path}).")
+
+    apps: Dict[str, App] = {}
+    https: Dict[str, Http] = {}
+    keys: Dict[str, str] = {}
+    urls = {"audioarr": options.audioarr_url, "filmarr": options.filmarr_url}
+    for name in wanted_apps:
+        app = App(name, urls[name])
+        if not app.reachable():
+            report.add("warn", f"{app.title} antwortet unter {app.base_url} nicht, übersprungen.")
+            continue
+        try:
+            key = ensure_access(app, options, store, get_logs, report)
+        except (UserError, HttpError) as error:
+            report.add("fail", f"{app.title}: {getattr(error, 'message', None) or error}")
+            continue
+        if key is None:
+            continue
+        apps[name], keys[name], https[name] = app, key, app.with_key(key)
+
+    if "audioarr" in https:
+        wire_audioarr(https["audioarr"], found, options, report)
+    if "filmarr" in https:
+        wire_filmarr(https["filmarr"], found, options, report)
+    if len(https) == 2:
+        link_apps(https["audioarr"], https["filmarr"], keys, options, report)
+    return report

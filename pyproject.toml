@@ -1,0 +1,32 @@
+[project]
+name = "arr"
+version = "0.1.0"
+description = "Installer and command line tool for the arr stack (audiobooks, films, series)"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+# The tool itself needs nothing but the standard library: it runs on a bare Debian or
+# Ubuntu host. pytest and ruff are for development only.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff==0.17.7", "shellcheck-py>=0.10"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["UP006", "UP007", "UP035", "UP045", "RUF005", "SIM108"]  # keep typing.List/Optional: Python 3.9 target
+
+[tool.ruff.lint.isort]
+known-local-folder = ["fakes", "conftest"]

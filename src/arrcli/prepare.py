@@ -1,0 +1,176 @@
+"""Getting a host ready: folders, owners, the values in ``.env``."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import socket
+import subprocess
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from arrcli.catalog import GLUETUN, SERVICES
+from arrcli.config import DEFAULT_SUBNET, Home, State
+from arrcli.ui import UserError
+from arrcli.versions import AUDIOARR_VERSION, FILMARR_VERSION
+
+# Folders inside the media folder that a service brings along (everything is mounted as /data).
+MEDIA_DIRS = {
+    "radarr": ["movies"],
+    "jellyfin": ["movies", "tv"],
+    "sonarr": ["tv"],
+    "bazarr": ["movies", "tv"],
+    "audiobookshelf": ["books"],
+    "audioarr": ["books"],
+    "qbittorrent": ["downloads/torrents"],
+    "sabnzbd": ["downloads/usenet/complete", "downloads/usenet/incomplete"],
+}
+
+
+def host_ip() -> str:
+    """The first address of this host, as ``hostname -I`` lists it (like YAMS does)."""
+    try:
+        out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, check=False)
+        first = out.stdout.split()
+        if first:
+            return first[0]
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))  # no packet is sent
+            return str(sock.getsockname()[0])
+    except OSError:
+        return "127.0.0.1"
+
+
+def detect_timezone() -> str:
+    env = os.environ.get("TZ")
+    if env:
+        return env
+    try:
+        text = Path("/etc/timezone").read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    except OSError:
+        pass
+    try:
+        link = os.readlink("/etc/localtime")
+        if "zoneinfo/" in link:
+            return link.split("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    return "Europe/Berlin"
+
+
+def detect_owner(username: str = "") -> Tuple[str, int, int]:
+    """The user that owns the files: the one named, else the person who ran sudo, else the
+    current user (as root: the first normal user, 1000)."""
+    import pwd
+
+    candidates = [username, os.environ.get("SUDO_USER", ""), ""]
+    for name in candidates:
+        if name:
+            try:
+                entry = pwd.getpwnam(name)
+            except KeyError:
+                if name == username:
+                    raise UserError(f"Den Benutzer „{name}“ gibt es nicht.") from None
+                continue
+            return entry.pw_name, entry.pw_uid, entry.pw_gid
+    uid = os.getuid()
+    if uid != 0:
+        entry = pwd.getpwuid(uid)
+        return entry.pw_name, entry.pw_uid, entry.pw_gid
+    return "", 1000, 1000
+
+
+def default_env(
+    state: State, home: Home, current: Dict[str, str], media_dir: str, puid: int, pgid: int, tz: str
+) -> Dict[str, str]:
+    """``.env`` with every value the compose file needs; what is there already stays."""
+    values = dict(current)
+    defaults = {
+        "PUID": str(puid),
+        "PGID": str(pgid),
+        "TZ": tz,
+        "MEDIA_ROOT": media_dir,
+        "CONFIG_ROOT": str(home.path / "config"),
+        "ARR_SUBNET": DEFAULT_SUBNET,
+        "AUDIOARR_VERSION": AUDIOARR_VERSION,
+        "FILMARR_VERSION": FILMARR_VERSION,
+    }
+    for key, value in defaults.items():
+        values.setdefault(key, value)
+    if "searxng" in state.services():
+        values.setdefault("SEARXNG_SECRET", secrets.token_hex(32))
+    if GLUETUN in state.services():
+        values.setdefault("VPN_PORT_FORWARDING", "on" if state.vpn_port_forwarding else "off")
+    return values
+
+
+def vpn_missing(state: State, env: Dict[str, str]) -> List[str]:
+    """Variables gluetun needs that are still empty."""
+    if not state.vpn_enabled:
+        return []
+    needed = ["VPN_SERVICE_PROVIDER"]
+    needed += (
+        ["OPENVPN_USER", "OPENVPN_PASSWORD"]
+        if state.vpn_type == "openvpn"
+        else ["WIREGUARD_PRIVATE_KEY"]
+    )
+    return [key for key in needed if not env.get(key)]
+
+
+def folders(state: State, media_dir: Path, config_root: Path) -> Tuple[List[Path], List[Path]]:
+    """``(media folders, config folders)`` the chosen services need."""
+    media: List[Path] = []
+    config: List[Path] = []
+    for name in state.services():
+        for sub in MEDIA_DIRS.get(name, []):
+            path = media_dir / sub
+            if path not in media:
+                media.append(path)
+        svc = SERVICES[name]
+        if svc.config_path:
+            config.append(config_root / (svc.config_host or name))
+        if name == "audiobookshelf":
+            config.append(config_root / "audiobookshelf" / "metadata")
+    if state.vpn_enabled:
+        config.append(config_root / GLUETUN)
+    return media, config
+
+
+def _make(path: Path) -> List[Path]:
+    """``mkdir -p``; returns exactly the folders that did not exist before, parents first."""
+    missing: List[Path] = []
+    node = path
+    while not node.exists():
+        missing.append(node)
+        node = node.parent
+    path.mkdir(parents=True, mode=0o775, exist_ok=True)
+    return list(reversed(missing))
+
+
+def create_folders(
+    media: List[Path], config: List[Path], puid: int, pgid: int
+) -> Tuple[List[Path], Optional[str]]:
+    """Create the folders and give the new ones to ``puid:pgid`` (only possible as root).
+    A folder that exists already, its parents and what is inside it are never touched.
+    Returns the created folders and a warning if their owner could not be set."""
+    created: List[Path] = []
+    for path in media + config:
+        try:
+            created += [p for p in _make(path) if p not in created]
+        except OSError as error:
+            raise UserError(f"Der Ordner {path} lässt sich nicht anlegen: {error}") from None
+    if os.geteuid() == 0:
+        for path in created:
+            os.chown(path, puid, pgid)
+        return created, None
+    if created:
+        return created, (
+            "arr läuft nicht als root, die neuen Ordner gehören dem aktuellen Benutzer. "
+            "Gehören die Dateien PUID/PGID, ggf. `sudo chown` nachholen."
+        )
+    return created, None
