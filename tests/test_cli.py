@@ -1104,8 +1104,14 @@ def test_a_refused_ghcr_login_is_reported(
 
 
 def test_self_update_logs_in_to_github_through_the_environment(
-    home: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    checkout = tmp_path / "checkout"  # a checkout of arr, wherever the tests run from
+    (checkout / ".git").mkdir(parents=True)
+    (checkout / "src" / "arrcli").mkdir(parents=True)
+    monkeypatch.setattr(
+        "arrcli.commands.__file__", str(checkout / "src" / "arrcli" / "commands.py")
+    )
     seen: Dict[str, Any] = {}
 
     def fake_run(command: List[str], **kwargs: Any) -> Any:
