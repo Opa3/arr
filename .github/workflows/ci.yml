@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (Python ${{ matrix.python }})
+    # GitHub-hosted by default; set the repository variable CI_RUNS_ON (a JSON string or list,
+    # for example "self-hosted") to use your own runner.
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    env:
+      PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # ruff, shellcheck, pytest and `docker compose config` on every package combination all
+      # run inside this build. The image name is unique per run: nothing else on a shared
+      # runner is touched, and only this image is removed afterwards.
+      - name: Check
+        run: |
+          tag="arr-check:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${PYTHON}"
+          docker build --target check \
+            --build-arg "PYTHON_IMAGE=python:${PYTHON}-slim" \
+            --tag "$tag" .
+          docker rmi "$tag"
