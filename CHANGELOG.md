@@ -41,3 +41,4 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 - Die Abschlussmeldung von `arr install` und `arr remove` nennt nur, was zur Auswahl passt;
   `arr remove` nennt bei Abhängigkeiten, was mit entfernt werden muss.
 - CI läuft nur auf GitHub-Runnern (das Repository ist öffentlich).
+- Neue Installationen starten mit AudioARR 0.14.0 und Filmarr 0.5.0 (vorher 0.13.0 und 0.4.0).

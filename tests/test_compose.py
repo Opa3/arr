@@ -29,8 +29,8 @@ BASE_ENV = {
     "MEDIA_ROOT": "/srv/media",
     "CONFIG_ROOT": "/opt/arr/config",
     "ARR_SUBNET": "172.29.60.0/24",
-    "AUDIOARR_VERSION": "0.13.0",
-    "FILMARR_VERSION": "0.4.0",
+    "AUDIOARR_VERSION": "0.14.0",
+    "FILMARR_VERSION": "0.5.0",
     "MOUSEHOLE_ALLOWED_HOSTS": "localhost,192.168.1.10",
 }
 
