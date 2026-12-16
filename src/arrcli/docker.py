@@ -1,0 +1,107 @@
+"""Everything that runs ``docker``. One class, so tests can replace it as a whole."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from typing import List, Optional
+
+from arrcli.config import Home
+from arrcli.ui import UserError
+
+
+class Docker:
+    def __init__(self, home: Home) -> None:
+        self.home = home
+
+    # --- checks -----------------------------------------------------------------------------
+
+    @staticmethod
+    def problems() -> List[str]:
+        """What stops docker from working here, in words for the person; empty if nothing."""
+        if shutil.which("docker") is None:
+            return ["Docker ist nicht installiert (https://docs.docker.com/engine/install/)."]
+        found: List[str] = []
+        compose = subprocess.run(
+            ["docker", "compose", "version"], capture_output=True, text=True, check=False
+        )
+        if compose.returncode != 0:
+            found.append("Das Docker-Plugin „compose“ fehlt (Paket docker-compose-plugin).")
+        info = subprocess.run(["docker", "info"], capture_output=True, text=True, check=False)
+        if info.returncode != 0:
+            error = (info.stderr or "").lower()
+            if "permission denied" in error:
+                found.append(
+                    "Docker verweigert den Zugriff. Als root starten oder den Benutzer in die "
+                    "Gruppe docker aufnehmen (und neu anmelden)."
+                )
+            else:
+                found.append(
+                    "Der Docker-Dienst antwortet nicht (läuft er? `systemctl status docker`)."
+                )
+        if shutil.which("docker") == "/snap/bin/docker":
+            found.append("Docker kommt aus snap. Bitte das offizielle Docker installieren.")
+        return found
+
+    # --- compose ----------------------------------------------------------------------------
+
+    def base(self) -> List[str]:
+        cmd = [
+            "docker", "compose",
+            "--project-directory", str(self.home.path),
+            "-f", str(self.home.compose_file),
+        ]  # fmt: skip
+        if self.home.custom_file.exists():
+            cmd += ["-f", str(self.home.custom_file)]
+        return cmd
+
+    def compose(self, *args: str, capture: bool = False, check: bool = True) -> str:
+        """Run ``docker compose …``. With ``capture`` the output is returned, else it is shown."""
+        cmd = self.base() + list(args)
+        result = subprocess.run(
+            cmd, capture_output=capture, text=True, check=False, cwd=str(self.home.path)
+        )
+        if check and result.returncode != 0:
+            detail = (result.stderr or "").strip() if capture else ""
+            raise UserError(
+                f"`docker compose {' '.join(args)}` ist fehlgeschlagen (Code {result.returncode})."
+                + (f"\n{detail}" if detail else "")
+            )
+        return result.stdout if capture else ""
+
+    def validate(self) -> Optional[str]:
+        """``docker compose config`` on the generated files: None if fine, else the error."""
+        cmd = self.base() + ["config", "--quiet"]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return None if result.returncode == 0 else (result.stderr or "").strip()
+
+    # --- containers -------------------------------------------------------------------------
+
+    def logs(self, container: str, tail: int = 400) -> str:
+        result = subprocess.run(
+            ["docker", "logs", "--tail", str(tail), container],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        return (result.stdout or "") + (result.stderr or "")
+
+    def running(self) -> List[str]:
+        """Names of the containers of this project that are running."""
+        out = self.compose("ps", "--format", "{{.Name}}", "--status", "running", capture=True)
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
+    def exec(self, container: str, *command: str) -> str:
+        result = subprocess.run(
+            ["docker", "exec", container, *command],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        return (result.stdout or "").strip()
+
+    def login_needed(self, image: str) -> bool:
+        """True if pulling a private image fails because there is no login."""
+        result = subprocess.run(
+            ["docker", "manifest", "inspect", image], capture_output=True, text=True, check=False
+        )
+        text = (result.stderr or "").lower()
+        return result.returncode != 0 and any(
+            word in text for word in ("unauthorized", "denied", "authentication")
+        )

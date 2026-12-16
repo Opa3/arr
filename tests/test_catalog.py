@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import pytest
+
+from arrcli.catalog import (
+    GLUETUN,
+    PACKAGES,
+    SERVICES,
+    Selection,
+    resolve_package_names,
+)
+
+
+def test_every_package_service_exists() -> None:
+    for package in PACKAGES.values():
+        for name in package.services:
+            assert name in SERVICES, f"{package.name} names unknown service {name}"
+
+
+def test_package_dependencies_exist() -> None:
+    for package in PACKAGES.values():
+        for needed in package.needs_one_of:
+            assert needed in PACKAGES
+
+
+def test_container_name_is_the_service_name() -> None:
+    # Everything else (http://radarr:7878) relies on it.
+    for name, service in SERVICES.items():
+        assert service.name == name
+
+
+def test_audiobooks_package_content() -> None:
+    selection = Selection(["audiobooks"])
+    assert selection.services() == ["audioarr", "audiobookshelf", "prowlarr", "qbittorrent"]
+
+
+def test_shared_services_appear_once() -> None:
+    selection = Selection(["movies", "series"])
+    names = selection.services()
+    assert len(names) == len(set(names))
+    assert {"radarr", "sonarr", "jellyfin", "filmarr", "bazarr"} <= set(names)
+
+
+def test_services_off_and_on() -> None:
+    selection = Selection(["movies"], services_on=["sabnzbd"], services_off=["bazarr"])
+    names = selection.services()
+    assert "sabnzbd" in names
+    assert "bazarr" not in names
+
+
+def test_order_is_stable() -> None:
+    first = Selection(["series", "audiobooks", "movies"]).services()
+    second = Selection(["movies", "series", "audiobooks"]).services()
+    assert first == second
+
+
+def test_requests_need_movies_or_series() -> None:
+    assert Selection(["requests"]).problems()
+    assert not Selection(["requests", "series"]).problems()
+    assert not Selection(["requests", "movies"]).problems()
+
+
+def test_websearch_needs_audiobooks() -> None:
+    assert Selection(["websearch", "movies"]).problems()
+    assert not Selection(["websearch", "audiobooks"]).problems()
+
+
+def test_resolve_orders_and_dedups() -> None:
+    assert resolve_package_names(["Movies", " audiobooks", "movies", ""]) == [
+        "audiobooks",
+        "movies",
+    ]
+
+
+def test_resolve_unknown_package() -> None:
+    with pytest.raises(KeyError):
+        resolve_package_names(["audiobooks", "nonsense"])
+
+
+def test_only_vpn_capable_services_may_be_tunnelled() -> None:
+    capable = {n for n, s in SERVICES.items() if s.vpn_capable}
+    assert capable == {"qbittorrent", "prowlarr", "sabnzbd"}
+    assert GLUETUN not in capable
+
+
+def test_private_images_are_the_two_apps() -> None:
+    assert {n for n, s in SERVICES.items() if s.private_image} == {"audioarr", "filmarr"}
+
+
+def test_no_two_services_publish_the_same_port() -> None:
+    seen: dict[str, str] = {}
+    for name, service in SERVICES.items():
+        ports = [str(service.published_port)] if service.port else []
+        ports += [p.split(":")[0] for p in service.extra_ports if not p.endswith("/udp")]
+        for port in ports:
+            assert port not in seen, f"{name} and {seen[port]} both publish {port}"
+            seen[port] = name

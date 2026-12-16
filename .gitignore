@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+/build/
+/dist/
+# What `arr` writes next to itself during tests or by accident: never commit it.
+.env
+.arr-secrets.json
