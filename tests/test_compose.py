@@ -20,6 +20,7 @@ VPN_ENV = {
     "OPENVPN_USER": "vpn-user-test",
     "OPENVPN_PASSWORD": "vpn-password-test",
     "SEARXNG_SECRET": "0" * 64,
+    "MOUSEHOLE_AUTH_PASSWORD": "mousehole-password-test",
 }
 BASE_ENV = {
     "PUID": "1000",
@@ -30,6 +31,7 @@ BASE_ENV = {
     "ARR_SUBNET": "172.29.60.0/24",
     "AUDIOARR_VERSION": "0.13.0",
     "FILMARR_VERSION": "0.4.0",
+    "MOUSEHOLE_ALLOWED_HOSTS": "localhost,192.168.1.10",
 }
 
 
@@ -92,6 +94,29 @@ def test_tunnelled_services_must_be_installed() -> None:
     assert state.tunnelled() == []  # no gluetun
     state = _state(["audiobooks", "vpn"], vpn_services=["qbittorrent", "audioarr"])
     assert state.tunnelled() == ["qbittorrent"]  # audioarr cannot be tunnelled
+
+
+def test_mousehole_is_tunnelled_with_the_vpn_and_has_its_own_ports_without() -> None:
+    text = compose.render(_state(["audiobooks", "vpn", "mam"]))
+    block = text.split("\n  mousehole:\n", 1)[1].split("\n\n", 1)[0]
+    assert 'network_mode: "service:gluetun"' in block and "ports:" not in block
+    gluetun = text.split("\n  gluetun:\n", 1)[1].split("\n\n", 1)[0]
+    assert '"5010:5010"' in gluetun
+    plain = compose.render(_state(["audiobooks", "mam"]))
+    block = plain.split("\n  mousehole:\n", 1)[1].split("\n\n", 1)[0]
+    assert '"5010:5010"' in block and "network_mode" not in block
+
+
+def test_mousehole_reads_its_password_from_the_env_file() -> None:
+    text = compose.render(_state(["audiobooks", "mam"]))
+    assert "${MOUSEHOLE_AUTH_PASSWORD:?" in text
+    assert "mousehole-password-test" not in text
+    assert "MOUSEHOLE_STATE_DIR_PATH" in text
+
+
+def test_the_mam_package_needs_audiobooks() -> None:
+    assert _state(["movies", "mam"]).selection().problems()
+    assert not _state(["audiobooks", "mam"]).selection().problems()
 
 
 def test_openvpn_variables_replace_wireguard() -> None:
@@ -162,7 +187,11 @@ def _combinations() -> List[List[str]]:
         for picked in itertools.combinations(media, size):
             combos.append(list(picked))
             combos.append(list(picked) + extras)
+            if "audiobooks" in picked:
+                combos.append(list(picked) + extras + ["mam"])
     combos.append(["audiobooks", "vpn"])
+    combos.append(["audiobooks", "mam"])
+    combos.append(["audiobooks", "vpn", "mam"])
     combos.append(["movies", "requests", "usenet"])
     return combos
 

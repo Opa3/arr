@@ -7,9 +7,15 @@ und trägt die API-Keys der Dienste in [AudioARR](https://github.com/Opa3/AudioA
 AudioARR und Filmarr als Teil des Ganzen.
 
 ```bash
-git clone git@github.com:Opa3/arr.git /opt/arr-cli && cd /opt/arr-cli
-sudo ./install.sh                  # fragt, was installiert werden soll
+curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash   # ein Befehl
 arr status                         # danach: arr start | stop | update | pull | …
+```
+
+Der Installer fragt, was installiert werden soll und wohin (Vorschläge `/opt/arr` und
+`/srv/media`). Solange das Repository privat ist, geht die Adresse oben nicht; dann:
+
+```bash
+git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/install.sh
 ```
 
 ## Pakete
@@ -21,7 +27,8 @@ arr status                         # danach: arr start | stop | update | pull | 
 | `series` | Sonarr, Jellyfin, Bazarr, Filmarr, Prowlarr, qBittorrent |
 | `requests` | Seerr (braucht `movies` oder `series`) |
 | `usenet` | SABnzbd |
-| `vpn` | gluetun: qBittorrent und Prowlarr laufen im VPN |
+| `vpn` | gluetun: qBittorrent, Prowlarr und Mousehole laufen im VPN |
+| `mam` | Mousehole: hält die Adresse bei MyAnonamouse aktuell (braucht `audiobooks`) |
 | `websearch` | SearXNG für die KI-Hilfen von AudioARR |
 
 Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media-dir /srv/media`.
@@ -29,13 +36,22 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 ## Befehle
 
 `install`, `start`, `stop`, `restart`, `status`, `logs`, `pull`, `update`, `add`, `remove`,
-`config`, `connect`, `credentials`, `backup`, `check-vpn`, `urls`, `destroy`, `self-update`.
+`config`, `connect`, `credentials`, `backup`, `urls`, `destroy`, `self-update`, dazu drei, die
+etwas verwalten:
+
+- `arr vpn status | check | start | stop | restart | logs | config | set`: das VPN betreiben und
+  die aktuelle Einstellung von gluetun sehen
+- `arr config list | get | set | unset | apply`: alle Einstellungen und Geheimnisse an einem Ort
+  (`.env`), Geheimnisse nie in der Befehlszeile
+- `arr custom list | edit | example`: eigene Dienste in `compose.custom.yaml`
+
 `arr --help` zeigt sie mit Beispielen.
 
 ## Weiter
 
-- [Anleitung](docs/anleitung.md): installieren, Pakete, VPN, was nach der Installation von Hand
-  bleibt, aktualisieren, sichern, Fehlersuche
+- [Anleitung](docs/anleitung.md): installieren, Pakete, VPN und MyAnonamouse, Einstellungen und
+  Geheimnisse, eigene Dienste, was nach der Installation von Hand bleibt, aktualisieren, sichern,
+  Fehlersuche
 - [Dienste verbinden](docs/verbinden.md): woher `arr` die Schlüssel nimmt, und wie du ein
   vorhandenes YAMS anbindest (`arr connect --config-root /opt/yams/config`)
 - [Entwicklung](docs/entwicklung.md): Aufbau, Tests, was noch nicht an einem echten Server lief

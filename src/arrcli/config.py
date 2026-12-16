@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
@@ -14,6 +15,9 @@ from arrcli.catalog import GLUETUN, Selection
 from arrcli.ui import UserError
 
 DEFAULT_HOME = "/opt/arr"
+HOME_POINTER = "/etc/arr/home"
+"""``arr install`` writes the folder here when it is not the default, so later commands find it
+without ``--home``. ``ARR_HOME_FILE`` names another file (tests)."""
 STATE_VERSION = 1
 
 # Order and headings of ``.env``.
@@ -23,11 +27,24 @@ ENV_SECTIONS = [
     ("Versions of the apps (arr update --audioarr X.Y.Z --filmarr X.Y.Z)", [
         "AUDIOARR_VERSION", "FILMARR_VERSION"]),
     ("VPN (gluetun, https://github.com/qdm12/gluetun-wiki)", [
-        "VPN_SERVICE_PROVIDER", "VPN_TYPE", "OPENVPN_USER", "OPENVPN_PASSWORD",
+        "VPN_SERVICE_PROVIDER", "OPENVPN_USER", "OPENVPN_PASSWORD",
         "WIREGUARD_PRIVATE_KEY", "WIREGUARD_ADDRESSES", "SERVER_COUNTRIES",
         "VPN_PORT_FORWARDING"]),
     ("Web search for AudioARR", ["SEARXNG_SECRET"]),
+    ("MyAnonamouse (Mousehole): addresses it answers to, login of its web page", [
+        "MOUSEHOLE_ALLOWED_HOSTS", "MOUSEHOLE_AUTH_PASSWORD"]),
 ]  # fmt: skip
+
+# Values that must not appear on a command line or in output: the words below in a name, plus
+# a few names that hold a login without saying so.
+SECRET_WORDS = ("KEY", "PASSWORD", "SECRET", "TOKEN")
+SECRET_NAMES = {"OPENVPN_USER"}
+
+
+def is_secret(name: str) -> bool:
+    upper = name.upper()
+    return upper in SECRET_NAMES or any(word in upper for word in SECRET_WORDS)
+
 
 DEFAULT_SUBNET = "172.29.60.0/24"
 
@@ -40,7 +57,9 @@ class State:
     services_off: List[str] = field(default_factory=list)
     vpn_type: str = "wireguard"
     """``wireguard`` or ``openvpn``: decides which variables the compose file passes on."""
-    vpn_services: List[str] = field(default_factory=lambda: ["qbittorrent", "prowlarr"])
+    vpn_services: List[str] = field(
+        default_factory=lambda: ["qbittorrent", "prowlarr", "mousehole"]
+    )
     """Services that run inside the tunnel (only used while gluetun is on)."""
     vpn_port_forwarding: bool = False
 
@@ -70,7 +89,62 @@ class Home:
 
     @classmethod
     def locate(cls, override: str = "") -> Home:
-        return cls(Path(override or os.environ.get("ARR_HOME") or DEFAULT_HOME))
+        """``--home``, else ``$ARR_HOME``, else the folder ``arr install`` remembered, else
+        ``/opt/arr``."""
+        chosen = override or os.environ.get("ARR_HOME") or ""
+        if not chosen:
+            try:
+                chosen = cls.pointer_file().read_text(encoding="utf-8").strip()
+            except OSError:
+                chosen = ""
+        return cls(Path(chosen or DEFAULT_HOME))
+
+    @staticmethod
+    def pointer_file() -> Path:
+        return Path(os.environ.get("ARR_HOME_FILE") or HOME_POINTER)
+
+    def remember(self) -> str:
+        """Write the pointer file if this is not the default folder. Returns "" or a warning."""
+        if str(self.path) == DEFAULT_HOME:
+            return ""
+        pointer = self.pointer_file()
+        try:
+            pointer.parent.mkdir(parents=True, exist_ok=True)
+            pointer.write_text(f"{self.path}\n", encoding="utf-8")
+        except OSError as error:
+            return (
+                f"Der Ordner {self.path} ließ sich nicht in {pointer} merken ({error}). Ohne das "
+                f"brauchen alle Befehle --home {self.path} oder ARR_HOME."
+            )
+        return ""
+
+    def custom_services(self) -> List[str]:
+        """Names of the services in ``compose.custom.yaml``: the keys below ``services:``. A
+        small reader, as the tool has no YAML library."""
+        try:
+            lines = self.custom_file.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+        names: List[str] = []
+        inside = False
+        indent = -1
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if not line.startswith((" ", "\t")):
+                inside = stripped.split("#", 1)[0].strip() == "services:"
+                indent = -1
+                continue
+            if not inside:
+                continue
+            width = len(line) - len(line.lstrip())
+            if indent < 0:
+                indent = width
+            match = re.match(r"""^["']?([A-Za-z0-9][A-Za-z0-9_.-]*)["']?:\s*(#.*)?$""", stripped)
+            if width == indent and match:
+                names.append(match.group(1))
+        return names
 
     @property
     def compose_file(self) -> Path:

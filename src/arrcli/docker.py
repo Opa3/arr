@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from arrcli.config import Home
 from arrcli.ui import UserError
@@ -88,6 +89,50 @@ class Docker:
         """Names of the containers of this project that are running."""
         out = self.compose("ps", "--format", "{{.Name}}", "--status", "running", capture=True)
         return [line.strip() for line in out.splitlines() if line.strip()]
+
+    def container_state(self, name: str) -> Optional[Tuple[str, str]]:
+        """``(state, health)`` of a container, for example ``("running", "healthy")``; the
+        health is empty if the image has no check. ``None`` if there is no such container."""
+        result = subprocess.run(
+            [
+                "docker", "inspect", "--format",
+                "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}", name,
+            ],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        if result.returncode != 0:
+            return None
+        state, _, health = result.stdout.strip().partition("|")
+        return state, health
+
+    def container_env(self, name: str) -> Dict[str, str]:
+        """The environment a container really runs with (empty if there is none)."""
+        result = subprocess.run(
+            ["docker", "inspect", "--format", "{{json .Config.Env}}", name],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        if result.returncode != 0:
+            return {}
+        try:
+            items = json.loads(result.stdout)
+        except ValueError:
+            return {}
+        values: Dict[str, str] = {}
+        for item in items or []:
+            key, _, value = str(item).partition("=")
+            values[key] = value
+        return values
+
+    def login(self, registry: str, user: str, token: str) -> str:
+        """``docker login``; the token goes in through stdin, never onto a command line.
+        Returns "" or the reason it failed."""
+        result = subprocess.run(
+            ["docker", "login", registry, "-u", user, "--password-stdin"],
+            input=token, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        if result.returncode == 0:
+            return ""
+        return (result.stderr or result.stdout or "Anmeldung fehlgeschlagen").strip()[:300]
 
     def exec(self, container: str, *command: str) -> str:
         result = subprocess.run(

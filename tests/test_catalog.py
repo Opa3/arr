@@ -79,7 +79,7 @@ def test_resolve_unknown_package() -> None:
 
 def test_only_vpn_capable_services_may_be_tunnelled() -> None:
     capable = {n for n, s in SERVICES.items() if s.vpn_capable}
-    assert capable == {"qbittorrent", "prowlarr", "sabnzbd"}
+    assert capable == {"qbittorrent", "prowlarr", "sabnzbd", "mousehole"}
     assert GLUETUN not in capable
 
 

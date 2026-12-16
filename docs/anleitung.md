@@ -8,10 +8,12 @@ starten, stoppen und aktualisieren kann.
 
 Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetzungen),
 [Installieren](#2-installieren), [Pakete und Dienste](#3-pakete-und-dienste),
-[Befehle](#4-befehle), [VPN](#5-vpn), [was von Hand bleibt](#6-nach-der-installation-was-von-hand-bleibt),
-[eigene Container](#7-eigene-container), [Aktualisieren und Sichern](#8-aktualisieren-und-sichern),
-[neben YAMS](#9-arr-neben-yams-oder-mit-einem-vorhandenen-system) und die
-[Fehlersuche](#10-fehlersuche).
+[Befehle](#4-befehle), [VPN und MyAnonamouse](#5-vpn-und-myanonamouse),
+[was von Hand bleibt](#6-nach-der-installation-was-von-hand-bleibt),
+[eigene Dienste](#7-eigene-dienste), [Einstellungen und Geheimnisse](#8-einstellungen-und-geheimnisse),
+[Aktualisieren und Sichern](#9-aktualisieren-und-sichern),
+[neben YAMS](#10-arr-neben-yams-oder-mit-einem-vorhandenen-system) und die
+[Fehlersuche](#11-fehlersuche).
 
 ## 1. Voraussetzungen
 
@@ -24,28 +26,48 @@ Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetz
   braucht sonst nichts: keine Pakete aus dem Netz, keine virtuelle Umgebung.
 - Zum Laden der Images von AudioARR und Filmarr eine Anmeldung bei `ghcr.io`: die beiden Images
   liegen in einer privaten Registry. Ein GitHub-Token mit dem Recht `read:packages` reicht
-  ([Token anlegen](https://github.com/settings/tokens)); `arr install` zeigt den Befehl, wenn die
-  Anmeldung fehlt:
+  ([Token anlegen](https://github.com/settings/tokens)). `arr install` fragt danach, wenn die
+  Anmeldung fehlt: nach dem GitHub-Namen und dem Token (die Eingabe bleibt unsichtbar), und ruft
+  damit `docker login` auf. Das Token geht über die Standardeingabe an Docker, steht nie in einer
+  Befehlszeile und wird von `arr` nicht gespeichert (Docker legt die Anmeldung selbst ab). Ohne
+  Terminal gibst du beides als Umgebungsvariable mit: `ARR_GHCR_USER` und `ARR_GHCR_TOKEN`. Von
+  Hand geht es auch:
   ```bash
   echo "$GITHUB_TOKEN" | docker login ghcr.io -u <GitHub-Name> --password-stdin
   ```
-- Ein Ordner für die Medien, der groß genug ist. Vorgabe: `/srv/media`. Downloads und Bibliothek
+- Ein Ordner für die Medien, der groß genug ist. Vorschlag: `/srv/media`. Downloads und Bibliothek
   liegen darin auf **einem** Dateisystem, damit Hardlinks beim Import funktionieren und nichts
   doppelt Platz braucht.
 
 ## 2. Installieren
 
-Das Repository ist privat. Mit einem Zugang auschecken (SSH-Schlüssel, `gh auth login` oder ein
-Token) und das Skript starten:
+**Ein Befehl.** Sobald das Repository öffentlich ist, ist es dieser (auf dem Server, als Benutzer
+mit `sudo`):
 
 ```bash
-git clone git@github.com:Opa3/arr.git /opt/arr-cli
-cd /opt/arr-cli
-sudo ./install.sh
+curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash
 ```
 
-`install.sh` prüft Python und Docker, legt den Befehl `arr` an (`/usr/local/bin/arr`, zeigt auf
-diesen Ordner) und startet `arr install`. Das fragt nach, was installiert werden soll:
+`get.sh` holt `arr` nach `/opt/arr-cli` (ein zweites Mal aufgerufen: aktualisiert es), richtet den
+Befehl `arr` ein und startet `arr install`. Alles hinter `bash -s --` geht an `arr install`, zum
+Beispiel `… | sudo bash -s -- --packages audiobooks,movies -y`.
+
+**Solange das Repository privat ist**, geht die Adresse oben nicht (GitHub verlangt eine
+Anmeldung). Dann mit einem Zugang auschecken (Name und Token als Passwort, SSH-Schlüssel oder
+`gh auth login`) und das Skript starten:
+
+```bash
+git clone https://github.com/Opa3/arr.git /opt/arr-cli
+sudo /opt/arr-cli/install.sh
+```
+
+`get.sh` kann auch ein privates Repository holen, wenn ein GitHub-Token mit Leserecht in
+`GITHUB_TOKEN` steht (oder es danach fragt, wenn ein Terminal da ist; die Eingabe bleibt
+unsichtbar). Das Token geht nur über die Umgebung an `git`, nie in eine Befehlszeile und nie in
+`.git/config`. `arr self-update` nutzt `GITHUB_TOKEN` genauso.
+
+`install.sh` prüft Python und Docker, legt den Befehl `arr` an (`/usr/local/bin/arr`, zeigt auf den
+Ordner von `arr`) und startet `arr install`. Das fragt:
 
 ```
 Was soll installiert werden?
@@ -53,7 +75,26 @@ Was soll installiert werden?
   2) [ ] movies: Radarr, Jellyfin, Bazarr und Filmarr, dazu Prowlarr und qBittorrent
   ...
 Nummern mit Komma, Enter für die Vorauswahl:
+
+Wohin sollen arr und die Einstellungen der Dienste?
+  Vorschlag: /opt/arr. Braucht wenig Platz; am besten auf der schnellen Systemplatte. …
+Ordner für arr [/opt/arr]:
+  Frei auf dem Laufwerk: 212.4 GB
+
+Wo liegen die Medien?
+  Vorschlag: /srv/media, ein Ordner auf einem großen Laufwerk für Filme, Serien, Hörbücher und
+  Downloads zusammen. Nur auf einem Laufwerk gehen Hardlinks beim Import: nichts braucht doppelt Platz.
+Medienordner [/srv/media]:
+  Frei auf dem Laufwerk: 3.6 TB
 ```
+
+Zu den Ordnern: Enter nimmt den Vorschlag. `arr` sagt, wie viel Platz auf dem Laufwerk frei ist,
+und warnt unter 5 GB (für `arr`) und 100 GB (für die Medien). Der Ordner von `arr` enthält die
+Dateien von `arr` und die Einstellungen der Dienste; der Medienordner ist der große. Wer einen
+anderen Ordner als `/opt/arr` wählt, muss ihn danach nicht mehr nennen: `arr` merkt ihn sich in
+`/etc/arr/home`. Die Reihenfolge, wenn mehrere Angaben da sind: `--home`, `ARR_HOME`,
+`/etc/arr/home`, `/opt/arr`. Vor dem Schreiben steht eine Zusammenfassung („Das wird
+eingerichtet“) und die Frage „So einrichten?“.
 
 Ohne Fragen, zum Beispiel für ein Skript:
 
@@ -61,6 +102,9 @@ Ohne Fragen, zum Beispiel für ein Skript:
 sudo ./install.sh -y --packages audiobooks,movies,series,requests \
      --media-dir /srv/media --user elias --tz Europe/Berlin
 ```
+
+Ohne Terminal oder mit `-y` gelten die Vorschläge (`/opt/arr`, `/srv/media`), sofern nichts
+anderes dabeisteht (`--home`, `--media-dir`).
 
 Was dabei passiert:
 
@@ -77,14 +121,14 @@ Was dabei passiert:
 
 Nur Dateien schreiben und noch nicht starten: `--no-start`. Nicht verbinden: `--no-connect`.
 
-Alles liegt unter `/opt/arr` (ändern mit `--home` oder `ARR_HOME`):
+Alles liegt im Ordner von `arr` (Vorschlag `/opt/arr`, ändern mit `--home` oder `ARR_HOME`):
 
 | Datei oder Ordner | Inhalt | Anfassen? |
 |---|---|---|
 | `arr.json` | gewählte Pakete und Dienste | nein, `arr add` und `arr remove` ändern es |
-| `.env` | Pfade, Zeitzone, Versionen von AudioARR und Filmarr, VPN-Zugang, SearXNG-Schlüssel. Nur für den Besitzer lesbar (`0600`) | ja, danach `arr config regenerate` |
+| `.env` | Pfade, Zeitzone, Versionen von AudioARR und Filmarr, VPN-Zugang, Mousehole-Passwort, SearXNG-Schlüssel. Nur für den Besitzer lesbar (`0600`). **Der eine Ort für Einstellungen und Geheimnisse** | ja, mit `arr config set`, danach `arr config apply` |
 | `compose.yaml` | erzeugt, wird bei jedem Lauf neu geschrieben | **nein** |
-| `compose.custom.yaml` | deine eigenen Container, `arr` legt sie einmal an und ändert sie nie | ja |
+| `compose.custom.yaml` | deine eigenen Dienste, `arr` legt die Datei einmal an und ändert sie nie | ja, mit `arr custom edit` |
 | `.arr-secrets.json` | Admin-Passwörter und API-Keys, die `arr` selbst angelegt hat (`0600`) | nein, `arr credentials` zeigt sie |
 | `config/<dienst>/` | die Einstellungen der Dienste | über deren Weboberfläche |
 
@@ -104,7 +148,8 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `series` | Sonarr, Jellyfin, Bazarr, Filmarr, Prowlarr, qBittorrent | alles rund um Serien |
 | `requests` | Seerr | Anfragen von Leuten; braucht `movies` oder `series` |
 | `usenet` | SABnzbd | zweiter Weg zum Laden, neben Torrents |
-| `vpn` | gluetun | schickt qBittorrent und Prowlarr durchs VPN, siehe [VPN](#5-vpn) |
+| `vpn` | gluetun | schickt qBittorrent, Prowlarr und Mousehole durchs VPN, siehe [VPN](#5-vpn-und-myanonamouse) |
+| `mam` | Mousehole | hält die Adresse bei MyAnonamouse aktuell; braucht `audiobooks` |
 | `websearch` | SearXNG | Websuche für die KI-Hilfen von AudioARR; braucht `audiobooks` |
 
 Einzelne Dienste weglassen: `--without filmarr` beim Installieren, später `arr remove filmarr`.
@@ -120,7 +165,8 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 | Audiobookshelf | 13378 | SABnzbd | 8080 |
 | Radarr | 7878 | Jellyfin | 8096 |
 | Sonarr | 8989 | Seerr | 5055 |
-| Bazarr | 6767 | SearXNG | (nur intern) |
+| Bazarr | 6767 | Mousehole | 5010 |
+| SearXNG | (nur intern) | | |
 
 Alle Container hängen in einem Docker-Netz `arr_network` (Vorgabe `172.29.60.0/24`, in `.env`
 unter `ARR_SUBNET` änderbar) und sind dort unter ihrem Namen erreichbar: AudioARR spricht Radarr
@@ -141,25 +187,28 @@ Filmarr von `ghcr.io/opa3/…` in der Version aus `.env`.
 | `arr update [--audioarr X.Y.Z] [--filmarr X.Y.Z]` | Images laden und neu starten, auf Wunsch AudioARR und Filmarr auf eine Version stellen |
 | `arr add Paket\|Dienst …` | dazunehmen, starten |
 | `arr remove Paket\|Dienst …` | wegnehmen; die Einstellungen in `config/` bleiben liegen |
-| `arr config [regenerate]` | Auswahl zeigen, oder die Dateien nach einer Änderung in `.env` neu schreiben |
+| `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#8-einstellungen-und-geheimnisse) |
+| `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, siehe [VPN](#5-vpn-und-myanonamouse) |
+| `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#7-eigene-dienste) |
 | `arr connect …` | API-Keys in AudioARR und Filmarr eintragen, siehe [verbinden.md](verbinden.md) |
 | `arr credentials [--show-keys]` | die Zugänge, die `arr` angelegt hat |
 | `arr urls`, `arr services`, `arr packages` | Listen |
 | `arr backup ORDNER` | alles unter `/opt/arr` als `.tar.gz` sichern |
-| `arr check-vpn` | prüfen, ob qBittorrent und Prowlarr wirklich über das VPN gehen |
+| `arr check-vpn` | wie `arr vpn check` |
 | `arr destroy [Dienst …]` | Container und Netz entfernen; Einstellungen und Medien bleiben |
 | `arr self-update` | `arr` selbst aktualisieren (`git pull`) |
 
 Mit `-y` beantwortet `arr` Rückfragen mit „ja“; das gilt auch für `update`, `remove` und
 `destroy`, die sonst nachfragen. Jeder Befehl nimmt `--home ORDNER` für eine andere Installation.
 
-## 5. VPN
+## 5. VPN und MyAnonamouse
 
-Mit dem Paket `vpn` läuft [gluetun](https://github.com/qdm12/gluetun) als Tunnel. qBittorrent und
-Prowlarr hängen im Netz dieses Containers (`network_mode: service:gluetun`): geht der Tunnel
-aus, haben sie keine Verbindung, und es gibt nichts, das an ihm vorbei ins Netz geht. Ihre Ports
-veröffentlicht gluetun, deshalb bleiben die Adressen gleich. Die anderen Dienste erreichen sie als
-`gluetun:8081` und `gluetun:9696`; `arr connect` trägt das richtig ein.
+Mit dem Paket `vpn` läuft [gluetun](https://github.com/qdm12/gluetun) als Tunnel. qBittorrent,
+Prowlarr (und Mousehole, wenn es dabei ist) hängen im Netz dieses Containers
+(`network_mode: service:gluetun`): geht der Tunnel aus, haben sie keine Verbindung, und es gibt
+nichts, das an ihm vorbei ins Netz geht. Ihre Ports veröffentlicht gluetun, deshalb bleiben die
+Adressen gleich. Die anderen Dienste erreichen sie als `gluetun:8081`, `gluetun:9696` und
+`gluetun:5010`; `arr connect` trägt das richtig ein.
 
 ```bash
 sudo ./install.sh -y --packages audiobooks,vpn --vpn-provider protonvpn \
@@ -167,7 +216,7 @@ sudo ./install.sh -y --packages audiobooks,vpn --vpn-provider protonvpn \
 ```
 
 Die Zugangsdaten gehören nicht in die Befehlszeile (sie stünden in der Prozessliste). `arr` fragt im
-Terminal danach, oder du gibst sie als Umgebungsvariable mit:
+Terminal danach (die Eingabe bleibt unsichtbar), oder du gibst sie als Umgebungsvariable mit:
 
 | Variable | Wofür |
 |---|---|
@@ -177,15 +226,55 @@ Terminal danach, oder du gibst sie als Umgebungsvariable mit:
 
 Sie landen in `.env` (nur für den Besitzer lesbar), nie in `compose.yaml`. Welche Anbieter gluetun
 kennt und was sie brauchen, steht in der [gluetun-Wiki](https://github.com/qdm12/gluetun-wiki).
-Port-Weiterleitung (für Torrents oft nützlich) schaltest du in `.env` mit `VPN_PORT_FORWARDING=on`;
-danach `arr config regenerate && arr start`.
 
-`arr check-vpn` fragt eine „Wie ist meine Adresse“-Seite einmal vom Server und einmal aus den
-Containern und warnt, wenn beide dieselbe Adresse sehen.
+### `arr vpn`: das VPN im Alltag
+
+| Befehl | Was er tut |
+|---|---|
+| `arr vpn` oder `arr vpn status` | Zustand von gluetun und den Diensten im Tunnel, die Adresse im Tunnel, bei Port-Weiterleitung der weitergeleitete Port |
+| `arr vpn check` | fragt eine „Wie ist meine Adresse“-Seite vom Server und aus jedem Dienst im Tunnel; meldet, wenn einer die echte Adresse des Servers zeigt, nicht läuft oder nicht ins Netz kommt. Endet mit Fehlercode 1, taugt also für ein Skript oder einen Cron-Job |
+| `arr vpn start`, `stop`, `restart` | gluetun und die Dienste im Tunnel zusammen (beim Stoppen zuerst die Dienste) |
+| `arr vpn logs [-f] [--tail N]` | das Log von gluetun |
+| `arr vpn config` | die **aktuelle Einstellung von gluetun**: was in `arr.json` und `.env` steht (Anbieter, Art, Länder, Port-Weiterleitung, Dienste im Tunnel, HTTP-Proxy) und was im laufenden Container wirklich eingestellt ist; weichen beide ab, sagt es das und nennt `arr config apply`. Schlüssel und Passwörter zeigt es nie, nur „gesetzt“ oder „FEHLT“ |
+| `arr vpn set …` | Einstellungen ändern und übernehmen (Container neu erstellen): `--provider`, `--type wireguard\|openvpn`, `--countries Germany,Netherlands`, `--port-forwarding on\|off`, `--services qbittorrent,prowlarr,mousehole`; `--no-apply` schreibt nur |
+
+Der Schlüssel selbst: `arr config set WIREGUARD_PRIVATE_KEY` (fragt ohne Echo; siehe
+[Einstellungen](#8-einstellungen-und-geheimnisse)), danach `arr config apply`.
+
+Port-Weiterleitung (für Torrents oft nützlich) schaltet `arr vpn set --port-forwarding on` ein.
+`arr vpn status` zeigt dann den Port, den der Anbieter vergeben hat. Den Port in qBittorrent
+einzutragen übernimmt `arr` nicht.
 
 AudioARRs Anfragen an MyAnonamouse können durch denselben Tunnel gehen: gluetun hat einen
 HTTP-Proxy, den die anderen Container als `http://gluetun:8888` erreichen. Ob AudioARR ihn nutzt,
 stellst du in AudioARR selbst ein (der Weg über den Proxy ist von `arr` aus nicht ausprobiert).
+
+### MyAnonamouse: Mousehole
+
+MyAnonamouse (MAM) bindet eine Sitzung an die Adresse, von der du kommst. Wechselt die Adresse
+(bei einem VPN jedes Mal, wenn der Tunnel neu aufgebaut wird), muss MAM die neue erfahren.
+[Mousehole](https://hub.docker.com/r/tmmrtn/mousehole) macht das: es meldet die aktuelle Adresse in
+einem festen Takt an MAM (Vorgabe alle 5 Minuten).
+
+```bash
+arr add mam        # bei der Installation: --packages audiobooks,vpn,mam
+```
+
+- Mousehole braucht das Paket `audiobooks`. Mit dem Paket `vpn` läuft es **im Tunnel**, so sieht MAM
+  dieselbe Adresse wie bei qBittorrent. Ohne VPN hat es einen eigenen Port.
+- Die Weboberfläche ist `http://<Server-IP>:5010`. Das Passwort (`MOUSEHOLE_AUTH_PASSWORD`) hat
+  `arr` zufällig erzeugt und in `.env` geschrieben; `arr credentials` zeigt es.
+- **Von Hand bleibt der MAM-Cookie**: bei MAM unter Preferences → Security eine neue Sitzung
+  für die Adresse des Servers anlegen und den Cookie in der Mousehole-Oberfläche eintragen. `arr`
+  kann das nicht für dich tun, der Cookie gehört zu deinem MAM-Konto.
+- Mousehole lässt nur Anfragen zu, deren Hostname es kennt. `arr` trägt `localhost` und die IP des
+  Servers ein (`MOUSEHOLE_ALLOWED_HOSTS` in `.env`). Rufst du es über einen Namen oder hinter einem
+  Reverse-Proxy auf, kommt der Name dazu:
+  ```bash
+  arr config set MOUSEHOLE_ALLOWED_HOSTS "localhost,127.0.0.1,192.168.1.10,mousehole.example.org"
+  arr config apply
+  ```
+- Die Dateien von Mousehole liegen in `config/mousehole/`.
 
 ## 6. Nach der Installation: was von Hand bleibt
 
@@ -222,10 +311,10 @@ es ergänzt, was fehlt, und ändert nichts, was schon eingetragen ist.
 Die neuen Funktionen von AudioARR und Filmarr (Gesamtübersicht, KI, Qualitätsregeln …) sind dort
 ab Werk aus. `arr` schaltet keine davon ein.
 
-## 7. Eigene Container
+## 7. Eigene Dienste
 
 Alles, was `arr` nicht kennt, kommt in `compose.custom.yaml`. Die Datei ist deine; `arr` legt sie
-einmal an und ändert sie nie. Container darin sind im selben Netz und erreichen die Dienste von
+einmal an und ändert sie nie. Dienste darin sind im selben Netz und erreichen die Dienste von
 `arr` unter ihrem Namen:
 
 ```yaml
@@ -238,9 +327,49 @@ services:
       - "3000:3000"
 ```
 
-`arr start`, `arr stop` und `arr status` nehmen diese Dienste mit.
+| Befehl | Was er tut |
+|---|---|
+| `arr custom` oder `arr custom list` | die eigenen Dienste und ob sie laufen |
+| `arr custom edit` | die Datei im Editor öffnen (`$VISUAL`, `$EDITOR`, sonst nano oder vim) und danach von Docker Compose prüfen lassen |
+| `arr custom example [einfach\|medien\|tunnel]` | Beispiele zum Einfügen: ein einfacher Dienst, einer mit dem Medienordner, einer im VPN-Tunnel |
 
-## 8. Aktualisieren und Sichern
+`arr start`, `arr stop`, `arr restart`, `arr logs` und `arr status` nehmen diese Dienste mit, und
+auch ihre Namen gehen als Argument (`arr start homepage`). Einen eigenen Dienst im Tunnel laufen
+zu lassen geht mit `network_mode: "service:gluetun"` und einem Port bei `gluetun`, das Beispiel
+`tunnel` zeigt es.
+
+## 8. Einstellungen und Geheimnisse
+
+Alles, was du einstellen kannst, steht an **einem** Ort: in `.env`. `compose.yaml` bekommt davon
+nur Platzhalter wie `${PUID}`, nie die Werte; Geheimnisse (VPN-Schlüssel, Passwörter, Tokens)
+stehen also nirgends sonst und sind nur für den Besitzer lesbar (`0600`). `arr config` ist die
+Bedienung dafür:
+
+| Befehl | Was er tut |
+|---|---|
+| `arr config` | Überblick: Ordner, Pakete, Dienste (auch eigene), Medienordner, VPN |
+| `arr config list [--show-secrets]` | alle Werte aus `.env`; Geheimnisse zeigt es als `<gesetzt>`, den Wert nur mit `--show-secrets` |
+| `arr config get NAME` | ein Wert |
+| `arr config set NAME WERT` | einen Wert setzen. `arr` prüft vorher, was sich prüfen lässt (Zahlen für `PUID`, `on`/`off` bei `VPN_PORT_FORWARDING`, Versionen, das Netz) |
+| `arr config set NAME` | ein **Geheimnis** setzen: `arr` fragt ohne Echo. Ohne Terminal: `echo "$WERT" \| arr config set NAME -` |
+| `arr config unset NAME` | einen Wert entfernen |
+| `arr config apply` | `compose.yaml` neu schreiben, prüfen und die Container neu erstellen, deren Einstellungen sich geändert haben |
+| `arr config regenerate` | nur die Dateien neu schreiben und prüfen, ohne etwas zu starten |
+
+Als Geheimnis gilt jeder Name mit `KEY`, `PASSWORD`, `SECRET` oder `TOKEN` und `OPENVPN_USER`.
+Für sie lehnt `arr` den Wert in der Befehlszeile ab, weil er dort in der Prozessliste und im Verlauf
+der Shell stünde. Ein Beispiel für den Ablauf:
+
+```bash
+arr config set MOUSEHOLE_AUTH_PASSWORD     # fragt ohne Echo
+arr config set PUID 1001                   # keine Geheimnisse: Wert gleich dahinter
+arr config apply
+```
+
+Von Hand in `.env` zu schreiben geht weiterhin (`arr config regenerate` behält, was darin steht,
+auch eigene Zeilen).
+
+## 9. Aktualisieren und Sichern
 
 **Die Dienste von Drittanbietern** (Radarr, Jellyfin …) laufen auf `:latest`: `arr update` lädt
 neue Images und startet neu. `arr pull` lädt nur vor, ohne etwas zu ändern.
@@ -258,10 +387,10 @@ arr update --audioarr 0.13.0 --filmarr 0.4.0
 Jellyfins Zwischenspeicher in ein `.tar.gz` (nur für den Besitzer lesbar: **es enthält Passwörter
 und API-Keys**) und startet wieder. `--hot` sichert, ohne zu stoppen. Die Medien sichert das nicht.
 
-**arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`). Die neue Version schreibt
+**arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`; ist das Repository privat, gibst du `GITHUB_TOKEN` mit, siehe [Installieren](#2-installieren)), oder mit `get.sh` noch einmal. Die neue Version schreibt
 `compose.yaml` beim nächsten Lauf neu; deine `.env` und `compose.custom.yaml` bleiben.
 
-## 9. arr neben YAMS oder mit einem vorhandenen System
+## 10. arr neben YAMS oder mit einem vorhandenen System
 
 **Vorhandenes YAMS (oder ein anderes System) behalten und nur die Schlüssel eintragen:**
 AudioARR und Filmarr laufen schon, die anderen Dienste liegen in einem YAMS-Ordner. Dann liest
@@ -281,7 +410,7 @@ Mehr dazu, auch zu den Schlüsseln pro Dienst, in [verbinden.md](verbinden.md).
 versuchen will, stoppt YAMS ganz, setzt `CONFIG_ROOT` in `.env` auf den Konfigurationsordner von
 YAMS und sichert vorher beides.
 
-## 10. Fehlersuche
+## 11. Fehlersuche
 
 | Was | Woran es liegt, was hilft |
 |---|---|
@@ -295,6 +424,13 @@ YAMS und sichert vorher beides.
 | Ein Dienst fehlt bei `arr connect` mit „kein ApiKey“ | der Dienst hat seine Datei noch nicht geschrieben (erster Start nicht fertig) oder, bei Seerr, die Einrichtung fehlt. Warten oder einrichten, dann `arr connect`. |
 | `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`. |
 | compose.yaml sieht falsch aus | sie wird bei jedem Lauf neu geschrieben, Änderungen darin gehen verloren. Werte gehören in `.env`, eigene Container in `compose.custom.yaml`, danach `arr config regenerate`. |
+| `arr` sagt, in `/opt/arr` sei nichts eingerichtet, obwohl es läuft | du hast bei der Installation einen anderen Ordner gewählt und `/etc/arr/home` fehlt oder ist nicht lesbar (zum Beispiel anderer Benutzer). `arr --home /dein/ordner status`, oder `export ARR_HOME=/dein/ordner`. |
+| `arr vpn check` meldet „geht mit der echten Adresse des Servers ins Netz“ | der Dienst läuft nicht im Tunnel: `arr vpn config` zeigt unter „Im Tunnel“, wer drin ist; `arr vpn set --services qbittorrent,prowlarr,mousehole`. Danach `arr vpn check` noch einmal. |
+| `arr vpn config` meldet „Das laufende gluetun weicht ab“ | `.env` oder `arr.json` wurden geändert, der Container nicht neu erstellt: `arr config apply`. |
+| gluetun kommt nicht hoch (`unhealthy`) | `arr vpn logs`: meistens stimmen Anbieter, Schlüssel oder Adresse nicht. `arr config set WIREGUARD_PRIVATE_KEY`, `arr vpn set --provider …`, dann `arr config apply`. |
+| Mousehole lässt sich im Browser nicht öffnen oder sagt, der Host sei nicht erlaubt | der Name oder die IP, mit der du es aufrufst, steht nicht in `MOUSEHOLE_ALLOWED_HOSTS`: `arr config set MOUSEHOLE_ALLOWED_HOSTS "localhost,…"`, `arr config apply`. Das Passwort zeigt `arr credentials`. |
+| Mousehole meldet, MAM kenne die Sitzung nicht | der MAM-Cookie fehlt oder gehört zu einer anderen Adresse: bei MAM eine neue Sitzung für die Adresse im Tunnel anlegen (`arr vpn status` zeigt sie) und den Cookie in Mousehole eintragen. |
+| `arr self-update` scheitert beim Holen | das Repository ist privat: `GITHUB_TOKEN` (Leserecht) in der Umgebung, oder `get.sh` noch einmal ausführen. |
 | Nichts geht, weil `.env` kaputt ist | `arr config regenerate` meldet, was fehlt. Eine Sicherung davon liegt in jeder `arr backup`-Datei. |
 
 Hilft das nicht: `arr logs <Dienst>` und `arr status` zeigen mehr, und die Ausgabe von

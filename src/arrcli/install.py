@@ -127,7 +127,12 @@ def wait_for_containers(ctx: Context, names: List[str], seconds: int = 120) -> L
 
 
 def login_for_private_images(ctx: Context, state: State, env: Dict[str, str]) -> None:
-    """AudioARR and Filmarr come from a private registry: say how to log in, once."""
+    """AudioARR and Filmarr come from a private registry: log in to ghcr.io once.
+
+    The GitHub name and token come from ``ARR_GHCR_USER`` and ``ARR_GHCR_TOKEN`` or are asked for
+    (the token without echo). They go to ``docker login`` through stdin, never onto a command
+    line, and arr does not keep them (Docker keeps the login in its own config file).
+    """
     console = ctx.console
     for name in state.services():
         svc = SERVICES[name]
@@ -139,9 +144,31 @@ def login_for_private_images(ctx: Context, state: State, env: Dict[str, str]) ->
         if not ctx.docker.login_needed(image):
             continue
         console.warn(f"Das Image {image} ist privat, Docker ist noch nicht angemeldet.")
+        user = os.environ.get("ARR_GHCR_USER", "")
+        token = os.environ.get("ARR_GHCR_TOKEN", "")
+        if not token and console.interactive:
+            console.say(
+                "  Dafür braucht es einen GitHub-Token mit dem Recht read:packages "
+                "(https://github.com/settings/tokens)."
+            )
+            user = console.ask("GitHub-Name (Enter: selbst anmelden)", user)
+            if user:
+                token = console.ask("GitHub-Token", secret=True)
+        if user and token:
+            error = ctx.docker.login("ghcr.io", user, token)
+            if error:
+                raise UserError(f"Die Anmeldung bei ghcr.io ist fehlgeschlagen: {error}")
+            if ctx.docker.login_needed(image):
+                raise UserError(
+                    "Angemeldet, aber das Image ist trotzdem nicht erreichbar. Hat der Token das "
+                    "Recht read:packages und darf das GitHub-Konto das Paket lesen?"
+                )
+            console.ok("Bei ghcr.io angemeldet.")
+            return
         console.say(
-            "  Einmal anmelden (Token mit dem Recht read:packages, https://github.com/settings/tokens):\n"
-            '    echo "$GITHUB_TOKEN" | docker login ghcr.io -u <GitHub-Name> --password-stdin'
+            "  Einmal anmelden (Token mit dem Recht read:packages):\n"
+            '    echo "$GITHUB_TOKEN" | docker login ghcr.io -u <GitHub-Name> --password-stdin\n'
+            "  oder arr die Daten geben: ARR_GHCR_USER und ARR_GHCR_TOKEN als Umgebungsvariablen."
         )
         if not console.interactive:
             raise UserError("Ohne Anmeldung bei ghcr.io lässt sich das Image nicht laden.")

@@ -30,6 +30,22 @@ def test_default_env_makes_secrets_only_once(tmp_path: Path) -> None:
     assert again["SEARXNG_SECRET"] == first["SEARXNG_SECRET"]
 
 
+def test_mousehole_gets_a_password_once_and_the_hosts_it_may_be_reached_by(tmp_path: Path) -> None:
+    state = State(packages=["audiobooks", "mam"])
+    first = prepare.default_env(state, Home(tmp_path), {}, "/m", 1, 1, "UTC")
+    assert len(first["MOUSEHOLE_AUTH_PASSWORD"]) >= 20
+    hosts = first["MOUSEHOLE_ALLOWED_HOSTS"].split(",")
+    assert hosts[:3] == ["localhost", "127.0.0.1", "[::1]"] and len(hosts) == 4
+    mine = dict(first, MOUSEHOLE_ALLOWED_HOSTS="localhost,arr.example.org")
+    again = prepare.default_env(state, Home(tmp_path), mine, "/m", 1, 1, "UTC")
+    assert again["MOUSEHOLE_AUTH_PASSWORD"] == first["MOUSEHOLE_AUTH_PASSWORD"]
+    assert again["MOUSEHOLE_ALLOWED_HOSTS"] == "localhost,arr.example.org"  # hand edits stay
+    plain = prepare.default_env(
+        State(packages=["audiobooks"]), Home(tmp_path), {}, "/m", 1, 1, "UTC"
+    )
+    assert "MOUSEHOLE_AUTH_PASSWORD" not in plain
+
+
 def test_vpn_missing_depends_on_the_vpn_type() -> None:
     wire = State(packages=["audiobooks", "vpn"])
     assert prepare.vpn_missing(wire, {}) == ["VPN_SERVICE_PROVIDER", "WIREGUARD_PRIVATE_KEY"]

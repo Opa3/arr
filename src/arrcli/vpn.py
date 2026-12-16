@@ -1,0 +1,281 @@
+"""``arr vpn``: look after the tunnel (gluetun) and the services that run inside it.
+
+Everything is read from ``arr.json`` and ``.env`` and from Docker; the tunnel's credentials are
+never printed, and they are never taken from a command line (``arr config set`` asks for them
+without echo).
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import urllib.error
+import urllib.request
+from typing import Dict, List
+
+from arrcli import install, prepare
+from arrcli.catalog import GLUETUN, SERVICES
+from arrcli.config import State, is_secret
+from arrcli.context import Context
+from arrcli.ui import UserError
+
+IP_ENDPOINTS = ["https://ipinfo.io/ip", "https://api.ipify.org", "https://checkip.amazonaws.com"]
+IPV4 = re.compile(r"\d+\.\d+\.\d+\.\d+")
+FORWARDED_PORT_FILE = "/tmp/gluetun/forwarded_port"
+ACTIONS = ["status", "check", "start", "stop", "restart", "logs", "config", "set"]
+
+
+# --- helpers ---------------------------------------------------------------------------------
+
+
+def _load(ctx: Context) -> tuple:
+    ctx.home.require_installed()
+    state, env = ctx.home.load_state(), ctx.home.env()
+    if not state.vpn_enabled:
+        raise UserError(
+            "Das VPN ist nicht eingerichtet. Dazunehmen: `arr add vpn` (Anleitung: "
+            "docs/anleitung.md, „VPN“)."
+        )
+    return state, env
+
+
+def _members(state: State) -> List[str]:
+    """What belongs to the tunnel: the services inside it, then gluetun."""
+    return [*state.tunnelled(), GLUETUN]
+
+
+def host_public_ip() -> str:
+    """The address the server itself shows to the internet."""
+    for url in IP_ENDPOINTS:
+        try:
+            with urllib.request.urlopen(url, timeout=6) as response:
+                text = response.read().decode("utf-8", "replace").strip()
+        except (urllib.error.URLError, TimeoutError, OSError):
+            continue
+        if IPV4.fullmatch(text):
+            return text
+    return ""
+
+
+def container_public_ip(ctx: Context, name: str) -> str:
+    """The address a container shows to the internet (curl, or wget in images without curl)."""
+    for url in IP_ENDPOINTS:
+        out = ctx.docker.exec(
+            name, "sh", "-c", f"curl -s --connect-timeout 5 {url} || wget -qO- -T 5 {url}"
+        )
+        if IPV4.fullmatch(out.strip()):
+            return out.strip()
+    return ""
+
+
+def _describe(ctx: Context, name: str) -> str:
+    found = ctx.docker.container_state(name)
+    if found is None:
+        return "nicht angelegt"
+    state, health = found
+    text = "läuft" if state == "running" else state
+    return f"{text}, {health}" if health else text
+
+
+# --- status, check ---------------------------------------------------------------------------
+
+
+def status(ctx: Context, a: argparse.Namespace) -> int:
+    c = ctx.console
+    state, env = _load(ctx)
+    c.head("VPN")
+    c.say(f"gluetun:       {_describe(ctx, GLUETUN)}")
+    for name in state.tunnelled():
+        c.say(f"{name + ':':<14} {_describe(ctx, name)}")
+    running = (ctx.docker.container_state(GLUETUN) or ("", ""))[0] == "running"
+    if not running:
+        c.warn("gluetun läuft nicht. Starten: arr vpn start")
+        return 1
+    ip = container_public_ip(ctx, GLUETUN)
+    c.say(f"Adresse im Tunnel: {ip or 'nicht zu ermitteln (Tunnel steht noch nicht?)'}")
+    if env.get("VPN_PORT_FORWARDING", "off") == "on":
+        port = ctx.docker.exec(GLUETUN, "cat", FORWARDED_PORT_FILE)
+        c.say(f"Weitergeleiteter Port: {port or 'noch keiner'}")
+    return 0 if ip else 1
+
+
+def check(ctx: Context, a: argparse.Namespace) -> int:
+    """Does every service in the tunnel show another address than the server itself?"""
+    c = ctx.console
+    state, _ = _load(ctx)
+    mine = host_public_ip()
+    c.say(f"Adresse des Servers: {mine or 'nicht zu ermitteln'}")
+    problems = 0
+    for name in state.tunnelled():
+        if (ctx.docker.container_state(name) or ("", ""))[0] != "running":
+            c.warn(f"{name} läuft nicht (arr vpn start).")
+            problems += 1
+            continue
+        theirs = container_public_ip(ctx, name)
+        c.say(f"{SERVICES[name].title}: {theirs or 'nicht zu ermitteln'}")
+        if not theirs:
+            c.warn(f"{name} erreicht das Netz nicht (gluetun verbunden? `arr vpn logs`).")
+            problems += 1
+        elif theirs == mine:
+            c.fail(f"{name} geht mit der echten Adresse des Servers ins Netz!")
+            problems += 1
+        else:
+            c.ok(f"{name} geht über das VPN.")
+    return 1 if problems else 0
+
+
+# --- start, stop, restart, logs --------------------------------------------------------------
+
+
+def start(ctx: Context, a: argparse.Namespace) -> int:
+    state, _ = _load(ctx)
+    ctx.docker.compose("up", "-d", *_members(state))
+    ctx.console.ok("VPN und die Dienste im Tunnel laufen.")
+    return 0
+
+
+def stop(ctx: Context, a: argparse.Namespace) -> int:
+    """The services first: without gluetun they have no network, and stopping gluetun alone
+    leaves them running with nothing to connect to."""
+    state, _ = _load(ctx)
+    ctx.docker.compose("stop", *_members(state))
+    ctx.console.ok("VPN und die Dienste im Tunnel sind gestoppt.")
+    return 0
+
+
+def restart(ctx: Context, a: argparse.Namespace) -> int:
+    stop(ctx, a)
+    return start(ctx, a)
+
+
+def logs(ctx: Context, a: argparse.Namespace) -> int:
+    _load(ctx)
+    args = ["logs", "--tail", str(a.tail)]
+    if a.follow:
+        args.append("--follow")
+    ctx.docker.compose(*args, GLUETUN)
+    return 0
+
+
+# --- config, set -----------------------------------------------------------------------------
+
+
+def _expected(state: State, env: Dict[str, str]) -> Dict[str, str]:
+    """What gluetun should run with, as far as it can be compared with the running container."""
+    return {
+        "VPN_SERVICE_PROVIDER": env.get("VPN_SERVICE_PROVIDER", ""),
+        "VPN_TYPE": state.vpn_type,
+        "SERVER_COUNTRIES": env.get("SERVER_COUNTRIES", ""),
+        "VPN_PORT_FORWARDING": env.get("VPN_PORT_FORWARDING", "off"),
+        "FIREWALL_OUTBOUND_SUBNETS": env.get("ARR_SUBNET", ""),
+    }
+
+
+def show_config(ctx: Context, a: argparse.Namespace) -> int:
+    c = ctx.console
+    state, env = _load(ctx)
+    c.head("VPN: eingestellt (arr.json und .env)")
+    secret_names = (
+        ["OPENVPN_USER", "OPENVPN_PASSWORD"]
+        if state.vpn_type == "openvpn"
+        else ["WIREGUARD_PRIVATE_KEY"]
+    )
+    ports: List[str] = []
+    for name in state.tunnelled():
+        svc = SERVICES[name]
+        if svc.port:
+            ports.append(f"{svc.published_port} ({svc.title})")
+    rows = [
+        ("Anbieter", env.get("VPN_SERVICE_PROVIDER") or "-"),
+        ("Art", state.vpn_type),
+        ("Länder", env.get("SERVER_COUNTRIES") or "alle"),
+        ("Port-Weiterleitung", env.get("VPN_PORT_FORWARDING", "off")),
+        ("Im Tunnel", ", ".join(state.tunnelled()) or "nichts"),
+        ("Ports (über gluetun)", ", ".join(ports) or "-"),
+        ("HTTP-Proxy im Netz", f"http://{GLUETUN}:8888"),
+        ("Netz von arr", env.get("ARR_SUBNET", "-")),
+    ]
+    for name in secret_names:
+        rows.append((name, "gesetzt" if env.get(name) else "FEHLT"))
+    for label, value in rows:
+        c.say(f"  {label + ':':<24} {value}")
+
+    running = ctx.docker.container_env(GLUETUN)
+    c.head("VPN: so läuft gluetun gerade")
+    if not running:
+        c.say("  gluetun ist nicht angelegt. Starten: arr vpn start")
+        return 0
+    c.say(f"  Zustand:                 {_describe(ctx, GLUETUN)}")
+    differences = []
+    for key, wanted in _expected(state, env).items():
+        have = running.get(key, "")
+        shown = "gesetzt" if is_secret(key) else have
+        c.say(f"  {key + ':':<26} {shown or '-'}")
+        if have != wanted and not is_secret(key):
+            differences.append(f"{key}: läuft mit „{have}“, eingestellt ist „{wanted}“")
+    if differences:
+        c.warn("Das laufende gluetun weicht ab: " + "; ".join(differences))
+        c.say("  Übernehmen: arr config apply")
+    return 0
+
+
+def set_config(ctx: Context, a: argparse.Namespace) -> int:
+    """Change the tunnel's settings in one place and apply them."""
+    c = ctx.console
+    state, env = _load(ctx)
+    changed: List[str] = []
+    if a.provider:
+        env["VPN_SERVICE_PROVIDER"] = a.provider
+        changed.append("Anbieter")
+    if a.countries is not None:
+        env["SERVER_COUNTRIES"] = a.countries
+        changed.append("Länder")
+    if a.port_forwarding:
+        env["VPN_PORT_FORWARDING"] = a.port_forwarding
+        changed.append("Port-Weiterleitung")
+    if a.services is not None:
+        names = [n.strip() for n in a.services.split(",") if n.strip()]
+        for name in names:
+            if name not in SERVICES or not SERVICES[name].vpn_capable:
+                able = ", ".join(n for n, s in SERVICES.items() if s.vpn_capable)
+                raise UserError(f"„{name}“ kann nicht im Tunnel laufen. Möglich: {able}.")
+        state.vpn_services = names
+        changed.append("Dienste im Tunnel")
+    if a.type or a.provider:
+        install.ask_vpn(ctx, state, env, a.provider or "", a.type or "")
+        if a.type:
+            changed.append("Art")
+    if not changed:
+        raise UserError(
+            "Nichts zu ändern. Optionen: --provider, --type, --countries, --port-forwarding, "
+            "--services. Zugangsdaten setzt `arr config set WIREGUARD_PRIVATE_KEY` (ohne Wert: "
+            "fragt ohne Echo)."
+        )
+    env = prepare.default_env(
+        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
+    )
+    install.write_all(ctx, state, env)
+    install.check_compose(ctx)
+    c.ok(f"Geändert: {', '.join(changed)}.")
+    if a.no_apply:
+        c.say("Übernehmen: arr config apply")
+        return 0
+    ctx.docker.compose("up", "-d")
+    c.ok("Übernommen. Prüfen: arr vpn status und arr vpn check")
+    return 0
+
+
+HANDLERS = {
+    "status": status,
+    "check": check,
+    "start": start,
+    "stop": stop,
+    "restart": restart,
+    "logs": logs,
+    "config": show_config,
+    "set": set_config,
+}
+
+
+def cmd_vpn(ctx: Context, a: argparse.Namespace) -> int:
+    return HANDLERS[a.action](ctx, a)
