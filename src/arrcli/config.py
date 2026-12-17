@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from arrcli import envfile
-from arrcli.catalog import GLUETUN, Selection
+from arrcli.catalog import CADDY, GLUETUN, SERVICES, Selection
 from arrcli.ui import UserError
 
 DEFAULT_HOME = "/opt/arr"
@@ -37,6 +37,8 @@ ENV_SECTIONS = [
     ("Web search for AudioARR", ["SEARXNG_SECRET"]),
     ("MyAnonamouse (Mousehole): addresses it answers to, login of its web page", [
         "MOUSEHOLE_ALLOWED_HOSTS", "MOUSEHOLE_AUTH_PASSWORD"]),
+    ("Domain and reverse proxy (arr proxy): base name, certificates, e-mail for Let's Encrypt", [
+        "ARR_DOMAIN", "ARR_PROXY_TLS", "ARR_PROXY_EMAIL"]),
 ]  # fmt: skip
 
 # Values that must not appear on a command line or in output: the words below in a name, plus
@@ -70,6 +72,13 @@ class State:
     )
     """Services that run inside the tunnel (only used while gluetun is on)."""
     vpn_port_forwarding: bool = False
+    proxy_external: bool = False
+    """The person runs a reverse proxy of their own; arr only says what to enter there. (With
+    Caddy from arr this stays False: the package ``proxy`` says it.)"""
+    proxy_services: List[str] = field(default_factory=list)
+    """Services that are offered under their own name (``<service>.<domain>``)."""
+    proxy_hosts: Dict[str, str] = field(default_factory=dict)
+    """Names that differ from ``<service>.<domain>``."""
 
     def selection(self) -> Selection:
         return Selection(list(self.packages), list(self.services_on), list(self.services_off))
@@ -85,10 +94,22 @@ class State:
         """The services that really run in the tunnel: chosen, installed, able to."""
         if not self.vpn_enabled:
             return []
-        from arrcli.catalog import SERVICES
-
         installed = self.services()
         return [n for n in self.vpn_services if n in installed and SERVICES[n].vpn_capable]
+
+    @property
+    def proxy(self) -> str:
+        """``caddy`` (arr runs it), ``external`` (the person's own proxy) or ``none``."""
+        if CADDY in self.services():
+            return "caddy"
+        return "external" if self.proxy_external else "none"
+
+    def exposed(self) -> List[str]:
+        """The installed services that are offered under their own name (none without a proxy)."""
+        if self.proxy == "none":
+            return []
+        installed = self.services()
+        return [n for n in installed if n in self.proxy_services and SERVICES[n].port]
 
 
 class Home:

@@ -16,8 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import __version__, install, prepare, vpn
-from arrcli.catalog import GLUETUN, PACKAGES, SERVICE_ORDER, SERVICES, service_titles
+from arrcli import __version__, install, prepare, proxy, vpn
+from arrcli.catalog import CADDY, GLUETUN, PACKAGES, SERVICE_ORDER, SERVICES, service_titles
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
 from arrcli.connect import wire
 from arrcli.connect.managed import qbittorrent_bootstrap, sabnzbd_allow_hosts
@@ -46,6 +46,8 @@ def _published_ports(state: State) -> List[int]:
         svc = SERVICES[name]
         ports.append(svc.published_port)
         ports += [int(p.split(":")[0]) for p in svc.extra_ports if "/udp" not in p]
+    if CADDY in state.services():
+        ports += [80, 443]  # Let's Encrypt and the browsers come to these
     return ports
 
 
@@ -191,6 +193,18 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         pgid = a.pgid
     owner = f"{username} ({puid}:{pgid})" if username else f"der Benutzer-ID {puid}:{pgid}"
     tz = a.tz or prepare.detect_timezone()
+    settings = dict(home.env())  # what is asked for next goes in here, and then into .env
+    proxy.ask_proxy(
+        ctx,
+        state,
+        settings,
+        a.domain or "",
+        a.proxy or "",
+        a.proxy_tls or "",
+        a.proxy_email or "",
+        _ports_in_use([80, 443]) if c.interactive else [],
+    )
+    state.packages = [p for p in PACKAGES if p in state.packages]
 
     c.head("Das wird eingerichtet")
     c.say(f"  Pakete:      {', '.join(state.packages)}")
@@ -199,11 +213,13 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     c.say(f"  Medien:      {media}")
     c.say(f"  Dateien von: {owner}  (ändern mit --user NAME)")
     c.say(f"  Zeitzone:    {tz}")
+    if settings.get("ARR_DOMAIN"):
+        c.say(f"  Domain:      {settings['ARR_DOMAIN']}  (Proxy: {proxy.MODE_TITLES[state.proxy]})")
     if c.interactive and not c.confirm("So einrichten?", default=True):
         c.say("Abgebrochen.")
         return 1
 
-    env = prepare.default_env(state, home, home.env(), str(media), puid, pgid, tz)
+    env = prepare.default_env(state, home, settings, str(media), puid, pgid, tz)
     if state.vpn_enabled:
         install.ask_vpn(
             ctx,
@@ -228,9 +244,15 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
 
     busy = _ports_in_use(_published_ports(state))
     if busy:
+        hint = (
+            " Caddy (der Proxy von arr) braucht 80 und 443. Läuft hier schon ein Proxy: "
+            "`arr remove proxy` und stattdessen `arr proxy set --mode external`."
+            if CADDY in state.services() and {80, 443} & set(busy)
+            else ""
+        )
         raise UserError(
             f"Diese Ports sind schon belegt: {', '.join(map(str, busy))}. Läuft noch YAMS oder "
-            "ein anderer Dienst? Erst stoppen, dann `arr start`."
+            f"ein anderer Dienst? Erst stoppen, dann `arr start`.{hint}"
         )
     install.login_for_private_images(ctx, state, env)
     c.head("Images laden und starten")
@@ -243,16 +265,22 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         c.head("Dienste verbinden")
         time.sleep(15)  # the services write their config files and keys right after the start
         _connect_managed(ctx, state, env, argparse.Namespace(**_connect_defaults()))
-    _final(ctx, state)
+    _final(ctx, state, env)
     return 0
 
 
-def _final(ctx: Context, state: State) -> None:
+def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
     c = ctx.console
     ip = prepare.host_ip()
     c.head("Fertig. So erreichst du alles")
-    for line in _url_lines(state, ip):
+    for line in _url_lines(state, ip, env):
         c.say("  " + line)
+    notes = proxy.warnings(state, env) + proxy.hints(state, env)
+    if notes:
+        c.say("")
+        c.say("Von außen (Domain und Proxy):")
+        for text in notes:
+            c.say(f"  - {text}")
     c.say("")
     c.say("Was von Hand bleibt (Einzelheiten: docs/anleitung.md, „Nach der Installation“):")
     services = state.services()
@@ -444,18 +472,24 @@ def cmd_check_vpn(ctx: Context, a: argparse.Namespace) -> int:
 # --- lists -----------------------------------------------------------------------------------
 
 
-def _url_lines(state: State, ip: str) -> List[str]:
+def _url_lines(state: State, ip: str, env: Optional[Dict[str, str]] = None) -> List[str]:
     lines = []
     for name in state.services():
         svc = SERVICES[name]
         if svc.port:
             lines.append(f"{svc.title:<15} http://{ip}:{svc.published_port}")
+    offered = proxy.entries(state, env or {})
+    if offered:
+        scheme = "http" if proxy.tls_mode(env or {}) == "off" else "https"
+        lines.append("")
+        lines.append("Unter den Namen:")
+        lines += [f"{entry.title:<15} {scheme}://{entry.host}" for entry in offered]
     return lines
 
 
 def cmd_urls(ctx: Context, a: argparse.Namespace) -> int:
-    state, _ = _load(ctx)
-    for line in _url_lines(state, a.host or prepare.host_ip()):
+    state, env = _load(ctx)
+    for line in _url_lines(state, a.host or prepare.host_ip(), env):
         ctx.console.say(line)
     return 0
 
@@ -527,17 +561,31 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     if "mousehole" in added and "mousehole" not in state.vpn_services:
         # Mousehole must show MAM the same address as qBittorrent, so it goes into the tunnel too.
         state.vpn_services.append("mousehole")
+    if CADDY in added:
+        busy = _ports_in_use([80, 443])
+        if busy:
+            raise UserError(
+                f"Caddy braucht die Ports 80 und 443, belegt sind schon: "
+                f"{', '.join(map(str, busy))}. Läuft hier schon ein Proxy? Dann "
+                "`arr proxy set --mode external`."
+            )
+        proxy.ask_proxy(ctx, state, env, mode=proxy.CADDY_MODE)
+    else:
+        offered = proxy.offer_new(state, added)
+        if offered:
+            c.say(f"Wird auch unter eigenem Namen angeboten: {service_titles(offered)}")
     env = prepare.default_env(
         state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
     )
     if state.vpn_enabled and prepare.vpn_missing(state, env):
         install.ask_vpn(ctx, state, env, "", "")
-    install.write_all(ctx, state, env)
+    changed = install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)
     install.login_for_private_images(ctx, state, env)
     ctx.docker.compose("pull", *added)
     ctx.docker.compose("up", "-d")
+    install.reload_proxy(ctx, state, changed and CADDY not in added)
     c.ok("Eingerichtet und gestartet. `arr connect` trägt die Schlüssel in die Apps ein.")
     return 0
 
@@ -575,8 +623,9 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     if not c.confirm("Weiter?", default=False):
         c.say("Abgebrochen.")
         return 1
-    install.write_all(ctx, state, env)
+    changed = install.write_all(ctx, state, env)
     ctx.docker.compose("up", "-d", "--remove-orphans")
+    install.reload_proxy(ctx, state, changed)
     c.ok("Entfernt.")
     return 0
 
@@ -591,6 +640,12 @@ def _check_value(key: str, value: str) -> None:
         raise UserError(f"{key} ist eine Zahl (Benutzer- oder Gruppen-ID).")
     if key == "VPN_PORT_FORWARDING" and value not in ("on", "off"):
         raise UserError("VPN_PORT_FORWARDING ist on oder off.")
+    if key == "ARR_DOMAIN":
+        proxy.normalize_host(value)
+    if key == "ARR_PROXY_TLS" and value not in proxy.TLS_MODES:
+        raise UserError(f"ARR_PROXY_TLS ist {', '.join(proxy.TLS_MODES)}.")
+    if key == "ARR_PROXY_EMAIL":
+        proxy.check_email(value)
     if key in ("AUDIOARR_VERSION", "FILMARR_VERSION") and not VERSION_PATTERN.match(value):
         raise UserError(f"„{value}“ ist keine Version wie 1.2.3.")
     if key == "ARR_SUBNET":
@@ -634,6 +689,8 @@ def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> Non
     else:
         value = a.value
     _check_value(key, value)
+    if key == "ARR_DOMAIN":
+        value = proxy.normalize_host(value)  # a pasted address becomes the name
     if env.get(key) == value:
         ctx.console.say(f"{key} hat diesen Wert schon.")
         return
@@ -669,6 +726,10 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
                 f"VPN:         {env.get('VPN_SERVICE_PROVIDER')} ({state.vpn_type}), "
                 f"im Tunnel: {', '.join(state.tunnelled())}"
             )
+        if env.get("ARR_DOMAIN"):
+            offered = ", angeboten: " + ", ".join(state.exposed()) if state.exposed() else ""
+            mode = proxy.MODE_TITLES[state.proxy]
+            c.say(f"Domain:      {env['ARR_DOMAIN']}  (Proxy: {mode}{offered})")
         c.dim(
             "Alle Werte: arr config list. Ändern: arr config set NAME WERT, dann: arr config apply"
         )
@@ -696,12 +757,13 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
     env = prepare.default_env(
         state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
     )
-    install.write_all(ctx, state, env)
+    changed = install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)
     c.ok("compose.yaml neu geschrieben und geprüft.")
     if a.action == "apply":
         ctx.docker.compose("up", "-d")
+        install.reload_proxy(ctx, state, changed)
         c.ok("Übernommen: geänderte Container wurden neu erstellt.")
     return 0
 

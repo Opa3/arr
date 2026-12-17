@@ -8,22 +8,43 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from arrcli import compose, prepare, providers
-from arrcli.catalog import PACKAGES, SERVICES, resolve_package_names
+from arrcli import compose, prepare, providers, proxy
+from arrcli.catalog import CADDY, PACKAGES, SERVICES, resolve_package_names
 from arrcli.config import State
 from arrcli.context import Context
 from arrcli.ui import Console, UserError
 
 
-def write_all(ctx: Context, state: State, env: Dict[str, str]) -> None:
-    """Write ``arr.json``, ``.env`` and ``compose.yaml``; ``compose.custom.yaml`` only if it is
-    not there yet (it is the person's file)."""
+def write_all(ctx: Context, state: State, env: Dict[str, str]) -> bool:
+    """Write ``arr.json``, ``.env``, ``compose.yaml`` and, with Caddy, its Caddyfile;
+    ``compose.custom.yaml`` only if it is not there yet (it is the person's file). Returns True
+    if the Caddyfile changed (a running Caddy has to read it again: ``reload_proxy``)."""
     home = ctx.home
     home.save_state(state)
     home.save_env(env)
     home.compose_file.write_text(compose.render(state), encoding="utf-8")
+    changed = proxy.write_caddyfile(home, state, env)
     if not home.custom_file.exists():
         home.custom_file.write_text(compose.CUSTOM_TEMPLATE, encoding="utf-8")
+    return changed
+
+
+def reload_proxy(ctx: Context, state: State, changed: bool) -> None:
+    """Caddy reads its Caddyfile when it starts: after a change tell the running one to read it
+    again (without a break), or restart it if that does not work."""
+    if not changed or CADDY not in state.services():
+        return
+    try:
+        ctx.docker.compose(
+            "exec", "-T", CADDY, "caddy", "reload", "--config", "/etc/caddy/Caddyfile"
+        )
+    except UserError:
+        try:
+            ctx.docker.compose("restart", CADDY)
+        except UserError:
+            ctx.console.warn("Caddy ließ sich nicht neu laden. Prüfen: arr logs caddy")
+            return
+    ctx.console.ok("Caddy hat die neuen Namen geladen.")
 
 
 def check_compose(ctx: Context) -> None:

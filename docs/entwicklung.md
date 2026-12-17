@@ -11,12 +11,14 @@ install.sh               richtet den Befehl `arr` ein und ruft `arr install`
 src/arrcli/
   catalog.py             Dienste (Image, Port, Ordner …) und Pakete: die einzige Liste
   providers.py           VPN-Anbieter und ihre Zugangsdaten: die einzige Liste dafür
+  proxy.py               Domain, Namen der Dienste, Caddyfile, Vorlagen für einen eigenen Proxy
   compose.py             erzeugt compose.yaml aus der Auswahl (schreibt, flickt nie)
   config.py              Ordner der Installation, arr.json, .env, .arr-secrets.json
   envfile.py             .env lesen und schreiben (Anführungszeichen, Rechte 0600)
   prepare.py             Ordner, Besitzer, Zeitzone, Standardwerte für .env
   install.py, commands.py, cli.py   die Befehle
   vpn.py                 `arr vpn`: Zustand, Prüfung, Start/Stopp, Einstellung von gluetun
+  proxycli.py            `arr proxy`: Domain und Proxy ansehen und ändern
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
   docker.py              alles, was `docker` aufruft (eine Klasse, in Tests ersetzbar)
   http.py                kleiner JSON-Client auf urllib; maskiert Schlüssel in Fehlern
@@ -86,6 +88,16 @@ Anbieters in der gluetun-Wiki). Braucht er eine Variable, die noch nicht in `com
 (`WIREGUARD_VARIABLES`, `OPENVPN_VARIABLES`) und `ENV_SECTIONS` steht, dort eintragen;
 `test_providers.py` merkt, wenn ein Feld nicht bis gluetun kommt.
 
+## Einen Dienst für Leute anbieten
+
+Ein Dienst, den die Reverse-Proxy-Auswahl von Anfang an anbieten soll (Jellyfin, Seerr, …), bekommt
+in `catalog.py` `public=True`; alle anderen mit Weboberfläche gibt es nur nach `arr proxy add`. Die
+Caddyfile entsteht in `proxy.render_caddyfile` aus Auswahl und `.env` und wird bei jedem
+`write_all` neu geschrieben. Wer sie ändert, prüft sie mit dem echten Caddy:
+`caddy validate --config Caddyfile --adapter caddyfile` (die Tests tun das nicht, sie vergleichen
+Text); im Sandkasten ließ er sich mit `go install github.com/caddyserver/caddy/v2/cmd/caddy@latest`
+bauen.
+
 ## Einen Dienst dazunehmen
 
 1. `Service(...)` in `catalog.py` eintragen (Image, Port, ob er `/data` braucht, ob er PUID/PGID
@@ -116,6 +128,11 @@ Server probiert (Probebetrieb):
   aber von `install.sh` nur im Trockenlauf geprüft; die Pakete für Arch (`docker`,
   `docker-compose`) und openSUSE (`docker`, `docker-compose`) stammen aus den Paketlisten der
   Distributionen, nicht aus einem Lauf
+- Caddy mit einem echten Namen und echtem Zertifikat (Let's Encrypt). Geprüft ist nur, dass die
+  erzeugte Caddyfile für `auto`, `internal` und `off` mit dem echten `caddy validate` gültig ist,
+  mit und ohne Dateien in `custom/`. Dass ein Dienst im Tunnel (`gluetun:8081`) für Caddy
+  erreichbar ist (Firewall von gluetun), ist nicht probiert; ebenso `caddy reload` im laufenden
+  Container und die Hinweise für Jellyfin und Seerr (aus der Dokumentation, nicht aus einem Lauf)
 - `get.sh` gegen das echte GitHub (die Tests laufen gegen ein lokales Repository und einen
   nachgebauten `git`), und die Abfrage des Tokens im Terminal
 - `docker login ghcr.io` aus `arr install` mit einem echten Token

@@ -184,7 +184,7 @@ def _compose_config(
 
 def _combinations() -> List[List[str]]:
     media = ["audiobooks", "movies", "series"]
-    extras = ["requests", "usenet", "vpn", "websearch"]
+    extras = ["requests", "usenet", "vpn", "websearch", "proxy"]
     combos: List[List[str]] = []
     for size in range(1, len(media) + 1):
         for picked in itertools.combinations(media, size):
@@ -200,6 +200,7 @@ def _combinations() -> List[List[str]]:
     combos.append(["audiobooks", "mam"])
     combos.append(["audiobooks", "vpn", "mam"])
     combos.append(["movies", "requests", "usenet"])
+    combos.append(["audiobooks", "audioarr", "proxy"])
     return combos
 
 

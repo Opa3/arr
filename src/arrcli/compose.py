@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from typing import List
 
-from arrcli.catalog import GLUETUN, SERVICES, Service
+from arrcli.catalog import CADDY, GLUETUN, SERVICES, Service
 from arrcli.config import State
 
 NETWORK = "arr_network"
@@ -169,6 +169,29 @@ def _gluetun(state: State) -> List[str]:
     return lines
 
 
+def _caddy() -> List[str]:
+    """The reverse proxy. Its Caddyfile is written by arr (``proxy.py``); the certificates it
+    gets are in ``caddy/data``, so they survive a new container."""
+    return [
+        f"  {CADDY}:",
+        f"    image: {q(SERVICES[CADDY].image)}",
+        f"    container_name: {q(CADDY)}",
+        '    restart: "unless-stopped"',
+        "    environment:",
+        '      TZ: "${TZ}"',
+        "    ports:",
+        '      - "80:80"',
+        '      - "443:443"',
+        '      - "443:443/udp"',
+        "    volumes:",
+        '      - "${CONFIG_ROOT}/caddy/etc:/etc/caddy"',
+        '      - "${CONFIG_ROOT}/caddy/data:/data"',
+        '      - "${CONFIG_ROOT}/caddy/state:/config"',
+        "    networks:",
+        f"      - {NETWORK}",
+    ]
+
+
 def _searxng() -> List[str]:
     return [
         "  searxng:",
@@ -203,6 +226,8 @@ def render(state: State) -> str:
             blocks.append(_gluetun(state))
         elif name == "searxng":
             blocks.append(_searxng())
+        elif name == CADDY:
+            blocks.append(_caddy())
         else:
             blocks.append(_service(SERVICES[name], state))
     for index, block in enumerate(blocks):

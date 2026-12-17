@@ -12,11 +12,12 @@ dieser Anleitung gilt ohne sie.
 Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetzungen),
 [Installieren](#2-installieren), [Pakete und Dienste](#3-pakete-und-dienste),
 [Befehle](#4-befehle), [VPN und MyAnonamouse](#5-vpn-und-myanonamouse),
-[was von Hand bleibt](#6-nach-der-installation-was-von-hand-bleibt),
-[eigene Dienste](#7-eigene-dienste), [Einstellungen und Geheimnisse](#8-einstellungen-und-geheimnisse),
-[Aktualisieren und Sichern](#9-aktualisieren-und-sichern),
-[neben YAMS](#10-arr-neben-yams-oder-mit-einem-vorhandenen-system) und die
-[Fehlersuche](#11-fehlersuche).
+[Domain und Reverse Proxy](#6-domain-und-reverse-proxy),
+[was von Hand bleibt](#7-nach-der-installation-was-von-hand-bleibt),
+[eigene Dienste](#8-eigene-dienste), [Einstellungen und Geheimnisse](#9-einstellungen-und-geheimnisse),
+[Aktualisieren und Sichern](#10-aktualisieren-und-sichern),
+[neben YAMS](#11-arr-neben-yams-oder-mit-einem-vorhandenen-system) und die
+[Fehlersuche](#12-fehlersuche).
 
 ## 1. Voraussetzungen
 
@@ -114,6 +115,10 @@ anderen Ordner als `/opt/arr` wählt, muss ihn danach nicht mehr nennen: `arr` m
 `/etc/arr/home`, `/opt/arr`. Vor dem Schreiben steht eine Zusammenfassung („Das wird
 eingerichtet“) und die Frage „So einrichten?“.
 
+Danach fragt `arr`, ob die Apps auch über eine **Domain** erreichbar sein sollen (Enter: nein),
+und wenn ja, wer der Reverse Proxy ist und wie die Zertifikate entstehen, siehe
+[Domain und Reverse Proxy](#6-domain-und-reverse-proxy).
+
 Ohne Fragen, zum Beispiel für ein Skript:
 
 ```bash
@@ -171,6 +176,7 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `vpn` | gluetun | schickt qBittorrent, Prowlarr und Mousehole durchs VPN, siehe [VPN](#5-vpn-und-myanonamouse) |
 | `mam` | Mousehole | hält die Adresse bei MyAnonamouse aktuell; braucht `audiobooks` |
 | `websearch` | SearXNG | Websuche für die KI-Hilfen von AudioARR; braucht `audioarr` |
+| `proxy` | Caddy | Reverse Proxy: die Apps unter eigenen Namen mit HTTPS; braucht eine Domain und die Ports 80 und 443, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
 
 Einzelne Dienste weglassen: `--without filmarr` beim Installieren, später `arr remove filmarr`.
 Einen einzelnen Dienst dazunehmen geht auch: `arr add sabnzbd`. `arr packages` und `arr services`
@@ -187,6 +193,9 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 | Sonarr | 8989 | Seerr | 5055 |
 | Bazarr | 6767 | Mousehole | 5010 |
 | SearXNG | (nur intern) | | |
+
+Mit einer Domain kommen die Namen dazu (`jellyfin.media.example.com`, siehe
+[Domain und Reverse Proxy](#6-domain-und-reverse-proxy)); `arr urls` zeigt beides.
 
 Alle Container hängen in einem Docker-Netz `arr_network` (Vorgabe `172.29.60.0/24`, in `.env`
 unter `ARR_SUBNET` änderbar) und sind dort unter ihrem Namen erreichbar: AudioARR spricht Radarr
@@ -207,9 +216,10 @@ als `http://radarr:7878` an. Die Images kommen von den Projekten selbst oder von
 | `arr update [--audioarr X.Y.Z] [--filmarr X.Y.Z]` | Images laden und neu starten, auf Wunsch AudioARR und Filmarr auf eine Version stellen |
 | `arr add Paket\|Dienst …` | dazunehmen, starten |
 | `arr remove Paket\|Dienst …` | wegnehmen; die Einstellungen in `config/` bleiben liegen |
-| `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#8-einstellungen-und-geheimnisse) |
+| `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#9-einstellungen-und-geheimnisse) |
 | `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, `providers`, siehe [VPN](#5-vpn-und-myanonamouse) |
-| `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#7-eigene-dienste) |
+| `arr proxy …` | Domain und Reverse Proxy: `status`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
+| `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#8-eigene-dienste) |
 | `arr connect …` | API-Keys in AudioARR und Filmarr eintragen, siehe [verbinden.md](verbinden.md) |
 | `arr credentials [--show-keys]` | die Zugänge, die `arr` angelegt hat |
 | `arr urls`, `arr services`, `arr packages` | Listen |
@@ -312,7 +322,7 @@ Anbieters aus `.env` und fragt die des neuen. Sonst ginge der Schlüssel von Pro
 | `arr vpn providers` | die Anbieter, die `arr` kennt, mit WireGuard/OpenVPN und Port-Weiterleitung (geht auch vor der Installation) |
 
 Der Schlüssel selbst: `arr config set WIREGUARD_PRIVATE_KEY` (fragt ohne Echo; siehe
-[Einstellungen](#8-einstellungen-und-geheimnisse)), danach `arr config apply`.
+[Einstellungen](#9-einstellungen-und-geheimnisse)), danach `arr config apply`.
 
 Port-Weiterleitung (für Torrents oft nützlich) schaltet `arr vpn set --port-forwarding on` ein, oder
 die Frage bei der Installation (`--vpn-port-forwarding on`). `gluetun` kann sie bei Proton VPN,
@@ -354,7 +364,142 @@ arr add mam        # bei der Installation: --packages audiobooks,vpn,mam
   ```
 - Die Dateien von Mousehole liegen in `config/mousehole/`.
 
-## 6. Nach der Installation: was von Hand bleibt
+## 6. Domain und Reverse Proxy
+
+Mit einer Domain sind die Apps unter eigenen Namen mit HTTPS erreichbar (`jellyfin.media.example.com`
+statt `http://192.168.1.10:8096`), auch von außen, ohne dass man sich Ports merken muss. Dafür steht
+ein **Reverse Proxy** vor den Diensten: ein Programm, das den Namen aus der Adresse liest und die
+Anfrage an den richtigen Dienst weiterreicht und das HTTPS macht. `arr` kann ihn selbst
+mitinstallieren ([Caddy](https://caddyserver.com), holt die Zertifikate bei Let's Encrypt von allein)
+oder dir sagen, was du in einen Proxy einträgst, den du schon hast.
+
+`arr install` fragt danach, wenn du es nicht schon mit `--domain` gesagt hast:
+
+```
+Sollen die Apps auch über eine Domain erreichbar sein (zum Beispiel mit HTTPS)?
+  Ja: den Namen oder die Adresse nennen, zum Beispiel media.example.com. …
+Domain (Enter: keine): https://media.example.com/
+
+Wer macht den Zugriff von außen (Reverse Proxy)?
+  1) Caddy von arr (Zertifikate von Let's Encrypt, alles automatisch)
+  2) Ein Proxy, den es schon gibt (nginx, Traefik, Nginx Proxy Manager …):
+     arr sagt, was dort einzutragen ist
+  3) Keiner. Die Domain wird nur gemerkt
+Nummer [1]:
+```
+
+Eine ganze Adresse wie `https://media.example.com/start` ist recht; `arr` macht den Namen daraus
+(`media.example.com`). Eine IP-Adresse, ein Port und `*.…` gehen nicht: Zertifikate gibt es nur für
+Namen, und `arr` bildet die Namen der Dienste selbst. **Enter bei der Domain: kein Proxy**, alles
+bleibt wie ohne diesen Abschnitt. Sind auf dem Server die Ports 80 und 443 schon belegt, schlägt
+`arr` den eigenen Proxy (2) vor, denn Caddy von `arr` braucht beide.
+
+Ohne Fragen:
+
+```bash
+sudo ./install.sh -y --packages audiobooks,movies,requests \
+     --domain media.example.com --proxy caddy --proxy-email du@example.com
+```
+
+`--proxy` ist `caddy`, `external` oder `none`; mit `--domain` und ohne `--proxy` ist es `caddy`.
+`--proxy-tls` ist `auto`, `internal` oder `off` (unten). Als Umgebungsvariablen gehen
+`ARR_DOMAIN`, `ARR_PROXY`, `ARR_PROXY_TLS` und `ARR_PROXY_EMAIL`.
+
+### Welche Namen es gibt
+
+Jeder Dienst bekommt `<dienst>.<domain>`: bei `media.example.com` also `jellyfin.media.example.com`,
+`seerr.…`, `audiobookshelf.…`, `audioarr.…`, `filmarr.…`. Ein anderer Name geht pro Dienst:
+`arr proxy set --host jellyfin=kino.example.org`.
+
+**Angeboten wird nur, was für Leute gedacht ist**: Jellyfin, Seerr, Audiobookshelf, AudioARR und
+Filmarr. **Radarr, Sonarr, Prowlarr, Bazarr, qBittorrent, SABnzbd und Mousehole bleiben draußen**,
+mit Absicht: Das sind Verwaltungswerkzeuge, und viele lassen Zugriffe aus dem „lokalen Netz“ ohne
+Anmeldung zu. Über den Proxy kommt aber jeder Besucher aus dem lokalen Netz des Servers an, wer die
+Adresse kennt, wäre also ohne Anmeldung drin. Willst du so einen Dienst trotzdem von außen haben,
+sagst du es ausdrücklich (`arr proxy add radarr`, `arr` fragt nach und warnt) und schaltest dort
+zuerst die Anmeldung für alle ein (in Radarr und Sonarr: Settings → General → Authentication
+Required: „Enabled“). Besser: nicht freigeben und per VPN (WireGuard) ins Heimnetz gehen.
+
+Kommt später ein Dienst für Leute dazu (`arr add requests`), wird er mit angeboten.
+
+### Caddy von arr
+
+Das Paket `proxy` fügt den Container `caddy` hinzu (Ports 80, 443 TCP und 443 UDP für HTTP/3).
+`arr` schreibt seine Caddyfile selbst: `config/caddy/etc/Caddyfile`, bei jedem Lauf neu, also dort
+nichts ändern. Eigene Seiten für Caddy kommen als `*.caddy`-Dateien in `config/caddy/etc/custom/`,
+die werden mit eingelesen und von `arr` nie angefasst. Die Zertifikate liegen in
+`config/caddy/data` und bleiben bei einem neuen Container erhalten. Ändert sich die Auswahl,
+lädt `arr` die Caddyfile ohne Unterbrechung neu.
+
+Damit Let's Encrypt ein Zertifikat gibt, braucht es zwei Dinge außerhalb von `arr`:
+
+1. **DNS:** jeder Name muss auf deinen Server zeigen. Ein Eintrag `*.media.example.com` (A, bei IPv6
+   AAAA) auf die öffentliche Adresse deckt alle ab; oder je einen pro Dienst. `arr proxy check`
+   schaut nach, ob die Namen auf diesen Server zeigen.
+2. **Router:** die Ports 80 und 443 (443 auch als UDP) aus dem Internet an den Server
+   weiterleiten. Let's Encrypt prüft darüber, dass dir der Name gehört.
+
+`--proxy-email` ist die Adresse, an die Let's Encrypt schreibt, wenn ein Zertifikat ausläuft (kein
+Muss, aber empfohlen).
+
+Zertifikate (`--proxy-tls`, später `arr proxy set --tls …`):
+
+| Wert | Was |
+|---|---|
+| `auto` | Zertifikate von Let's Encrypt. Browser vertrauen ihnen sofort. Braucht Internet, DNS und die Ports von oben |
+| `internal` | Caddys eigene Zertifizierungsstelle, für ein Netz ohne Internet (eigene Namen im Heimnetz). Browser warnen, bis du `config/caddy/data/caddy/pki/authorities/local/root.crt` auf den Geräten installierst |
+| `off` | kein HTTPS, nur http. Nur im eigenen Netz oder hinter einem anderen Proxy, der HTTPS macht |
+
+### Ein eigener Proxy
+
+Wählst du 2, schreibt `arr` nichts für einen Proxy, aber es sagt dir genau, was einzutragen ist:
+
+```bash
+arr proxy snippet            # Tabelle: Name -> Adresse
+arr proxy snippet nginx      # ein server-Block je Name (mit WebSocket)
+arr proxy snippet caddy      # ein Block je Name für einen vorhandenen Caddy
+arr proxy snippet nginx --target 192.168.1.10   # läuft der Proxy auf einem anderen Rechner
+```
+
+Der Proxy erreicht die Dienste auf den Ports, die `arr urls` nennt (`127.0.0.1:8096`, wenn er auf
+demselben Server läuft). HTTPS, Zertifikate und DNS sind dann deine Sache; für nginx zum Beispiel
+`certbot --nginx -d jellyfin.media.example.com`.
+
+### `arr proxy` im Alltag
+
+| Befehl | Was er tut |
+|---|---|
+| `arr proxy` | zeigt Domain, Proxy, Zertifikate, alle Namen und was bei den Apps noch einzustellen ist |
+| `arr proxy set --domain D --mode caddy\|external\|none` | Domain und Proxy ändern (auch nachträglich einrichten) |
+| `arr proxy set --tls auto\|internal\|off --email ADRESSE` | Zertifikate und die Adresse für Let's Encrypt |
+| `arr proxy set --host DIENST=NAME` | einem Dienst einen anderen Namen geben |
+| `arr proxy add DIENST …` | noch einen Dienst anbieten (Verwaltungswerkzeuge nur nach Rückfrage, mit `-y` ohne) |
+| `arr proxy remove DIENST …` | einen Dienst nicht mehr anbieten |
+| `arr proxy snippet [nginx\|caddy]` | was ein eigener Proxy braucht |
+| `arr proxy check` | zeigt, auf welche Adresse die Namen zeigen, und ob es dieser Server ist |
+
+`set`, `add` und `remove` schreiben die Dateien neu und übernehmen es sofort; `--no-apply` schreibt
+nur (`arr config apply` übernimmt). Die Domain steht in `.env` (`ARR_DOMAIN`), und
+`arr config set ARR_DOMAIN …` geht auch. `arr urls` zeigt die Namen unter den Adressen mit IP.
+Was `arr` angeboten hat, steht in `arr.json` (`proxy_services`, `proxy_hosts`).
+
+### Was in den Apps noch zu tun ist
+
+- **Jellyfin:** Dashboard → Netzwerk → „Bekannte Proxys“: die Adresse von Caddy eintragen (oder das
+  Netz `172.29.60.0/24` aus `ARR_SUBNET`), sonst sieht Jellyfin nur die Adresse des Proxys und nicht
+  die der Besucher.
+- **Seerr:** Einstellungen → Allgemein: die Anwendungs-URL eintragen und die Proxy-Unterstützung
+  einschalten.
+- **Audiobookshelf, AudioARR, Filmarr:** Melden sie sich über Keycloak (OpenID) an, muss die neue
+  Adresse dort als gültige Rückkehr-Adresse des Clients stehen. Die Apps selbst brauchen von `arr`
+  nichts.
+- **Mousehole:** Wird es angeboten, trägt `arr` seinen Namen in `MOUSEHOLE_ALLOWED_HOSTS` ein.
+
+Alles hier ist nur gegen die erzeugten Dateien getestet (die Caddyfile mit dem echten `caddy`
+geprüft, `docker compose config` für jede Kombination), **noch nicht mit einem echten Zertifikat
+und einem echten Namen**.
+
+## 7. Nach der Installation: was von Hand bleibt
 
 `arr` richtet die Dienste ein (und verbindet **AudioARR und Filmarr** mit ihnen, wenn sie dabei
 sind). Was in den Diensten selbst zu entscheiden ist (Benutzer, Indexer, Bibliotheken), macht es
@@ -390,7 +535,7 @@ es ergänzt, was fehlt, und ändert nichts, was schon eingetragen ist.
 Die neuen Funktionen von AudioARR und Filmarr (Gesamtübersicht, KI, Qualitätsregeln …) sind dort
 ab Werk aus. `arr` schaltet keine davon ein.
 
-## 7. Eigene Dienste
+## 8. Eigene Dienste
 
 Alles, was `arr` nicht kennt, kommt in `compose.custom.yaml`. Die Datei ist deine; `arr` legt sie
 einmal an und ändert sie nie. Dienste darin sind im selben Netz und erreichen die Dienste von
@@ -417,7 +562,7 @@ auch ihre Namen gehen als Argument (`arr start homepage`). Einen eigenen Dienst 
 zu lassen geht mit `network_mode: "service:gluetun"` und einem Port bei `gluetun`, das Beispiel
 `tunnel` zeigt es.
 
-## 8. Einstellungen und Geheimnisse
+## 9. Einstellungen und Geheimnisse
 
 Alles, was du einstellen kannst, steht an **einem** Ort: in `.env`. `compose.yaml` bekommt davon
 nur Platzhalter wie `${PUID}`, nie die Werte; Geheimnisse (VPN-Schlüssel, Passwörter, Tokens)
@@ -448,7 +593,7 @@ arr config apply
 Von Hand in `.env` zu schreiben geht weiterhin (`arr config regenerate` behält, was darin steht,
 auch eigene Zeilen).
 
-## 9. Aktualisieren und Sichern
+## 10. Aktualisieren und Sichern
 
 **Die Dienste von Drittanbietern** (Radarr, Jellyfin …) laufen auf `:latest`: `arr update` lädt
 neue Images und startet neu. `arr pull` lädt nur vor, ohne etwas zu ändern.
@@ -469,7 +614,7 @@ und API-Keys**) und startet wieder. `--hot` sichert, ohne zu stoppen. Die Medien
 **arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`; liegt es in einem privaten Fork, gibst du `GITHUB_TOKEN` mit, siehe [Installieren](#2-installieren)), oder mit `get.sh` noch einmal. Die neue Version schreibt
 `compose.yaml` beim nächsten Lauf neu; deine `.env` und `compose.custom.yaml` bleiben.
 
-## 10. arr neben YAMS oder mit einem vorhandenen System
+## 11. arr neben YAMS oder mit einem vorhandenen System
 
 **Vorhandenes YAMS (oder ein anderes System) behalten und nur die Schlüssel eintragen** (für
 Leute mit AudioARR und Filmarr): beide Apps laufen schon, die anderen Dienste liegen in einem
@@ -490,12 +635,15 @@ Mehr dazu, auch zu den Schlüsseln pro Dienst, in [verbinden.md](verbinden.md).
 versuchen will, stoppt YAMS ganz, setzt `CONFIG_ROOT` in `.env` auf den Konfigurationsordner von
 YAMS und sichert vorher beides.
 
-## 11. Fehlersuche
+## 12. Fehlersuche
 
 | Was | Woran es liegt, was hilft |
 |---|---|
 | „Docker ist nicht bereit“ | `docker info` als dieser Benutzer probieren; als root starten oder den Benutzer in die Gruppe `docker` aufnehmen und neu anmelden. Docker aus snap geht nicht. |
-| „Diese Ports sind schon belegt“ | läuft noch YAMS oder ein anderer Dienst auf 7878, 8081 …? Erst stoppen. `ss -ltnp` zeigt, wer den Port hat. |
+| „Diese Ports sind schon belegt“ | läuft noch YAMS oder ein anderer Dienst auf 7878, 8081 …? Erst stoppen. `ss -ltnp` zeigt, wer den Port hat. Bei 80 und 443 läuft meist schon ein Proxy: `arr proxy set --mode external` statt Caddy von `arr`. |
+| Caddy bekommt kein Zertifikat (`arr logs caddy`: „challenge failed“, „no valid A records“) | der Name zeigt nicht auf den Server (`arr proxy check`) oder die Ports 80 und 443 kommen aus dem Internet nicht an (Router, Firewall, Anbieter, der 80 sperrt). Let's Encrypt begrenzt Fehlversuche, nach einigen Fehlern erst die Ursache beheben. Im reinen Heimnetz: `arr proxy set --tls internal`. |
+| Der Browser warnt vor dem Zertifikat | bei `--tls internal` normal: das Stammzertifikat aus `config/caddy/data/caddy/pki/authorities/local/root.crt` auf dem Gerät installieren. |
+| Die Seite lädt über den Namen, aber die App zeigt falsche Adressen oder meldet „Bad Gateway“ | die App läuft noch nicht (`arr status`), oder sie braucht die neue Adresse bei sich: Jellyfin „Bekannte Proxys“, Seerr Anwendungs-URL, Keycloak-Rückkehr-Adresse, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy). |
 | AudioARR oder Filmarr lassen sich nicht laden (`denied`, `unauthorized`) | bei `ghcr.io` anmelden (Abschnitt 1). |
 | „Im Log von audioarr steht kein setup code“ | der Container läuft noch nicht oder das Log ist schon lang. `docker logs audioarr \| grep 'setup code'`; sonst den Admin in der Weboberfläche anlegen, einen API-Key erzeugen und `arr connect --audioarr-key …`. |
 | „… hat schon einen Admin, und arr kennt keinen gültigen API-Key“ | Admin hast du selbst angelegt: in der App unter Einstellungen → Anmeldung → „API-Key erzeugen“ und mit `--audioarr-key` oder `ARR_AUDIOARR_KEY` (`--filmarr-key` …) übergeben. Hat `arr` den Admin angelegt, macht `arr connect --rotate-keys` einen neuen Key. |

@@ -266,13 +266,14 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
     env = prepare.default_env(
         state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
     )
-    install.write_all(ctx, state, env)
+    caddyfile_changed = install.write_all(ctx, state, env)
     install.check_compose(ctx)
     c.ok(f"Geändert: {', '.join(changed)}.")
     if a.no_apply:
         c.say("Übernehmen: arr config apply")
         return 0
     ctx.docker.compose("up", "-d")
+    install.reload_proxy(ctx, state, caddyfile_changed)  # who is in the tunnel decides the address
     c.ok("Übernommen. Prüfen: arr vpn status und arr vpn check")
     return 0
 

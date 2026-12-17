@@ -7,7 +7,7 @@ import sys
 from typing import List, Optional
 
 from arrcli import commands as cmd
-from arrcli import custom, vpn
+from arrcli import custom, proxycli, vpn
 from arrcli.config import Home
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -22,6 +22,7 @@ Beispiele:
   arr add series                      Serien dazunehmen
   arr connect --config-root /opt/yams/config     vorhandenes YAMS mit AudioARR/Filmarr verbinden
   arr vpn [status|check|start|stop|logs|config|set]   das VPN (gluetun) betreiben
+  arr proxy [status|set|add|remove|snippet|check]     Domain und Reverse Proxy (Caddy oder eigener)
   arr config [list|get|set|unset|apply]    Einstellungen und Geheimnisse (.env) verwalten
   arr custom [list|edit|example]      eigene Dienste in compose.custom.yaml
 Anleitung: docs/anleitung.md"""
@@ -57,7 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     p = add("install", cmd.cmd_install, "einrichten: Pakete wählen, Dateien schreiben, starten")
-    p.add_argument("--packages", help="audiobooks,movies,series,requests,usenet,vpn,websearch")
+    p.add_argument("--packages", help="audiobooks,movies,series,requests,usenet,vpn,proxy,…")
     p.add_argument("--without", action="append", metavar="DIENST",
                    help="einen Dienst eines Pakets weglassen (zum Beispiel filmarr)")  # fmt: skip
     p.add_argument("--media-dir", metavar="ORDNER", help="Medienordner (Vorgabe: /srv/media)")
@@ -82,6 +83,23 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["on", "off"],
         help="Port-Weiterleitung beim Anbieter (nur wo gluetun sie kann)",
     )
+    p.add_argument(
+        "--domain",
+        metavar="DOMAIN",
+        help="Domain für die Apps, zum Beispiel media.example.com (auch eine Adresse geht)",
+    )
+    p.add_argument(
+        "--proxy",
+        choices=["none", "caddy", "external"],
+        help="Reverse Proxy: caddy (von arr), external (ein eigener) oder none (Vorgabe mit "
+        "--domain: caddy)",
+    )
+    p.add_argument(
+        "--proxy-tls",
+        choices=["auto", "internal", "off"],
+        help="Zertifikate: auto (Let's Encrypt), internal (Caddys eigene Stelle), off",
+    )
+    p.add_argument("--proxy-email", metavar="ADRESSE", help="E-Mail für Let's Encrypt")
     p.add_argument("--no-start", action="store_true", help="nur Dateien schreiben")
     p.add_argument("--no-connect", action="store_true", help="die Dienste nicht verbinden")
 
@@ -154,6 +172,41 @@ def build_parser() -> argparse.ArgumentParser:
         "--services", help="bei set: Dienste im Tunnel, zum Beispiel qbittorrent,prowlarr"
     )
     p.add_argument("--no-apply", action="store_true", help="bei set: nur schreiben, nicht starten")
+
+    p = add(
+        "proxy",
+        proxycli.cmd_proxy,
+        "Domain und Reverse Proxy: status, set, add, remove, snippet, check",
+    )
+    p.add_argument(
+        "action",
+        choices=proxycli.ACTIONS,
+        metavar="Aktion",
+        nargs="?",
+        default="status",
+        help="status (Vorgabe) | set | add DIENST | remove DIENST | snippet [nginx|caddy] | check",
+    )
+    p.add_argument("names", nargs="*", metavar="Dienst")
+    p.add_argument("--domain", help="bei set: die Domain (arr bildet jellyfin.<Domain> usw.)")
+    p.add_argument(
+        "--mode", choices=["none", "caddy", "external"], help="bei set: wer der Proxy ist"
+    )
+    p.add_argument(
+        "--tls", choices=["auto", "internal", "off"], help="bei set: Zertifikate (nur Caddy)"
+    )
+    p.add_argument("--email", help='bei set: E-Mail für Let\'s Encrypt ("" zum Entfernen)')
+    p.add_argument(
+        "--host",
+        action="append",
+        metavar="DIENST=NAME",
+        help="bei set und add: einen anderen Namen für einen Dienst (jellyfin=kino.example.com)",
+    )
+    p.add_argument(
+        "--target",
+        metavar="ADRESSE",
+        help="bei snippet: unter dieser Adresse erreicht dein Proxy diesen Server (127.0.0.1)",
+    )
+    p.add_argument("--no-apply", action="store_true", help="bei set, add, remove: nur schreiben")
 
     p = add("custom", custom.cmd_custom, "eigene Dienste in compose.custom.yaml")
     p.add_argument("action", choices=custom.ACTIONS, nargs="?", default="list",
