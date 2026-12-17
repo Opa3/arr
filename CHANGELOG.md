@@ -4,6 +4,8 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+## [0.2.0] - 2026-12-17
+
 ### Neu
 
 - **Die Oberfläche**: `arr` ohne Befehl (oder `arr tui`) öffnet in einem Terminal eine Übersicht
