@@ -20,6 +20,8 @@ src/arrcli/
   vpn.py                 `arr vpn`: Zustand, Prüfung, Start/Stopp, Einstellung von gluetun
   proxycli.py            `arr proxy`: Domain und Proxy ansehen und ändern
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
+  tui.py                 die Oberfläche (`arr` ohne Befehl): curses, Menüs, Logs, Pakete
+  monitor.py             was die Oberfläche anzeigt: docker ps/stats lesen, Zahlen, Sortierung
   docker.py              alles, was `docker` aufruft (eine Klasse, in Tests ersetzbar)
   http.py                kleiner JSON-Client auf urllib; maskiert Schlüssel in Fehlern
   connect/keys.py        API-Keys und Ports aus den Dateien der Dienste lesen
@@ -56,6 +58,16 @@ oder alles wie in CI, ohne etwas zu installieren:
 docker build --target check .
 docker build --target check --build-arg PYTHON_IMAGE=python:3.9-slim .    # ältestes Python
 ```
+
+Die Oberfläche (`tui.py`) kennt curses nur in `CursesScreen`; alles andere spricht mit einem
+kleinen `Screen` (Text setzen, Taste lesen). `test_tui.py` ersetzt ihn durch ein Raster aus Zeichen
+und prüft, was auf dem Schirm steht und welche `docker compose`-Befehle laufen (immer mit
+`capture=True`: Ausgabe mitten in der Oberfläche würde sie zerstören). `test_tui_terminal.py` startet
+sie einmal wirklich in einem Pseudo-Terminal gegen ein erfundenes `docker`; das ist der einzige Test,
+der die curses-Aufrufe selbst ausführt (er wird übersprungen, wo es kein `curses`, kein Terminfo für
+`xterm` oder keine Pseudo-Terminals gibt). Ein Dienst mit Container-Aktionen im Hintergrund muss
+seine Ausgabe immer abfangen. Wer an der Oberfläche arbeitet, sieht sie sich am besten in `tmux`
+an (`tmux new -d -x 100 -y 30 …`, dann `tmux capture-pane -p`) mit einem erfundenen `docker` im `PATH`.
 
 `install.sh` testen die Tests mit `--dry-run` gegen erfundene Systeme: `ARR_OS_RELEASE` zeigt auf
 eine selbstgeschriebene os-release-Datei, `ARR_KERNEL` setzt den Kernel, ein eigener `PATH` mit nur
@@ -138,6 +150,13 @@ Server probiert (Probebetrieb):
 - `docker login ghcr.io` aus `arr install` mit einem echten Token
 - die Merkdatei `/etc/arr/home` auf einem echten System (nicht schreibbar, anderer Benutzer)
 - SearXNG mit eingebetteter Konfiguration (`configs:` braucht Docker Compose ab 2.23.1)
+- die Oberfläche gegen ein echtes Docker: sie lief nur in einem Pseudo-Terminal (und in `tmux`)
+  gegen ein erfundenes `docker`. Nicht gesehen: die echte Ausgabe von `docker ps` und
+  `docker stats` auf einem Server (Formate nach der Dokumentation von Docker), das Verhalten bei
+  vielen Containern, andere Terminals (Mac-Terminal, Windows Terminal über SSH, PuTTY) und
+  Farben dort
+- die beiden 4K-Instanzen (`radarr4k`, `sonarr4k`) als echte Container; `docker compose config`
+  nimmt die Datei an, gestartet wurden sie nicht
 
 Nicht gebaut, bewusst: die Verknüpfung der Dienste untereinander (Radarr und Sonarr mit Prowlarr und
 qBittorrent, Stammordner), der Einrichtungsassistent von Jellyfin, Audiobookshelfs Root-Konto und

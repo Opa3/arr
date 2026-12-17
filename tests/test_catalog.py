@@ -113,3 +113,20 @@ def test_no_two_services_publish_the_same_port() -> None:
         for port in ports:
             assert port not in seen, f"{name} and {seen[port]} both publish {port}"
             seen[port] = name
+
+
+def test_the_4k_packages_need_the_media_package_they_double() -> None:
+    assert Selection(["movies4k"]).problems()
+    assert Selection(["series", "movies4k"]).problems()
+    assert not Selection(["movies", "movies4k"]).problems()
+    assert Selection(["movies", "series4k"]).problems()
+    assert not Selection(["series", "series4k"]).problems()
+    assert Selection(["movies", "series", "movies4k", "series4k"]).services().count("radarr4k") == 1
+
+
+def test_a_4k_instance_is_the_same_image_on_its_own_port_and_folders() -> None:
+    for plain, second in (("radarr", "radarr4k"), ("sonarr", "sonarr4k")):
+        a, b = SERVICES[plain], SERVICES[second]
+        assert a.image == b.image and a.port == b.port  # the same program, inside
+        assert b.published_port != a.published_port  # but another port on the host
+        assert b.media and not b.config_file  # `arr connect` does not wire it

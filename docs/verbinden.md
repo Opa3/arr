@@ -116,6 +116,9 @@ Ist qBittorrent in einem VPN-Container, gib die Adresse vor, unter der die Apps 
 
 ## Was nicht dazugehört
 
+Radarr 4K und Sonarr 4K (die Pakete `movies4k` und `series4k`) trägt `arr connect` nirgends ein:
+Filmarr kennt je ein Radarr und ein Sonarr, und das ist das normale.
+
 `arr connect` verbindet **die Apps mit den Diensten**. Die Dienste untereinander (Radarr und Sonarr
 mit Prowlarr und qBittorrent, Seerr mit Jellyfin, Stammordner, Indexer) bleiben deine Sache; die
 Reihenfolge steht in der [Anleitung](anleitung.md#7-nach-der-installation-was-von-hand-bleibt).

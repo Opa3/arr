@@ -20,6 +20,8 @@ MEDIA_DIRS = {
     "radarr": ["movies"],
     "jellyfin": ["movies", "tv"],
     "sonarr": ["tv"],
+    "radarr4k": ["movies-4k"],
+    "sonarr4k": ["tv-4k"],
     "bazarr": ["movies", "tv"],
     "audiobookshelf": ["books"],
     "audioarr": ["books"],

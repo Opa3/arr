@@ -196,6 +196,9 @@ def _combinations() -> List[List[str]]:
             combos.append(list(picked) + apps + extras)
             if "audiobooks" in picked:
                 combos.append(list(picked) + apps + extras + ["mam"])
+            four_k = [f"{kind}4k" for kind in ("movies", "series") if kind in picked]
+            if four_k:
+                combos.append(list(picked) + apps + four_k)
     combos.append(["audiobooks", "vpn"])
     combos.append(["audiobooks", "mam"])
     combos.append(["audiobooks", "vpn", "mam"])
@@ -263,6 +266,16 @@ def test_unused_login_variables_are_passed_empty_so_gluetun_ignores_them() -> No
     text = compose.render(_state(["audiobooks", "vpn"], vpn_type="openvpn"))
     for name in compose.OPENVPN_VARIABLES:
         assert f'"${{{name}:-}}"' in text
+
+
+def test_a_4k_instance_is_a_second_container_beside_the_first() -> None:
+    text = compose.render(_state(["movies", "series", "movies4k", "series4k"]))
+    radarr = text.split("\n  radarr:\n", 1)[1].split("\n\n", 1)[0]
+    radarr4k = text.split("\n  radarr4k:\n", 1)[1].split("\n\n", 1)[0]
+    assert '"7878:7878"' in radarr and '"7879:7878"' in radarr4k
+    assert "${CONFIG_ROOT}/radarr4k:/config" in radarr4k and "radarr4k:/config" not in radarr
+    assert 'container_name: "radarr4k"' in radarr4k and "${MEDIA_ROOT}:/data" in radarr4k
+    assert '"8990:8989"' in text and "${CONFIG_ROOT}/sonarr4k:/config" in text
 
 
 def test_every_service_is_covered_by_some_combination() -> None:

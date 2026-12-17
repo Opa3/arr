@@ -14,6 +14,8 @@ from typing import List
 from arrcli.catalog import CADDY, GLUETUN, SERVICES, Service
 from arrcli.config import State
 
+PROJECT = "arr"
+"""The name of the compose project; ``docker ps`` filters by it."""
 NETWORK = "arr_network"
 
 OPENVPN_VARIABLES = ["OPENVPN_USER", "OPENVPN_PASSWORD", "OPENVPN_KEY_PASSPHRASE",
@@ -219,7 +221,7 @@ def _searxng() -> List[str]:
 
 def render(state: State) -> str:
     services = state.services()
-    lines = [HEADER, 'name: "arr"', "", "services:"]
+    lines = [HEADER, f"name: {q(PROJECT)}", "", "services:"]
     blocks: List[List[str]] = []
     for name in services:
         if name == GLUETUN:

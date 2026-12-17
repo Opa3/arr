@@ -269,6 +269,25 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     return 0
 
 
+def notes_4k(services: List[str]) -> List[str]:
+    """What stays to do by hand for a second Radarr or Sonarr (``radarr4k``, ``sonarr4k``)."""
+    notes = []
+    for name, folder, other in (
+        ("radarr4k", "/data/movies-4k", "Radarr"),
+        ("sonarr4k", "/data/tv-4k", "Sonarr"),
+    ):
+        if name not in services:
+            continue
+        title = SERVICES[name].title
+        notes.append(
+            f"{title} (Port {SERVICES[name].published_port}): dort den Root-Ordner {folder} und "
+            f"eine eigene Download-Kategorie ({name}) einstellen, in Prowlarr als App eintragen, "
+            f"in Seerr als „4K-Server“ anlegen. `arr connect`, Filmarr und Bazarr kennen nur das "
+            f"normale {other}."
+        )
+    return notes
+
+
 def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
     c = ctx.console
     ip = prepare.host_ip()
@@ -300,6 +319,7 @@ def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
     )
     if "seerr" in services:
         todo.append("Seerr mit Jellyfin verbinden")
+    todo += notes_4k(services)
     apps = [SERVICES[n].title for n in ("audioarr", "filmarr") if n in services]
     if apps:
         todo.append(f"in {' und '.join(apps)} die Anmeldung (zum Beispiel Keycloak) einrichten")
@@ -587,6 +607,8 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     ctx.docker.compose("up", "-d")
     install.reload_proxy(ctx, state, changed and CADDY not in added)
     c.ok("Eingerichtet und gestartet. `arr connect` trägt die Schlüssel in die Apps ein.")
+    for note in notes_4k(added):
+        c.say(f"  - {note}")
     return 0
 
 

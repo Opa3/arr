@@ -361,6 +361,45 @@ def test_add_a_package(installed: Path, calls: Calls) -> None:
     assert ("up", "-d") in calls.compose
 
 
+def test_add_a_second_radarr_for_4k_and_say_what_is_left_to_do(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(installed, "-y", "add", "movies4k") == 0
+    out = capsys.readouterr().out
+    assert "Radarr 4K" in out and "/data/movies-4k" in out and "„4K-Server“" in out
+    assert "Sonarr 4K" not in out
+    assert 'container_name: "radarr4k"' in (installed / "compose.yaml").read_text()
+    assert (installed / "config" / "radarr4k").is_dir()
+    assert (tmp_media(installed) / "movies-4k").is_dir()
+    assert calls.compose[0] == ("pull", "radarr4k")
+    assert state(installed)["packages"].count("movies4k") == 1
+
+
+def tmp_media(home: Path) -> Path:
+    return home.parent / "media"
+
+
+def test_a_4k_instance_without_its_media_package_is_refused(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(installed, "-y", "add", "series4k") == 1  # the fixture has movies, not series
+    assert "braucht" in capsys.readouterr().err and calls.compose == []
+
+
+def test_install_says_what_is_left_to_do_for_4k(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setattr("arrcli.commands._ports_in_use", lambda ports: [])
+    code = run(
+        home, "-y", "install", "--packages", "movies,series,movies4k,series4k", "--no-connect",
+        "--media-dir", str(tmp_path / "media"), *COMMON,
+    )  # fmt: skip
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "Radarr 4K (Port 7879)" in out and "Sonarr 4K (Port 8990)" in out
+
+
 def test_add_something_that_is_there_does_nothing(installed: Path, calls: Calls) -> None:
     assert run(installed, "-y", "add", "movies") == 0
     assert calls.compose == []
