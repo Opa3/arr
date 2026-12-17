@@ -118,3 +118,12 @@ def test_unknown_user_is_an_error() -> None:
 def test_timezone_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     assert prepare.detect_timezone() == "Asia/Tokyo"
+
+
+def test_a_4k_instance_gets_its_own_media_and_config_folders(tmp_path: Path) -> None:
+    media, config = prepare.folders(
+        State(packages=["movies", "series", "movies4k", "series4k"]), tmp_path / "m", tmp_path / "c"
+    )
+    names = {p.relative_to(tmp_path / "m").as_posix() for p in media}
+    assert {"movies", "movies-4k", "tv", "tv-4k"} <= names
+    assert tmp_path / "c" / "radarr4k" in config and tmp_path / "c" / "sonarr4k" in config

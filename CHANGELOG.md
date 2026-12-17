@@ -4,6 +4,23 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+### Neu
+
+- **Die Oberfläche**: `arr` ohne Befehl (oder `arr tui`) öffnet in einem Terminal eine Übersicht
+  aller Dienste mit Zustand, CPU und RAM (Balken, Summe in der Kopfzeile, Sortierung nach RAM oder
+  CPU). Dienste starten, stoppen und neu starten mit `s`, `x`, `r` oder per Menü, alle auf einmal
+  mit `a`, Logs lesen mit `l`, Pakete dazunehmen oder wegnehmen mit `p`. Sie nutzt `curses` aus
+  der Standardbibliothek, `arr` braucht also weiterhin nichts außer Python. Ohne Terminal oder
+  ohne Installation zeigt `arr` wie bisher die Hilfe.
+- Die Pakete `movies4k` und `series4k`: ein zweites Radarr und ein zweites Sonarr nur für 4K
+  (Radarr 4K auf Port 7879, Sonarr 4K auf 8990, eigene Ordner `movies-4k` und `tv-4k`, eigener
+  Konfigurationsordner). `arr add movies4k` nimmt sie dazu und sagt, was in den Diensten noch
+  einzustellen ist (Stammordner, Download-Kategorie, Prowlarr, Seerr als „4K Server“). `arr connect`
+  trägt sie nicht in AudioARR und Filmarr ein.
+
+Noch nicht an einem echten Docker probiert: die Oberfläche lief in einem Pseudo-Terminal gegen ein
+erfundenes `docker` (`docs/entwicklung.md`).
+
 ## [0.1.0] - 2026-12-17
 
 Die erste Version. Gebaut und getestet gegen Nachbauten der Dienste und `docker compose config`;

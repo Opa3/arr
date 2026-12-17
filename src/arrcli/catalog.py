@@ -111,6 +111,28 @@ SERVICES: Dict[str, Service] = {
             media=True,
             config_file="config.xml",
         ),
+        # A second Radarr and Sonarr for 4K (packages ``movies4k`` and ``series4k``): the same image
+        # with its own config folder, its own port and its own media folders (``prepare.py``). Not
+        # wired by ``arr connect``: Filmarr and Bazarr know one Radarr and one Sonarr. Seerr
+        # takes them as its "4K server".
+        Service(
+            "radarr4k",
+            "Radarr 4K",
+            "Zweites Radarr nur für Filme in 4K (eigener Ordner, eigene Qualitätsprofile)",
+            "lscr.io/linuxserver/radarr:latest",
+            port=7878,
+            host_port=7879,
+            media=True,
+        ),
+        Service(
+            "sonarr4k",
+            "Sonarr 4K",
+            "Zweites Sonarr nur für Serien in 4K (eigener Ordner, eigene Qualitätsprofile)",
+            "lscr.io/linuxserver/sonarr:latest",
+            port=8989,
+            host_port=8990,
+            media=True,
+        ),
         Service(
             "bazarr",
             "Bazarr",
@@ -251,6 +273,22 @@ PACKAGES: Dict[str, Package] = {
             "Serien",
             "Sonarr, Jellyfin und Bazarr, dazu Prowlarr und qBittorrent",
             ("sonarr", "jellyfin", "bazarr", "prowlarr", "qbittorrent"),
+        ),
+        Package(
+            "movies4k",
+            "Filme in 4K",
+            "Radarr 4K: ein zweites Radarr nur für 4K, neben dem normalen (braucht Filme)",
+            ("radarr4k",),
+            needs_one_of=("movies",),
+            kind="extra",
+        ),
+        Package(
+            "series4k",
+            "Serien in 4K",
+            "Sonarr 4K: ein zweites Sonarr nur für 4K, neben dem normalen (braucht Serien)",
+            ("sonarr4k",),
+            needs_one_of=("series",),
+            kind="extra",
         ),
         Package(
             "audioarr",

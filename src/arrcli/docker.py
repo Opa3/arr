@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
+from arrcli.compose import PROJECT
 from arrcli.config import Home
 from arrcli.ui import UserError
 
@@ -89,6 +90,38 @@ class Docker:
         """Names of the containers of this project that are running."""
         out = self.compose("ps", "--format", "{{.Name}}", "--status", "running", capture=True)
         return [line.strip() for line in out.splitlines() if line.strip()]
+
+    def ps_text(self) -> str:
+        """One line per container of this project, stopped ones too: ``name|state|status`` (what
+        ``docker ps`` prints: ``exited|Exited (0) 2 hours ago``, ``running|Up 3 hours (healthy)``).
+        Raises ``UserError`` if docker does not answer."""
+        return self._read(
+            ["docker", "ps", "--all", "--filter", f"label=com.docker.compose.project={PROJECT}",
+             "--format", "{{.Names}}|{{.State}}|{{.Status}}"],
+        )  # fmt: skip
+
+    def stats_text(self) -> str:
+        """One line per running container (all projects): ``name|cpu|memory`` as ``docker stats``
+        prints them. It samples for about a second, so it is slow: ask from a thread."""
+        return self._read(
+            ["docker", "stats", "--no-stream",
+             "--format", "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}"],
+        )  # fmt: skip
+
+    @staticmethod
+    def _read(command: List[str]) -> str:
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, check=False, timeout=30
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise UserError(f"Docker antwortet nicht ({error.__class__.__name__}).") from None
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip().splitlines()
+            raise UserError(
+                f"Docker: {detail[-1] if detail else 'Fehler ' + str(result.returncode)}"
+            )
+        return result.stdout
 
     def container_state(self, name: str) -> Optional[Tuple[str, str]]:
         """``(state, health)`` of a container, for example ``("running", "healthy")``; the

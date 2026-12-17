@@ -7,7 +7,7 @@ import sys
 from typing import List, Optional
 
 from arrcli import commands as cmd
-from arrcli import custom, proxycli, vpn
+from arrcli import custom, proxycli, tui, vpn
 from arrcli.config import Home
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -15,6 +15,7 @@ from arrcli.ui import Console, UserError
 
 EPILOG = """\
 Beispiele:
+  arr                                 die Oberfläche: Dienste, CPU und RAM, starten und stoppen
   arr install                         Fragen beantworten, alles einrichten und starten
   arr install --packages audiobooks,movies,requests --media-dir /srv/media
   arr start | stop | restart [Dienst]    alle oder einzelne Dienste
@@ -57,6 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.set_defaults(func=func)
         return p
 
+    add("tui", tui.cmd_tui, "die Oberfläche im Terminal (auch: arr ohne Befehl)")
     p = add("install", cmd.cmd_install, "einrichten: Pakete wählen, Dateien schreiben, starten")
     p.add_argument("--packages", help="audiobooks,movies,series,requests,usenet,vpn,proxy,…")
     p.add_argument("--without", action="append", metavar="DIENST",
@@ -253,11 +255,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if not getattr(args, "func", None):
-        parser.print_help()
-        return 0
-    console = Console(assume_yes=bool(args.yes))
     home = Home.locate(args.home or "")
+    if not getattr(args, "func", None):
+        # Without a command: the screen if there is a terminal and an installation, else help.
+        if not (home.installed() and sys.stdin.isatty() and sys.stdout.isatty()):
+            parser.print_help()
+            return 0
+        args.func = tui.cmd_tui
+    console = Console(assume_yes=bool(args.yes))
     ctx = Context(home, console, Docker(home))
     try:
         return int(args.func(ctx, args) or 0)

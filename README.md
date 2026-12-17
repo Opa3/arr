@@ -17,8 +17,13 @@ Anmeldung.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash   # ein Befehl
-arr status                         # danach: arr start | stop | update | pull | …
+arr                                # danach: die Oberfläche (oder arr start | stop | update | …)
 ```
+
+`arr` ohne Befehl öffnet im Terminal eine Übersicht: alle Dienste mit Zustand, **CPU und RAM**,
+starten, stoppen, neu starten, Logs lesen, Pakete dazunehmen (zum Beispiel ein zweites Radarr und
+Sonarr für 4K). Dafür braucht `arr` nichts außer Python: die Oberfläche nutzt `curses` aus der
+Standardbibliothek.
 
 Der Installer fragt, was installiert werden soll und wohin (Vorschläge `/opt/arr` und
 `/srv/media`). Wer das Skript vorher lesen will (empfohlen), holt das Repository und startet es
@@ -35,6 +40,8 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `audiobooks` | Audiobookshelf, Prowlarr, qBittorrent |
 | `movies` | Radarr, Jellyfin, Bazarr, Prowlarr, qBittorrent |
 | `series` | Sonarr, Jellyfin, Bazarr, Prowlarr, qBittorrent |
+| `movies4k` | Radarr 4K: ein zweites Radarr nur für 4K (braucht `movies`) |
+| `series4k` | Sonarr 4K: ein zweites Sonarr nur für 4K (braucht `series`) |
 | `requests` | Seerr (braucht `movies` oder `series`) |
 | `audioarr` | AudioARR (privates Image; braucht `audiobooks`) |
 | `filmarr` | Filmarr (privates Image; braucht `movies` oder `series`) |
@@ -48,9 +55,9 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 
 ## Befehle
 
-`install`, `start`, `stop`, `restart`, `status`, `logs`, `pull`, `update`, `add`, `remove`,
-`config`, `connect`, `credentials`, `backup`, `urls`, `destroy`, `self-update`, dazu vier, die
-etwas verwalten:
+`tui` (auch: `arr` allein), `install`, `start`, `stop`, `restart`, `status`, `logs`, `pull`,
+`update`, `add`, `remove`, `config`, `connect`, `credentials`, `backup`, `urls`, `destroy`,
+`self-update`, dazu vier, die etwas verwalten:
 
 - `arr vpn status | check | start | stop | restart | logs | config | set | providers`: das VPN
   betreiben und die aktuelle Einstellung von gluetun sehen

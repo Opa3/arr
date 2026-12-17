@@ -169,6 +169,8 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `audiobooks` | Audiobookshelf, Prowlarr, qBittorrent | alles rund um Hörbücher |
 | `movies` | Radarr, Jellyfin, Bazarr, Prowlarr, qBittorrent | alles rund um Filme |
 | `series` | Sonarr, Jellyfin, Bazarr, Prowlarr, qBittorrent | alles rund um Serien |
+| `movies4k` | Radarr 4K | ein zweites Radarr nur für 4K, neben dem normalen; braucht `movies`, siehe [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k) |
+| `series4k` | Sonarr 4K | ein zweites Sonarr nur für 4K; braucht `series` |
 | `audioarr` | AudioARR | eigene App des Autors, **privates Image** (`ghcr.io`-Anmeldung nötig); braucht `audiobooks` |
 | `filmarr` | Filmarr | eigene App des Autors, **privates Image**; braucht `movies` oder `series` |
 | `requests` | Seerr | Anfragen von Leuten; braucht `movies` oder `series` |
@@ -192,6 +194,7 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 | Radarr | 7878 | Jellyfin | 8096 |
 | Sonarr | 8989 | Seerr | 5055 |
 | Bazarr | 6767 | Mousehole | 5010 |
+| Radarr 4K | 7879 | Sonarr 4K | 8990 |
 | SearXNG | (nur intern) | | |
 
 Mit einer Domain kommen die Namen dazu (`jellyfin.media.example.com`, siehe
@@ -202,10 +205,38 @@ unter `ARR_SUBNET` änderbar) und sind dort unter ihrem Namen erreichbar: AudioA
 als `http://radarr:7878` an. Die Images kommen von den Projekten selbst oder von LinuxServer.io
 (`:latest`); AudioARR und Filmarr (privat) von `ghcr.io/opa3/…` in der Version aus `.env`.
 
+### Radarr und Sonarr für 4K
+
+Wer Filme und Serien in zwei Fassungen hält (eine in 1080p, eine in 4K), braucht dafür zwei Radarr
+und zwei Sonarr: jedes hat nur einen Satz Qualitätsprofile und Stammordner. `arr` nimmt sie als
+eigene Pakete dazu, mit der Oberfläche (Taste `p`) oder so:
+
+```bash
+arr add movies4k       # Radarr 4K: :7879, Ordner /data/movies-4k, Einstellungen in config/radarr4k
+arr add series4k       # Sonarr 4K: :8990, Ordner /data/tv-4k, Einstellungen in config/sonarr4k
+```
+
+Es ist dasselbe Image wie beim normalen Radarr beziehungsweise Sonarr, im selben Netz, unter dem
+Namen `radarr4k` (`http://radarr4k:7878`) und `sonarr4k` (`http://sonarr4k:8989`). Beides bleibt
+ausgeschaltet, bis du es dazunimmst. Was dann in den Diensten zu tun ist (`arr` sagt es nach dem
+Dazunehmen noch einmal):
+
+- In Radarr 4K den Stammordner `/data/movies-4k` (in Sonarr 4K `/data/tv-4k`) und das
+  Qualitätsprofil für 4K einstellen; dasselbe in Jellyfin als eigene Bibliothek.
+- In qBittorrent eine eigene Download-Kategorie benutzen (zum Beispiel `radarr4k`), damit die
+  Downloads der beiden nicht durcheinandergeraten.
+- In Prowlarr unter Settings → Apps als weitere App eintragen (`http://radarr4k:7878`).
+- In Seerr als weiteren Server eintragen und dort **„4K Server“** ankreuzen; Seerr schickt dann
+  4K-Anfragen dorthin.
+
+`arr connect` trägt die 4K-Instanzen **nicht** in AudioARR und Filmarr ein, und Bazarr hat in seinen
+Einstellungen nur Platz für ein Radarr und ein Sonarr: sie kennen jeweils nur das normale.
+
 ## 4. Befehle
 
 | Befehl | Was er tut |
 |---|---|
+| `arr` oder `arr tui` | die Oberfläche im Terminal: Dienste mit Zustand, CPU und RAM, starten, stoppen, Logs, Pakete, siehe [unten](#die-oberfläche) |
 | `arr install` | einrichten, siehe oben |
 | `arr start [Dienst …]` | alle oder einzelne Dienste starten |
 | `arr stop [Dienst …]` | stoppen |
@@ -230,6 +261,48 @@ als `http://radarr:7878` an. Die Images kommen von den Projekten selbst oder von
 
 Mit `-y` beantwortet `arr` Rückfragen mit „ja“; das gilt auch für `update`, `remove` und
 `destroy`, die sonst nachfragen. Jeder Befehl nimmt `--home ORDNER` für eine andere Installation.
+
+### Die Oberfläche
+
+`arr` ohne Befehl (oder `arr tui`) öffnet in einem Terminal eine Übersicht, wie man sie von
+Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie bisher die Hilfe.
+
+```
+ arr  11 von 13 Diensten laufen   CPU 30 % von 400 %   RAM 3,2 GB von 15,7 GB
+
+   Dienst          Zustand             CPU        RAM            Adresse
+ ● AudioARR        läuft             0,8 %     213 MB  █         http://192.168.1.20:8585
+ ● Audiobookshelf  läuft             1,3 %     267 MB  ██        http://192.168.1.20:13378
+ ● Radarr 4K       läuft             0,9 %     174 MB  █         http://192.168.1.20:7879
+ ● Jellyfin        läuft             7,4 %     1,2 GB  ████████  http://192.168.1.20:8096
+ ○ SABnzbd         gestoppt              –          –            http://192.168.1.20:8080
+
+ Jellyfin: Filme und Serien ansehen
+ ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   p Pakete und 4K   a Alle   q Ende
+```
+
+- **CPU** ist, wie bei `docker stats`, Prozent **eines** Kerns: ein Container, der vier Kerne
+  auslastet, zeigt 400 %. In der Kopfzeile steht die Summe und, was alle Kerne zusammen wären.
+  **RAM** ist der belegte Arbeitsspeicher; der Balken vergleicht die Dienste untereinander (der
+  größte ist voll). Die Werte kommen alle paar Sekunden neu; `o` sortiert nach RAM, dann nach CPU,
+  dann wieder in der Reihenfolge von `arr`.
+- **Zustand**: *läuft*, *startet* (der Dienst prüft sich noch), *nicht gesund* (seine Prüfung
+  schlägt fehl; `l` zeigt das Log), *startet neu* (er stürzt immer wieder ab), *gestoppt* und
+  *nicht angelegt* (es gibt noch keinen Container: `s` legt ihn an).
+- `s`, `x`, `r` starten, stoppen und starten neu, was gerade markiert ist; `Enter` öffnet dasselbe
+  als Menü (Zahlen wählen auch). Die Aktion läuft im Hintergrund, die Zeile unter der Liste sagt, was
+  gerade passiert und wie es ausging. Fehlt für das VPN noch etwas, steht das dort, und nichts wird
+  gestartet. gluetun nimmt die Dienste in seinem Tunnel mit: ohne gluetun haben sie kein Netz.
+- `a` öffnet das Menü für **alle** Dienste (starten, neu starten, stoppen); stoppen und neu starten
+  fragen vorher nach.
+- `l` zeigt das Log (die letzten 300 Zeilen, es liest mit; Pfeile halten es an, `f` schaltet das
+  Mitlesen, `q` geht zurück).
+- `p` zeigt die **Pakete**: `Enter` nimmt eins dazu oder weg, auch Filme und Serien in 4K. Das ist
+  `arr add` und `arr remove` mitten in der Oberfläche: sie gibt das Terminal für die Ausgabe (und
+  Fragen wie zum VPN) frei und kommt danach mit Enter zurück.
+- `q` (oder Strg+C) beendet; die Dienste laufen weiter. Die Oberfläche braucht mindestens 52 Spalten
+  und 10 Zeilen, und das Python-Modul `curses` (bei Debian, Ubuntu, Fedora ist es dabei). Wo es
+  fehlt, geht alles auch ohne: `arr status`, `arr start` und die übrigen Befehle.
 
 ## 5. VPN und MyAnonamouse
 
@@ -520,7 +593,8 @@ sind nur für die, die sie installiert haben):
    In Radarr und Sonarr unter Settings → Download Clients qBittorrent eintragen
    (`http://qbittorrent:8081`, bei VPN `http://gluetun:8081`), Kategorien `radarr` und `tv-sonarr`.
    AudioARR nimmt die Kategorie `audioarr`; die Kategorien nicht mischen.
-4. **Radarr, Sonarr**: Stammordner `/data/movies` und `/data/tv`.
+4. **Radarr, Sonarr**: Stammordner `/data/movies` und `/data/tv`. Bei Radarr 4K und Sonarr 4K
+   `/data/movies-4k` und `/data/tv-4k`, siehe [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k).
 5. **Jellyfin** (`:8096`): Einrichtungsassistent, Bibliotheken auf `/data/movies` und `/data/tv`.
    Für Filmarr unter Dashboard → API-Schlüssel einen Schlüssel „Filmarr“ anlegen; `arr connect`
    liest ihn aus Jellyfins Datenbank.
@@ -639,6 +713,8 @@ YAMS und sichert vorher beides.
 
 | Was | Woran es liegt, was hilft |
 |---|---|
+| `arr` meldet „Die Oberfläche braucht ein Terminal“ oder „Dieses Python hat kein curses“ | die Oberfläche läuft nur in einem Terminal (nicht in einem Skript oder über eine Pipe) und braucht das Python-Modul `curses`; ohne beides gehen alle anderen Befehle weiter (`arr status`). Bei Debian und Ubuntu gehört `curses` zu `libpython3-stdlib`. |
+| In der Oberfläche fehlen Umlaute oder Symbole, oder alles steht schief | das Terminal sagt nicht, dass es UTF-8 spricht (`locale` zeigt `LANG` und `LC_ALL`; `export LANG=C.UTF-8` hilft). Ohne UTF-8 schreibt die Oberfläche „ae“ statt „ä“ und einfache Zeichen statt der Symbole. |
 | „Docker ist nicht bereit“ | `docker info` als dieser Benutzer probieren; als root starten oder den Benutzer in die Gruppe `docker` aufnehmen und neu anmelden. Docker aus snap geht nicht. |
 | „Diese Ports sind schon belegt“ | läuft noch YAMS oder ein anderer Dienst auf 7878, 8081 …? Erst stoppen. `ss -ltnp` zeigt, wer den Port hat. Bei 80 und 443 läuft meist schon ein Proxy: `arr proxy set --mode external` statt Caddy von `arr`. |
 | Caddy bekommt kein Zertifikat (`arr logs caddy`: „challenge failed“, „no valid A records“) | der Name zeigt nicht auf den Server (`arr proxy check`) oder die Ports 80 und 443 kommen aus dem Internet nicht an (Router, Firewall, Anbieter, der 80 sperrt). Let's Encrypt begrenzt Fehlversuche, nach einigen Fehlern erst die Ursache beheben. Im reinen Heimnetz: `arr proxy set --tls internal`. |
