@@ -401,7 +401,7 @@ sichern, dann stellen:
 
 ```bash
 arr backup /srv/backups
-arr update --audioarr 0.13.0 --filmarr 0.4.0
+arr update --audioarr 0.14.0 --filmarr 0.5.0
 ```
 
 `arr backup` stoppt die Dienste (damit die Datenbanken ruhig sind), packt `/opt/arr` ohne
