@@ -4,10 +4,16 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+## [0.1.0] - 2026-12-17
+
+Die erste Version. Gebaut und getestet gegen Nachbauten der Dienste und `docker compose config`;
+noch nicht an einem echten Server probiert (siehe `docs/entwicklung.md`).
+
 ### Neu
 
-- `arr install`: Pakete wählen (`audiobooks`, `movies`, `series`, `requests`, `usenet`, `vpn`,
-  `websearch`), `compose.yaml` und `.env` erzeugen, Ordner anlegen, starten.
+- `arr install`: Pakete wählen (`audiobooks`, `movies`, `series`, `audioarr`, `filmarr`, `requests`,
+  `usenet`, `vpn`, `mam`, `websearch`, `proxy`), `compose.yaml` und `.env` erzeugen, Ordner anlegen,
+  starten.
 - Befehle `start`, `stop`, `restart`, `status`, `logs`, `pull`, `update`, `add`, `remove`, `config`,
   `backup`, `check-vpn`, `destroy`, `urls`, `services`, `packages`, `credentials`, `self-update`.
 - `arr connect`: API-Keys von Radarr, Sonarr, Prowlarr, SABnzbd, Bazarr, Seerr und Jellyfin aus den
@@ -77,5 +83,6 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 - Fehlt die Zeitzone auf dem Server, nimmt `arr` UTC (vorher Europe/Berlin).
 - Die Abschlussmeldung von `arr install` und `arr remove` nennt nur, was zur Auswahl passt;
   `arr remove` nennt bei Abhängigkeiten, was mit entfernt werden muss.
-- CI läuft nur auf GitHub-Runnern (das Repository ist öffentlich).
+- CI läuft nur auf GitHub-Runnern (ein öffentliches Repository darf keinen eigenen Runner für
+  Pull Requests von Fremden benutzen).
 - Neue Installationen starten mit AudioARR 0.14.0 und Filmarr 0.5.0 (vorher 0.13.0 und 0.4.0).
