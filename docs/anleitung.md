@@ -20,13 +20,27 @@ Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetz
 
 ## 1. Voraussetzungen
 
-- Ein Linux-Server, Debian oder Ubuntu am besten (ein LXC-Container oder eine VM geht auch). Andere
-  Linux-Systeme gehen, nur das automatische Nachinstallieren von Paketen nutzt `apt`.
+- Ein Linux-Server (ein Raspberry Pi, ein LXC-Container oder eine VM geht auch; unter Windows WSL2
+  mit Ubuntu). macOS geht nicht: dort eine Linux-VM nehmen.
 - Root-Rechte oder `sudo`.
-- Docker mit dem Compose-Plugin (`docker compose version`). Fehlt Docker, bietet `install.sh` an,
-  es mit dem offiziellen Skript von get.docker.com zu installieren.
-- Python 3.9 oder neuer und `git` (bei Debian 11 und Ubuntu 22.04 oder neuer schon dabei). `arr`
-  braucht sonst nichts: keine Pakete aus dem Netz, keine virtuelle Umgebung.
+- Docker mit dem Compose-Plugin (`docker compose version`). Fehlt Docker, installiert `install.sh`
+  es, nachdem es gefragt hat (mit `-y` ohne Frage), und zwar so, wie es das System vorsieht:
+
+  | System | Weg |
+  | --- | --- |
+  | Debian, Ubuntu, Raspberry Pi OS, Linux Mint, Pop!_OS … | das offizielle Skript von [get.docker.com](https://get.docker.com) (Docker-Repository, `docker-ce` und `docker-compose-plugin`) |
+  | Fedora, RHEL, CentOS, Rocky Linux, AlmaLinux, Oracle Linux | dasselbe Skript (`dnf`) |
+  | Arch Linux, Manjaro, EndeavourOS … | `pacman -S docker docker-compose` |
+  | openSUSE Leap und Tumbleweed | `zypper install docker docker-compose` |
+  | alles andere (Alpine, NixOS, Amazon Linux …) | nichts: `install.sh` nennt die [Anleitung von Docker](https://docs.docker.com/engine/install/) und bricht ab |
+
+  Danach startet es den Dienst (`systemctl enable --now docker`). Was `install.sh` täte, zeigt
+  `./install.sh --dry-run`, ohne etwas zu ändern. Podman statt Docker und Docker aus snap gehen
+  nicht.
+- Python 3.9 oder neuer und `git` (bei Debian 11, Ubuntu 22.04, Fedora, Rocky 9 und neuer schon
+  dabei). Fehlen sie, installiert `install.sh` sie mit `apt`, `dnf`, `pacman` oder `zypper`.
+  Ist der `python3` des Systems zu alt, nimmt es ein neueres daneben (`python3.11` zum Beispiel).
+  `arr` braucht sonst nichts: keine Pakete aus dem Netz, keine virtuelle Umgebung.
 - **Nur für die Pakete `audioarr` und `filmarr`**: eine Anmeldung bei `ghcr.io`, denn die beiden
   Images liegen in einer privaten Registry. Ein GitHub-Token mit dem Recht `read:packages` reicht
   ([Token anlegen](https://github.com/settings/tokens)). `arr install` fragt danach, wenn die
@@ -69,7 +83,8 @@ Eingabe bleibt unsichtbar), und `ARR_REPO` nennt die Adresse. Das Token geht nur
 an `git`, nie in eine Befehlszeile und nie in `.git/config`. `arr self-update` nutzt
 `GITHUB_TOKEN` genauso.
 
-`install.sh` prüft Python und Docker, legt den Befehl `arr` an (`/usr/local/bin/arr`, zeigt auf den
+`install.sh` prüft Python und Docker (und installiert, was fehlt, siehe
+[Voraussetzungen](#1-voraussetzungen)), legt den Befehl `arr` an (`/usr/local/bin/arr`, zeigt auf den
 Ordner von `arr`) und startet `arr install`. Das fragt:
 
 ```

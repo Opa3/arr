@@ -54,6 +54,10 @@ docker build --target check .
 docker build --target check --build-arg PYTHON_IMAGE=python:3.9-slim .    # ältestes Python
 ```
 
+`install.sh` testen die Tests mit `--dry-run` gegen erfundene Systeme: `ARR_OS_RELEASE` zeigt auf
+eine selbstgeschriebene os-release-Datei, `ARR_KERNEL` setzt den Kernel, ein eigener `PATH` mit nur
+den erlaubten Programmen bestimmt, was „installiert“ ist. Es wird nie etwas installiert.
+
 Die Tests rufen `docker compose config` für jede sinnvolle Paket-Kombination auf (ohne Docker-Dienst;
 sie werden übersprungen, wenn `docker compose` fehlt; die Tests von `get.sh` brauchen `git` und
 laufen gegen ein lokales Repository) und sprechen mit Nachbauten von AudioARR und
@@ -99,6 +103,10 @@ Server probiert (Probebetrieb):
   `/var/lib/mousehole`), der Lauf als `PUID:PGID`, die Anmeldung mit `MOUSEHOLE_AUTH_PASSWORD`, die
   Liste `MOUSEHOLE_ALLOWED_HOSTS` und der Lauf im Tunnel. Die Angaben stammen aus der Beschreibung
   des Images auf Docker Hub, nicht aus einem Lauf
+- die Installation von Docker auf echten Systemen: das Skript von get.docker.com ist bekannt,
+  aber von `install.sh` nur im Trockenlauf geprüft; die Pakete für Arch (`docker`,
+  `docker-compose`) und openSUSE (`docker`, `docker-compose`) stammen aus den Paketlisten der
+  Distributionen, nicht aus einem Lauf
 - `get.sh` gegen das echte GitHub (die Tests laufen gegen ein lokales Repository und einen
   nachgebauten `git`), und die Abfrage des Tokens im Terminal
 - `docker login ghcr.io` aus `arr install` mit einem echten Token
