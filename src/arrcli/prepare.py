@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from arrcli import providers
 from arrcli.catalog import GLUETUN, SERVICES
 from arrcli.config import DEFAULT_SUBNET, Home, State
 from arrcli.ui import UserError
@@ -116,16 +117,34 @@ def default_env(
 
 
 def vpn_missing(state: State, env: Dict[str, str]) -> List[str]:
-    """Variables gluetun needs that are still empty."""
+    """Variables gluetun needs for this provider and VPN type that are still empty."""
     if not state.vpn_enabled:
         return []
     needed = ["VPN_SERVICE_PROVIDER"]
-    needed += (
-        ["OPENVPN_USER", "OPENVPN_PASSWORD"]
-        if state.vpn_type == "openvpn"
-        else ["WIREGUARD_PRIVATE_KEY"]
-    )
+    wanted = providers.fields_for(env.get("VPN_SERVICE_PROVIDER", ""), state.vpn_type)
+    needed += [field.env for field in wanted if field.required]
     return [key for key in needed if not env.get(key)]
+
+
+def vpn_problem(state: State, env: Dict[str, str]) -> str:
+    """Why the VPN settings cannot work, in words for the person; empty if they can."""
+    if not state.vpn_enabled:
+        return ""
+    key = env.get("VPN_SERVICE_PROVIDER", "")
+    provider = providers.find(key) if key else None
+    if provider and state.vpn_type not in provider.types():
+        possible = ", ".join(provider.types())
+        return (
+            f"{provider.title} kennt kein {state.vpn_type}. Möglich: {possible}. "
+            f"Umstellen: arr vpn set --type {provider.types()[0]}"
+        )
+    missing = vpn_missing(state, env)
+    if missing:
+        return (
+            f"Für das VPN fehlt: {', '.join(missing)}. Eintragen mit `arr config set NAME` "
+            "(Geheimnisse fragt es ohne Echo) oder `arr vpn set --provider …`."
+        )
+    return ""
 
 
 def folders(state: State, media_dir: Path, config_root: Path) -> Tuple[List[Path], List[Path]]:

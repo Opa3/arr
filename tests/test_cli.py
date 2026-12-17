@@ -377,9 +377,20 @@ def test_add_vpn_asks_for_the_key(
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
     monkeypatch.delenv("ARR_WIREGUARD_KEY", raising=False)
+    monkeypatch.setenv("ARR_VPN_PROVIDER", "protonvpn")
     assert run(installed, "-y", "add", "vpn") == 1
     assert "ARR_WIREGUARD_KEY" in capsys.readouterr().err
     assert "vpn" not in state(installed)["packages"]  # nothing half-written
+
+
+def test_add_vpn_without_a_terminal_needs_to_be_told_the_provider(
+    installed: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.delenv("ARR_VPN_PROVIDER", raising=False)
+    assert run(installed, "-y", "add", "vpn") == 1
+    err = capsys.readouterr().err
+    assert "--vpn-provider" in err and "arr vpn providers" in err
 
 
 def test_add_refuses_a_package_that_cannot_work(
@@ -864,10 +875,138 @@ def test_vpn_set_changes_the_env_and_applies(vpn_installed: Path, calls: Calls) 
     assert calls.compose[-1] == ("up", "-d")
 
 
-def test_vpn_set_without_apply_only_writes(vpn_installed: Path, calls: Calls) -> None:
+def test_vpn_set_without_apply_only_writes(
+    vpn_installed: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_WIREGUARD_ADDRESSES", "10.64.222.21/32")  # Mullvad needs one too
     assert run(vpn_installed, "vpn", "set", "--provider", "mullvad", "--no-apply") == 0
-    assert envfile.read(vpn_installed / ".env")["VPN_SERVICE_PROVIDER"] == "mullvad"
+    env = envfile.read(vpn_installed / ".env")
+    assert env["VPN_SERVICE_PROVIDER"] == "mullvad"
+    assert env["WIREGUARD_ADDRESSES"] == "10.64.222.21/32"
     assert calls.compose == []
+
+
+def test_vpn_providers_lists_them_without_an_installation(
+    home: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(home, "vpn", "providers") == 0
+    out = capsys.readouterr().out
+    for word in (
+        "Proton VPN",
+        "Mullvad",
+        "NordVPN",
+        "Private Internet Access",
+        "Eigene Konfiguration",
+    ):
+        assert word in out
+    assert "WireGuard, OpenVPN" in out and "Port-Weiterleitung" in out
+    assert not home.exists()
+
+
+def test_vpn_provider_flag_alone_turns_the_vpn_on_and_asks_for_that_providers_login(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "mullvad-key-test-1")
+    monkeypatch.delenv("ARR_WIREGUARD_ADDRESSES", raising=False)
+    assert install(home, tmp_path, "audiobooks", "--vpn-provider", "mullvad") == 1
+    assert "ARR_WIREGUARD_ADDRESSES" in capsys.readouterr().err
+
+    monkeypatch.setenv("ARR_WIREGUARD_ADDRESSES", "10.64.222.21/32")
+    assert install(home, tmp_path, "audiobooks", "--vpn-provider", "Mullvad") == 0
+    assert "vpn" in state(home)["packages"] and state(home)["vpn_type"] == "wireguard"
+    env = envfile.read(home / ".env")
+    assert env["VPN_SERVICE_PROVIDER"] == "mullvad"
+    assert env["WIREGUARD_ADDRESSES"] == "10.64.222.21/32"
+    text = (home / "compose.yaml").read_text()
+    assert "mullvad-key-test-1" not in text and "WIREGUARD_ADDRESSES" in text
+
+
+def test_install_with_a_provider_that_only_has_openvpn(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_VPN_USER", "p1234567")
+    monkeypatch.setenv("ARR_VPN_PASSWORD", "pia-password-test-1")
+    assert install(home, tmp_path, "audiobooks", "--vpn-provider", "pia") == 0
+    assert state(home)["vpn_type"] == "openvpn"
+    env = envfile.read(home / ".env")
+    assert env["VPN_SERVICE_PROVIDER"] == "private internet access"
+    assert env["OPENVPN_USER"] == "p1234567" and "WIREGUARD_PRIVATE_KEY" not in env
+    text = (home / "compose.yaml").read_text()
+    assert "OPENVPN_USER" in text and "pia-password-test-1" not in text
+
+
+def test_install_refuses_a_vpn_type_the_provider_does_not_have(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code = install(
+        home, tmp_path, "audiobooks", "--vpn-provider", "mullvad", "--vpn-type", "openvpn"
+    )
+    assert code == 1 and "kennt kein openvpn" in capsys.readouterr().err
+    assert not (home / "arr.json").exists()
+
+
+def test_install_with_an_openvpn_file_of_your_own(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ovpn = tmp_path / "home-vpn.ovpn"
+    ovpn.write_text("client\nremote vpn.example.net 1194\n", encoding="utf-8")
+    code = install(
+        home, tmp_path, "audiobooks", "--vpn-provider", "custom", "--vpn-type", "openvpn",
+        "--vpn-ovpn", str(ovpn),
+    )  # fmt: skip
+    assert code == 0
+    env = envfile.read(home / ".env")
+    assert env["OPENVPN_CUSTOM_CONFIG"] == "/gluetun/custom.ovpn"
+    copied = Path(env["CONFIG_ROOT"]) / "gluetun" / "custom.ovpn"
+    assert copied.read_text() == ovpn.read_text() and stat.S_IMODE(copied.stat().st_mode) == 0o600
+
+
+def test_vpn_config_shows_what_this_provider_needs(
+    vpn_installed: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_WIREGUARD_ADDRESSES", "10.64.222.21/32")
+    assert run(vpn_installed, "vpn", "set", "--provider", "mullvad", "--no-apply") == 0
+    env = envfile.read(vpn_installed / ".env")
+    del env["WIREGUARD_ADDRESSES"]
+    (vpn_installed / ".env").write_text(
+        "".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8"
+    )
+    capsys.readouterr()
+    assert run(vpn_installed, "vpn", "config") == 0
+    out = capsys.readouterr().out
+    assert "WIREGUARD_ADDRESSES" in out and "FEHLT" in out
+    assert "Port-Weiterleitung möglich" in out and "nein" in out  # not at Mullvad
+    assert "mullvad-key" not in out and "wg-secret-value-123" not in out
+
+
+def test_start_stops_before_gluetun_when_the_provider_has_no_such_type(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = state(vpn_installed)
+    raw["vpn_type"] = "openvpn"
+    (vpn_installed / "arr.json").write_text(json.dumps(raw), encoding="utf-8")
+    env = envfile.read(vpn_installed / ".env")
+    env["VPN_SERVICE_PROVIDER"] = "mullvad"
+    (vpn_installed / ".env").write_text(
+        "".join(f"{k}={v}\n" for k, v in env.items()), encoding="utf-8"
+    )
+    for args in (("start",), ("vpn", "start"), ("config", "apply")):
+        assert run(vpn_installed, *args) == 1
+        err = capsys.readouterr().err
+        assert "Mullvad kennt kein openvpn" in err, args
+    assert calls.compose == []  # nothing was started
+
+
+def test_vpn_set_port_forwarding_follows_the_provider(vpn_installed: Path, calls: Calls) -> None:
+    code = run(vpn_installed, "vpn", "set", "--port-forwarding", "on", "--no-apply")
+    assert code == 0
+    env = envfile.read(vpn_installed / ".env")
+    assert env["VPN_PORT_FORWARDING"] == "on" and env["PORT_FORWARD_ONLY"] == "on"  # Proton VPN
+    assert run(vpn_installed, "vpn", "set", "--port-forwarding", "off", "--no-apply") == 0
+    env = envfile.read(vpn_installed / ".env")
+    assert env["VPN_PORT_FORWARDING"] == "off" and "PORT_FORWARD_ONLY" not in env
 
 
 def test_vpn_set_changes_what_runs_in_the_tunnel(vpn_installed: Path, calls: Calls) -> None:

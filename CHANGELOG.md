@@ -37,6 +37,17 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   `dnf`, `yum`, `pacman` oder `zypper`; ein neueres `python3.x` neben einem zu alten `python3`
   wird genommen. `--dry-run` zeigt nur, was getan würde. Podman wird als „nicht Docker“ erkannt.
 
+- VPN-Anbieter: `arr` kennt jetzt 24 Anbieter von gluetun (Proton VPN, Mullvad, NordVPN, PIA,
+  Surfshark, Windscribe, IVPN, AirVPN und weitere) samt ihren Zugangsdaten. `arr install` zeigt eine
+  Liste und fragt genau das, was der gewählte Anbieter braucht (zum Beispiel bei Mullvad Schlüssel
+  und Adresse, bei Windscribe dazu den Preshared Key), mit dem Hinweis, wo man es findet. Anbieter
+  `custom`: eigener WireGuard-Server oder eigene `.ovpn`-Datei (`--vpn-ovpn`). Ein Anbieter, der
+  nicht in der Liste steht, geht weiter. `arr vpn providers` listet sie. Beim Wechsel des
+  Anbieters (`arr vpn set --provider`) werden die Zugangsdaten des alten entfernt. Port-Weiterleitung
+  gibt es für Proton VPN, PIA, Perfect Privacy und PrivateVPN (`--vpn-port-forwarding`), samt
+  `PORT_FORWARD_ONLY` und dem `+pmp` bei Proton mit OpenVPN. `arr start` und `arr vpn start` prüfen
+  vorher, ob die Zugangsdaten zum Anbieter passen.
+
 ### Geändert
 
 - AudioARR und Filmarr sind Pakete für sich (`audioarr`, `filmarr`). Ihre Images sind privat; die
@@ -44,6 +55,11 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   `websearch` braucht jetzt `audioarr`. Eine `arr.json` aus der Zeit davor wird beim Lesen
   ergänzt, damit nichts verschwindet. `arr connect` sagt, wenn keine der beiden Apps da ist,
   dass es nichts zu verbinden gibt.
+- `arr install` ohne Terminal braucht den VPN-Anbieter ausdrücklich (`--vpn-provider` oder
+  `ARR_VPN_PROVIDER`); vorher nahm es stillschweigend `protonvpn`. `--vpn-provider` schaltet
+  `--vpn` mit ein. In `compose.yaml` ist nur noch der WireGuard-Schlüssel Pflicht; ob die
+  OpenVPN-Zugangsdaten reichen, prüft `arr` selbst (manche Anbieter brauchen keinen Benutzer oder
+  kein Passwort).
 - Fehlt die Zeitzone auf dem Server, nimmt `arr` UTC (vorher Europe/Berlin).
 - Die Abschlussmeldung von `arr install` und `arr remove` nennt nur, was zur Auswahl passt;
   `arr remove` nennt bei Abhängigkeiten, was mit entfernt werden muss.

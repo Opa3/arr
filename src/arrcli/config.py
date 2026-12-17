@@ -29,9 +29,11 @@ ENV_SECTIONS = [
     ("Versions of the apps (arr update --audioarr X.Y.Z --filmarr X.Y.Z)", [
         "AUDIOARR_VERSION", "FILMARR_VERSION"]),
     ("VPN (gluetun, https://github.com/qdm12/gluetun-wiki)", [
-        "VPN_SERVICE_PROVIDER", "OPENVPN_USER", "OPENVPN_PASSWORD",
-        "WIREGUARD_PRIVATE_KEY", "WIREGUARD_ADDRESSES", "SERVER_COUNTRIES",
-        "VPN_PORT_FORWARDING"]),
+        "VPN_SERVICE_PROVIDER", "OPENVPN_USER", "OPENVPN_PASSWORD", "OPENVPN_KEY_PASSPHRASE",
+        "OPENVPN_CUSTOM_CONFIG", "WIREGUARD_PRIVATE_KEY", "WIREGUARD_ADDRESSES",
+        "WIREGUARD_PRESHARED_KEY", "WIREGUARD_PUBLIC_KEY", "WIREGUARD_ENDPOINT_IP",
+        "WIREGUARD_ENDPOINT_PORT", "SERVER_COUNTRIES", "VPN_PORT_FORWARDING",
+        "PORT_FORWARD_ONLY"]),
     ("Web search for AudioARR", ["SEARXNG_SECRET"]),
     ("MyAnonamouse (Mousehole): addresses it answers to, login of its web page", [
         "MOUSEHOLE_ALLOWED_HOSTS", "MOUSEHOLE_AUTH_PASSWORD"]),
@@ -41,10 +43,14 @@ ENV_SECTIONS = [
 # a few names that hold a login without saying so.
 SECRET_WORDS = ("KEY", "PASSWORD", "SECRET", "TOKEN")
 SECRET_NAMES = {"OPENVPN_USER"}
+PUBLIC_NAMES = {"WIREGUARD_PUBLIC_KEY"}
+"""Names with KEY in them that are not secret: the server's public key."""
 
 
 def is_secret(name: str) -> bool:
     upper = name.upper()
+    if upper in PUBLIC_NAMES:
+        return False
     return upper in SECRET_NAMES or any(word in upper for word in SECRET_WORDS)
 
 

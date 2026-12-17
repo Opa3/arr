@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from typing import Dict, List
 
-from arrcli import install, prepare
+from arrcli import install, prepare, providers
 from arrcli.catalog import GLUETUN, SERVICES
 from arrcli.config import State, is_secret
 from arrcli.context import Context
@@ -22,7 +22,7 @@ from arrcli.ui import UserError
 IP_ENDPOINTS = ["https://ipinfo.io/ip", "https://api.ipify.org", "https://checkip.amazonaws.com"]
 IPV4 = re.compile(r"\d+\.\d+\.\d+\.\d+")
 FORWARDED_PORT_FILE = "/tmp/gluetun/forwarded_port"
-ACTIONS = ["status", "check", "start", "stop", "restart", "logs", "config", "set"]
+ACTIONS = ["status", "check", "start", "stop", "restart", "logs", "config", "set", "providers"]
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -128,7 +128,8 @@ def check(ctx: Context, a: argparse.Namespace) -> int:
 
 
 def start(ctx: Context, a: argparse.Namespace) -> int:
-    state, _ = _load(ctx)
+    state, env = _load(ctx)
+    install.check_vpn(state, env)
     ctx.docker.compose("up", "-d", *_members(state))
     ctx.console.ok("VPN und die Dienste im Tunnel laufen.")
     return 0
@@ -175,11 +176,7 @@ def show_config(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, env = _load(ctx)
     c.head("VPN: eingestellt (arr.json und .env)")
-    secret_names = (
-        ["OPENVPN_USER", "OPENVPN_PASSWORD"]
-        if state.vpn_type == "openvpn"
-        else ["WIREGUARD_PRIVATE_KEY"]
-    )
+    provider = providers.find(env.get("VPN_SERVICE_PROVIDER", ""))
     ports: List[str] = []
     for name in state.tunnelled():
         svc = SERVICES[name]
@@ -188,6 +185,10 @@ def show_config(ctx: Context, a: argparse.Namespace) -> int:
     rows = [
         ("Anbieter", env.get("VPN_SERVICE_PROVIDER") or "-"),
         ("Art", state.vpn_type),
+        (
+            "Port-Weiterleitung möglich",
+            "ja" if provider and provider.port_forwarding else "nein (gluetun kann es hier nicht)",
+        ),
         ("Länder", env.get("SERVER_COUNTRIES") or "alle"),
         ("Port-Weiterleitung", env.get("VPN_PORT_FORWARDING", "off")),
         ("Im Tunnel", ", ".join(state.tunnelled()) or "nichts"),
@@ -195,10 +196,19 @@ def show_config(ctx: Context, a: argparse.Namespace) -> int:
         ("HTTP-Proxy im Netz", f"http://{GLUETUN}:8888"),
         ("Netz von arr", env.get("ARR_SUBNET", "-")),
     ]
-    for name in secret_names:
-        rows.append((name, "gesetzt" if env.get(name) else "FEHLT"))
+    for field in providers.fields_for(env.get("VPN_SERVICE_PROVIDER", ""), state.vpn_type):
+        have = env.get(field.env, "")
+        if not have:
+            rows.append((field.env, "FEHLT" if field.required else "-"))
+        else:
+            rows.append((field.env, "gesetzt" if is_secret(field.env) else have))
     for label, value in rows:
         c.say(f"  {label + ':':<24} {value}")
+    problem = prepare.vpn_problem(state, env)
+    if problem:
+        c.warn(problem)
+    elif provider and provider.note:
+        c.dim(f"  {provider.note}")
 
     running = ctx.docker.container_env(GLUETUN)
     c.head("VPN: so läuft gluetun gerade")
@@ -225,13 +235,11 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
     state, env = _load(ctx)
     changed: List[str] = []
     if a.provider:
-        env["VPN_SERVICE_PROVIDER"] = a.provider
         changed.append("Anbieter")
     if a.countries is not None:
         env["SERVER_COUNTRIES"] = a.countries
         changed.append("Länder")
     if a.port_forwarding:
-        env["VPN_PORT_FORWARDING"] = a.port_forwarding
         changed.append("Port-Weiterleitung")
     if a.services is not None:
         names = [n.strip() for n in a.services.split(",") if n.strip()]
@@ -241,15 +249,19 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
                 raise UserError(f"„{name}“ kann nicht im Tunnel laufen. Möglich: {able}.")
         state.vpn_services = names
         changed.append("Dienste im Tunnel")
-    if a.type or a.provider:
-        install.ask_vpn(ctx, state, env, a.provider or "", a.type or "")
-        if a.type:
-            changed.append("Art")
+    if a.ovpn:
+        changed.append("OpenVPN-Datei")
     if not changed:
         raise UserError(
             "Nichts zu ändern. Optionen: --provider, --type, --countries, --port-forwarding, "
-            "--services. Zugangsdaten setzt `arr config set WIREGUARD_PRIVATE_KEY` (ohne Wert: "
-            "fragt ohne Echo)."
+            "--ovpn, --services. Zugangsdaten setzt `arr config set WIREGUARD_PRIVATE_KEY` "
+            "(ohne Wert: fragt ohne Echo). Welche Anbieter es gibt: arr vpn providers"
+        )
+    if a.type:
+        changed.append("Art")
+    if a.provider or a.type or a.port_forwarding or a.ovpn:
+        install.ask_vpn(
+            ctx, state, env, a.provider or "", a.type or "", a.port_forwarding or "", a.ovpn or ""
         )
     env = prepare.default_env(
         state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
@@ -265,6 +277,19 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
     return 0
 
 
+def show_providers(ctx: Context, a: argparse.Namespace) -> int:
+    """The providers arr knows and what each one needs. Works before anything is installed."""
+    c = ctx.console
+    c.head("VPN-Anbieter, die arr kennt")
+    install.list_providers(c)
+    c.say("")
+    c.say("Was ein Anbieter braucht, fragt `arr install` (oder `arr vpn set --provider NAME`).")
+    c.say("Ein anderer Anbieter, den gluetun kennt, geht auch: Name angeben, arr fragt dann nach")
+    c.say("dem Üblichen (WireGuard-Schlüssel oder Benutzer und Passwort).")
+    c.say("Mehr zu den einzelnen Anbietern: https://github.com/qdm12/gluetun-wiki")
+    return 0
+
+
 HANDLERS = {
     "status": status,
     "check": check,
@@ -274,6 +299,7 @@ HANDLERS = {
     "logs": logs,
     "config": show_config,
     "set": set_config,
+    "providers": show_providers,
 }
 
 

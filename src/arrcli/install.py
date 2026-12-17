@@ -8,11 +8,11 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from arrcli import compose, prepare
+from arrcli import compose, prepare, providers
 from arrcli.catalog import PACKAGES, SERVICES, resolve_package_names
 from arrcli.config import State
 from arrcli.context import Context
-from arrcli.ui import UserError
+from arrcli.ui import Console, UserError
 
 
 def write_all(ctx: Context, state: State, env: Dict[str, str]) -> None:
@@ -44,53 +44,219 @@ def ensure_folders(ctx: Context, state: State, env: Dict[str, str]) -> None:
         ctx.console.warn(warning)
 
 
-def ask_vpn(ctx: Context, state: State, env: Dict[str, str], provider: str, kind: str) -> None:
-    """Fill in what gluetun needs. Secrets come from the environment (``ARR_VPN_*``) or are
-    asked for without echo; they are never taken from the command line."""
+def _from_environment(field: providers.Field) -> str:
+    """The value that was handed over as an environment variable (``ARR_VPN_<NAME>``, or the
+    older name). Secrets never come from the command line."""
+    for name in field.argument_envs:
+        value = os.environ.get(name, "")
+        if value:
+            return value
+    return ""
+
+
+def list_providers(console: Console) -> None:
+    """Print the providers arr knows, with what they offer."""
+    for index, provider in enumerate(providers.PROVIDERS.values(), start=1):
+        types = ", ".join(
+            "WireGuard" if t == providers.WIREGUARD else "OpenVPN" for t in provider.types()
+        )
+        extra = ", Port-Weiterleitung" if provider.port_forwarding else ""
+        console.say(f"  {index:>2}) {provider.title:<44} {types}{extra}")
+
+
+def pick_provider(ctx: Context) -> str:
+    """Ask which provider; a number or a name. Returns the gluetun name."""
     console = ctx.console
-    if provider:
-        env["VPN_SERVICE_PROVIDER"] = provider
+    if not console.interactive:
+        raise UserError(
+            "Welcher VPN-Anbieter? `--vpn-provider NAME` oder die Umgebungsvariable "
+            "ARR_VPN_PROVIDER (die Liste: `arr vpn providers`)."
+        )
+    console.say("Welcher VPN-Anbieter?")
+    list_providers(console)
+    console.dim(
+        "  Ein anderer, den gluetun kennt: den Namen eintippen (gluetun-wiki, setup/providers)."
+    )
+    known = list(providers.PROVIDERS.values())
+    while True:
+        answer = console.ask("Nummer oder Name")
+        if not answer:
+            continue
+        if answer.isdigit():
+            if 1 <= int(answer) <= len(known):
+                return known[int(answer) - 1].key
+            console.warn("Diese Nummer gibt es nicht.")
+            continue
+        found = providers.find(answer)
+        if found:
+            return found.key
+        if console.confirm(
+            f"„{answer}“ steht nicht in der Liste von arr. Trotzdem so an gluetun geben?",
+            default=False,
+        ):
+            return answer.strip()
+
+
+def pick_type(ctx: Context, state: State, provider_key: str, kind: str, ask: bool = True) -> str:
+    """WireGuard or OpenVPN, as far as the provider offers them. Asked for only with ``ask``
+    (a new provider); otherwise the earlier choice stays."""
+    console = ctx.console
+    provider = providers.find(provider_key)
+    offered = providers.types_for(provider_key)
+    name = provider.title if provider else provider_key
     if kind:
-        state.vpn_type = kind
-    if not env.get("VPN_SERVICE_PROVIDER"):
-        console.say(
-            "Anbieter wie in https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers "
-            "(zum Beispiel protonvpn, mullvad, nordvpn)."
-        )
-        env["VPN_SERVICE_PROVIDER"] = console.ask("VPN-Anbieter", "protonvpn")
-    if state.vpn_type == "openvpn":
-        env["OPENVPN_USER"] = (
-            env.get("OPENVPN_USER")
-            or os.environ.get("ARR_VPN_USER")
-            or (
-                console.ask(
-                    "VPN-Benutzername (nicht das Konto-Login, siehe Anleitung des Anbieters)"
-                )
+        if kind not in offered:
+            raise UserError(
+                f"{name} kennt kein {kind}. Möglich: {', '.join(offered)}."
+                + (f" {provider.note}" if provider and provider.note else "")
             )
+        return kind
+    current = state.vpn_type if state.vpn_type in offered else offered[0]
+    if len(offered) == 1:
+        if ask and provider and provider.note:
+            console.say(f"  {provider.note}")
+        return offered[0]
+    while ask and console.interactive:
+        answer = console.ask(
+            "Verbindungsart (wireguard ist schneller, openvpn läuft überall)", current
         )
-        env["OPENVPN_PASSWORD"] = (
-            env.get("OPENVPN_PASSWORD")
-            or os.environ.get("ARR_VPN_PASSWORD")
-            or console.ask("VPN-Passwort", secret=True)
+        if answer in offered:
+            return answer
+        console.warn(f"Bitte {' oder '.join(offered)} schreiben.")
+    return current
+
+
+def place_vpn_config(env: Dict[str, str], source: str) -> None:
+    """Copy the OpenVPN file of a provider of your own into the folder of gluetun (mode 0600: such
+    a file often carries keys) and point ``.env`` at it."""
+    path = Path(source).expanduser()
+    if not path.is_file():
+        raise UserError(f"Die Datei {source} gibt es nicht.")
+    folder = Path(env["CONFIG_ROOT"]) / "gluetun"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / providers.CUSTOM_OVPN_NAME
+    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(handle, "wb") as out:
+        out.write(path.read_bytes())
+    env["OPENVPN_CUSTOM_CONFIG"] = providers.CUSTOM_OVPN_IN_CONTAINER
+
+
+def sync_port_forwarding(state: State, env: Dict[str, str]) -> None:
+    """What the provider needs around port forwarding, kept in line with ``VPN_PORT_FORWARDING``:
+    the servers that offer it (``PORT_FORWARD_ONLY``) and, for Proton VPN with OpenVPN, ``+pmp``
+    behind the user name."""
+    provider = providers.find(env.get("VPN_SERVICE_PROVIDER", ""))
+    wanted = env.get("VPN_PORT_FORWARDING", "off") == "on"
+    if provider and provider.port_forward_only:
+        if wanted:
+            env["PORT_FORWARD_ONLY"] = "on"
+        else:
+            env.pop("PORT_FORWARD_ONLY", None)
+    if provider and provider.key == "protonvpn" and state.vpn_type == providers.OPENVPN:
+        user = env.get("OPENVPN_USER", "")
+        if user:
+            plain = user[: -len("+pmp")] if user.endswith("+pmp") else user
+            env["OPENVPN_USER"] = plain + "+pmp" if wanted else plain
+
+
+def ask_vpn(
+    ctx: Context,
+    state: State,
+    env: Dict[str, str],
+    provider: str,
+    kind: str,
+    port_forwarding: str = "",
+    ovpn_file: str = "",
+) -> None:
+    """Fill in what gluetun needs for this provider. The provider is asked for (a list), then the
+    connection type, then exactly the values that provider wants. Secrets come from the
+    environment (``ARR_VPN_<NAME>``) or are asked for without echo; never from the command line."""
+    console = ctx.console
+    chosen = (
+        provider or env.get("VPN_SERVICE_PROVIDER", "") or os.environ.get("ARR_VPN_PROVIDER", "")
+    )
+    if not chosen:
+        chosen = pick_provider(ctx)
+    found = providers.find(chosen)
+    key = found.key if found else chosen.strip()
+    new_provider = env.get("VPN_SERVICE_PROVIDER") != key
+    if env.get("VPN_SERVICE_PROVIDER") and new_provider:
+        # Another provider: the login of the old one is no use, and must not be sent to the new.
+        for name in providers.all_field_names():
+            env.pop(name, None)
+        env.pop("PORT_FORWARD_ONLY", None)
+        console.say("Die Zugangsdaten des bisherigen Anbieters habe ich entfernt.")
+    env["VPN_SERVICE_PROVIDER"] = key
+    if not found:
+        console.warn(
+            f"{key} steht nicht in der Liste von arr. Gefragt wird nach dem Üblichen "
+            "(WireGuard-Schlüssel oder Benutzer und Passwort); was der Anbieter sonst noch "
+            "braucht, steht im gluetun-Wiki und kommt mit `arr config set NAME` in .env."
         )
-    else:
-        env["WIREGUARD_PRIVATE_KEY"] = (
-            env.get("WIREGUARD_PRIVATE_KEY")
-            or os.environ.get("ARR_WIREGUARD_KEY")
-            or console.ask("WireGuard Private Key", secret=True)
-        )
-        if "WIREGUARD_ADDRESSES" not in env:
-            env["WIREGUARD_ADDRESSES"] = os.environ.get("ARR_WIREGUARD_ADDRESSES") or console.ask(
-                "WireGuard-Adresse (z. B. 10.2.0.2/32; bei manchen Anbietern leer lassen)", ""
+    wanted_type = kind or (os.environ.get("ARR_VPN_TYPE", "") if new_provider else "")
+    state.vpn_type = pick_type(ctx, state, key, wanted_type, ask=new_provider)
+
+    for field in providers.fields_for(key, state.vpn_type):
+        if env.get(field.env):
+            continue
+        if field.kind == "file":
+            source = ovpn_file or os.environ.get("ARR_VPN_OVPN", "")
+            if not source and console.interactive:
+                console.say(f"  {field.hint}")
+                source = console.ask(field.label)
+            if source:
+                place_vpn_config(env, source)
+            continue
+        value = _from_environment(field)
+        if not value and console.interactive:
+            if field.hint:
+                console.dim(f"  {field.hint}")
+            value = console.ask(field.label, field.default, secret=field.hidden)
+        if not value and field.default and field.required:
+            value = field.default
+        if value:
+            env[field.env] = value
+
+    if found and found.port_forwarding:
+        if port_forwarding:
+            env["VPN_PORT_FORWARDING"] = port_forwarding
+        elif "VPN_PORT_FORWARDING" not in env and console.interactive:
+            wanted = console.confirm(
+                "Port-Weiterleitung beim Anbieter einschalten (für Torrents von außen erreichbar)?",
+                default=False,
             )
+            env["VPN_PORT_FORWARDING"] = "on" if wanted else "off"
+    elif port_forwarding == "on":
+        console.warn(f"gluetun leitet bei {key} keine Ports weiter; „on“ bleibt ohne Wirkung.")
+        env["VPN_PORT_FORWARDING"] = port_forwarding
+    elif port_forwarding:
+        env["VPN_PORT_FORWARDING"] = port_forwarding
     env.setdefault("VPN_PORT_FORWARDING", "off")
+    sync_port_forwarding(state, env)
+
     missing = prepare.vpn_missing(state, env)
     if missing:
+        hand_over = []
+        for name in missing:
+            if name == "VPN_SERVICE_PROVIDER":
+                continue
+            field = next(
+                (f for f in providers.fields_for(key, state.vpn_type) if f.env == name), None
+            )
+            if field:
+                hand_over.append(field.argument_env)
         raise UserError(
             f"Für das VPN fehlt: {', '.join(missing)}. Im Terminal wird danach gefragt; ohne "
-            "Terminal als Umgebungsvariable übergeben (ARR_VPN_USER, ARR_VPN_PASSWORD, "
-            "ARR_WIREGUARD_KEY) oder in .env eintragen."
+            f"Terminal als Umgebungsvariable übergeben ({', '.join(hand_over)}) oder in .env "
+            "eintragen."
         )
+
+
+def check_vpn(state: State, env: Dict[str, str]) -> None:
+    """Stop before the start if the VPN settings cannot work."""
+    problem = prepare.vpn_problem(state, env)
+    if problem:
+        raise UserError(problem)
 
 
 def pick_packages(ctx: Context, raw: Optional[str]) -> List[str]:

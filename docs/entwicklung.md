@@ -10,6 +10,7 @@ get.sh                   holt arr (git clone/pull) und ruft install.sh: der Einz
 install.sh               richtet den Befehl `arr` ein und ruft `arr install`
 src/arrcli/
   catalog.py             Dienste (Image, Port, Ordner …) und Pakete: die einzige Liste
+  providers.py           VPN-Anbieter und ihre Zugangsdaten: die einzige Liste dafür
   compose.py             erzeugt compose.yaml aus der Auswahl (schreibt, flickt nie)
   config.py              Ordner der Installation, arr.json, .env, .arr-secrets.json
   envfile.py             .env lesen und schreiben (Anführungszeichen, Rechte 0600)
@@ -76,6 +77,14 @@ Apps `versions.py` anheben, im `CHANGELOG.md` vermerken. Die Schnittstellen, die
 (`/api/v1/auth/*`, `/api/v1/settings/*`, `/api/v1/connections`), sind in den Anleitungen der Apps
 beschrieben; ändern sie sich, passt `connect/apps.py` und `connect/wire.py` an und `tests/fakes.py`
 mit.
+
+## Einen VPN-Anbieter dazunehmen
+
+Ein `Provider(...)` in `providers.py`: der Name, den gluetun für `VPN_SERVICE_PROVIDER` erwartet,
+dazu je Art (WireGuard, OpenVPN) die Felder, die der Anbieter verlangt (siehe die Seite des
+Anbieters in der gluetun-Wiki). Braucht er eine Variable, die noch nicht in `compose.py`
+(`WIREGUARD_VARIABLES`, `OPENVPN_VARIABLES`) und `ENV_SECTIONS` steht, dort eintragen;
+`test_providers.py` merkt, wenn ein Feld nicht bis gluetun kommt.
 
 ## Einen Dienst dazunehmen
 
