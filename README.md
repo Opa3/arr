@@ -6,8 +6,9 @@ Docker-Container ein, erzeugt die Konfiguration, startet, stoppt und aktualisier
 ein VPN (gluetun), eine zentrale Verwaltung aller Einstellungen und Geheimnisse und eigene Dienste
 in einer eigenen Datei. Gedacht wie [YAMS](https://yams.media).
 
-Läuft auf Debian, Ubuntu und anderen Linux-Systemen mit Docker und Python 3.9 oder neuer. Die
-Oberfläche und die Anleitung sind auf Deutsch.
+Läuft auf Linux mit Python 3.9 oder neuer; fehlt Docker, installiert `install.sh` es für Debian,
+Ubuntu, Raspberry Pi OS, Fedora, RHEL, CentOS, Rocky, AlmaLinux, Arch Linux und openSUSE (und was
+darauf aufbaut). Die Oberfläche und die Anleitung sind auf Deutsch.
 
 **AudioARR und Filmarr** sind zwei eigene Apps des Autors für Hörbücher, Filme und Serien. Ihre
 Images sind privat. Wer Zugang hat, wählt die Pakete `audioarr` und `filmarr`; `arr` trägt dann

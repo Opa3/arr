@@ -30,6 +30,13 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   kennen ihre Namen.
 - `arr self-update` nutzt `GITHUB_TOKEN` für ein privates Repository.
 
+- `install.sh` erkennt das Betriebssystem und installiert Docker mit dem Compose-Plugin, wo es
+  fehlt: Debian, Ubuntu, Raspberry Pi OS, Linux Mint und Verwandte, Fedora, RHEL, CentOS, Rocky und
+  AlmaLinux mit dem offiziellen Skript von get.docker.com, Arch Linux und openSUSE aus den Paketen
+  der Distribution; für alles andere nennt es Dockers Anleitung. Python und git kommen von `apt`,
+  `dnf`, `yum`, `pacman` oder `zypper`; ein neueres `python3.x` neben einem zu alten `python3`
+  wird genommen. `--dry-run` zeigt nur, was getan würde. Podman wird als „nicht Docker“ erkannt.
+
 ### Geändert
 
 - AudioARR und Filmarr sind Pakete für sich (`audioarr`, `filmarr`). Ihre Images sind privat; die
