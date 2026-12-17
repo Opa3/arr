@@ -42,17 +42,20 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `vpn` | gluetun: qBittorrent, Prowlarr und Mousehole laufen im VPN |
 | `mam` | Mousehole: hält die Adresse bei MyAnonamouse aktuell (braucht `audiobooks`) |
 | `websearch` | SearXNG für die KI-Hilfen von AudioARR (braucht `audioarr`) |
+| `proxy` | Caddy: die Apps unter eigenen Namen mit HTTPS (braucht eine Domain, Ports 80 und 443) |
 
 Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media-dir /srv/media`.
 
 ## Befehle
 
 `install`, `start`, `stop`, `restart`, `status`, `logs`, `pull`, `update`, `add`, `remove`,
-`config`, `connect`, `credentials`, `backup`, `urls`, `destroy`, `self-update`, dazu drei, die
+`config`, `connect`, `credentials`, `backup`, `urls`, `destroy`, `self-update`, dazu vier, die
 etwas verwalten:
 
-- `arr vpn status | check | start | stop | restart | logs | config | set`: das VPN betreiben und
-  die aktuelle Einstellung von gluetun sehen
+- `arr vpn status | check | start | stop | restart | logs | config | set | providers`: das VPN
+  betreiben und die aktuelle Einstellung von gluetun sehen
+- `arr proxy status | set | add | remove | snippet | check`: Domain und Reverse Proxy (Caddy von
+  `arr` oder dein eigener)
 - `arr config list | get | set | unset | apply`: alle Einstellungen und Geheimnisse an einem Ort
   (`.env`), Geheimnisse nie in der Befehlszeile
 - `arr custom list | edit | example`: eigene Dienste in `compose.custom.yaml`
@@ -61,7 +64,8 @@ etwas verwalten:
 
 ## Weiter
 
-- [Anleitung](docs/anleitung.md): installieren, Pakete, VPN und MyAnonamouse, Einstellungen und
+- [Anleitung](docs/anleitung.md): installieren, Pakete, VPN und MyAnonamouse, Domain und Reverse
+  Proxy, Einstellungen und
   Geheimnisse, eigene Dienste, was nach der Installation von Hand bleibt, aktualisieren, sichern,
   Fehlersuche
 - [Dienste verbinden](docs/verbinden.md): für AudioARR und Filmarr: woher `arr` die Schlüssel

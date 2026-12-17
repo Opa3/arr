@@ -118,4 +118,4 @@ Ist qBittorrent in einem VPN-Container, gib die Adresse vor, unter der die Apps 
 
 `arr connect` verbindet **die Apps mit den Diensten**. Die Dienste untereinander (Radarr und Sonarr
 mit Prowlarr und qBittorrent, Seerr mit Jellyfin, Stammordner, Indexer) bleiben deine Sache; die
-Reihenfolge steht in der [Anleitung](anleitung.md#6-nach-der-installation-was-von-hand-bleibt).
+Reihenfolge steht in der [Anleitung](anleitung.md#7-nach-der-installation-was-von-hand-bleibt).

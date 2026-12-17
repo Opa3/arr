@@ -9,8 +9,8 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import providers
-from arrcli.catalog import GLUETUN, SERVICES
+from arrcli import providers, proxy
+from arrcli.catalog import CADDY, GLUETUN, SERVICES
 from arrcli.config import DEFAULT_SUBNET, Home, State
 from arrcli.ui import UserError
 from arrcli.versions import AUDIOARR_VERSION, FILMARR_VERSION
@@ -113,6 +113,10 @@ def default_env(
         # Its web page only answers to the names listed here: the server's own address must be in.
         values.setdefault("MOUSEHOLE_ALLOWED_HOSTS", f"localhost,127.0.0.1,[::1],{host_ip()}")
         values.setdefault("MOUSEHOLE_AUTH_PASSWORD", secrets.token_urlsafe(18))
+        # Offered under its own name: that name must be on the list too.
+        values["MOUSEHOLE_ALLOWED_HOSTS"] = proxy.mousehole_hosts(
+            state, values, values["MOUSEHOLE_ALLOWED_HOSTS"]
+        )
     return values
 
 
@@ -163,6 +167,8 @@ def folders(state: State, media_dir: Path, config_root: Path) -> Tuple[List[Path
             config.append(config_root / "audiobookshelf" / "metadata")
     if state.vpn_enabled:
         config.append(config_root / GLUETUN)
+    if CADDY in state.services():
+        config += proxy.caddy_folders(config_root)
     return media, config
 
 

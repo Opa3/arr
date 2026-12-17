@@ -48,6 +48,20 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   `PORT_FORWARD_ONLY` und dem `+pmp` bei Proton mit OpenVPN. `arr start` und `arr vpn start` prüfen
   vorher, ob die Zugangsdaten zum Anbieter passen.
 
+- Domain und Reverse Proxy: `arr install` fragt, ob die Apps über eine Domain erreichbar sein sollen
+  (`--domain`; eine ganze Adresse wie `https://media.example.com/` wird zum Namen), und wer der
+  Proxy ist (`--proxy caddy|external|none`). Das Paket `proxy` installiert Caddy mit Zertifikaten
+  von Let's Encrypt (`--proxy-tls auto|internal|off`, `--proxy-email`); `arr` schreibt die
+  Caddyfile selbst, eigene Seiten kommen als `*.caddy` in `config/caddy/etc/custom/`. Angeboten
+  werden `<dienst>.<domain>` für Jellyfin, Seerr, Audiobookshelf, AudioARR und Filmarr;
+  Verwaltungswerkzeuge nur nach ausdrücklichem `arr proxy add` mit Warnung. Wer schon einen Proxy
+  hat, wählt `external`: `arr proxy snippet nginx|caddy` sagt, was einzutragen ist. Neu:
+  `arr proxy status | set | add | remove | snippet | check` (`check` prüft die DNS-Einträge),
+  `ARR_DOMAIN`, `ARR_PROXY_TLS` und `ARR_PROXY_EMAIL` in `.env`, die Namen in `arr urls` und in
+  der Abschlussmeldung, Port 80 und 443 in der Prüfung auf belegte Ports, Mousehole kennt seinen
+  Namen in `MOUSEHOLE_ALLOWED_HOSTS`. Ein neuer Dienst für Leute (`arr add requests`) wird mit
+  angeboten, und eine Änderung lädt die Caddyfile ohne Unterbrechung neu.
+
 ### Geändert
 
 - AudioARR und Filmarr sind Pakete für sich (`audioarr`, `filmarr`). Ihre Images sind privat; die

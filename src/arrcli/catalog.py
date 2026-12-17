@@ -12,6 +12,8 @@ from typing import Dict, List, Tuple
 
 # Services that may run behind the VPN container (network_mode: service:gluetun).
 GLUETUN = "gluetun"
+# The reverse proxy that arr can install (the package ``proxy``); see ``proxy.py``.
+CADDY = "caddy"
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,8 @@ class Service:
     """The image sits in a private registry: ``docker login ghcr.io`` is needed once."""
     config_file: str = ""
     """File in the config folder that holds the API key (read by ``arr connect``)."""
+    public: bool = False
+    """Made for people (not an admin tool): the reverse proxy offers it by default."""
 
     @property
     def published_port(self) -> int:
@@ -65,6 +69,7 @@ SERVICES: Dict[str, Service] = {
             port=8585,
             media=True,
             private_image=True,
+            public=True,
         ),
         Service(
             "filmarr",
@@ -73,6 +78,7 @@ SERVICES: Dict[str, Service] = {
             "ghcr.io/opa3/filmarr:${FILMARR_VERSION}",
             port=8586,
             private_image=True,
+            public=True,
         ),
         Service(
             "audiobookshelf",
@@ -85,6 +91,7 @@ SERVICES: Dict[str, Service] = {
             media=True,
             drop_ids=True,
             extra_volumes=("${CONFIG_ROOT}/audiobookshelf/metadata:/metadata",),
+            public=True,
         ),
         Service(
             "radarr",
@@ -120,6 +127,7 @@ SERVICES: Dict[str, Service] = {
             "lscr.io/linuxserver/jellyfin:latest",
             port=8096,
             media=True,
+            public=True,
         ),
         Service(
             "seerr",
@@ -133,6 +141,7 @@ SERVICES: Dict[str, Service] = {
             healthcheck="wget --no-verbose --tries=1 --spider "
             "http://localhost:5055/api/v1/settings/public || exit 1",
             config_file="settings.json",
+            public=True,
         ),
         Service(
             "prowlarr",
@@ -197,6 +206,14 @@ SERVICES: Dict[str, Service] = {
             "qmcgaw/gluetun:v3",
             port=0,
             config_path="/gluetun",
+        ),
+        Service(
+            CADDY,
+            "Caddy",
+            "Reverse Proxy: die Apps unter eigenen Namen mit HTTPS (Ports 80 und 443)",
+            "docker.io/library/caddy:2",
+            port=0,
+            config_path="",
         ),
     )
 }
@@ -278,6 +295,13 @@ PACKAGES: Dict[str, Package] = {
             "Mousehole hält die IP bei MyAnonamouse aktuell (braucht Hörbücher)",
             ("mousehole",),
             needs_one_of=("audiobooks",),
+            kind="extra",
+        ),
+        Package(
+            "proxy",
+            "Reverse Proxy",
+            "Caddy macht die Apps unter eigenen Namen mit HTTPS erreichbar (braucht eine Domain)",
+            (CADDY,),
             kind="extra",
         ),
         Package(
