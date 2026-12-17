@@ -4,7 +4,7 @@ import itertools
 import os
 import subprocess
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Optional
 
 import pytest
 
@@ -157,9 +157,12 @@ def test_custom_template_joins_the_network() -> None:
     assert "external: true" in compose.CUSTOM_TEMPLATE
 
 
-def _compose_config(directory: Path, state: State) -> subprocess.CompletedProcess:
+def _compose_config(
+    directory: Path, state: State, extra: Optional[Dict[str, str]] = None, quiet: bool = True
+) -> subprocess.CompletedProcess:
     env = dict(BASE_ENV)
     env.update(VPN_ENV)
+    env.update(extra or {})
     env["CONFIG_ROOT"] = str(directory / "config")
     (directory / "compose.yaml").write_text(compose.render(state), encoding="utf-8")
     (directory / "compose.custom.yaml").write_text(compose.CUSTOM_TEMPLATE, encoding="utf-8")
@@ -168,7 +171,7 @@ def _compose_config(directory: Path, state: State) -> subprocess.CompletedProces
         "docker", "compose", "--project-directory", str(directory),
         "-f", str(directory / "compose.yaml"),
         "-f", str(directory / "compose.custom.yaml"),
-        "config", "--quiet",
+        "config", *(["--quiet"] if quiet else []),
     ]  # fmt: skip
     return subprocess.run(
         command,
@@ -224,6 +227,41 @@ def test_docker_compose_complains_about_a_missing_vpn_key(tmp_path: Path) -> Non
     )  # fmt: skip
     assert result.returncode != 0
     assert "VPN_SERVICE_PROVIDER" in result.stderr
+
+
+@needs_compose
+def test_docker_compose_hands_a_custom_wireguard_login_to_gluetun(tmp_path: Path) -> None:
+    extra = {
+        "VPN_SERVICE_PROVIDER": "custom",
+        "WIREGUARD_ENDPOINT_IP": "203.0.113.9",
+        "WIREGUARD_ENDPOINT_PORT": "51820",
+        "WIREGUARD_PUBLIC_KEY": "server-public-key-test",
+        "WIREGUARD_ADDRESSES": "10.8.0.2/32",
+        "WIREGUARD_PRESHARED_KEY": "preshared-key-test",
+    }
+    result = _compose_config(tmp_path, _state(["audiobooks", "vpn"]), extra, quiet=False)
+    assert result.returncode == 0, result.stderr
+    for name, value in extra.items():
+        assert f'{name}: "{value}"' in result.stdout or f"{name}: {value}" in result.stdout, name
+
+
+@needs_compose
+def test_docker_compose_hands_a_custom_openvpn_file_to_gluetun(tmp_path: Path) -> None:
+    extra = {"VPN_SERVICE_PROVIDER": "custom", "OPENVPN_CUSTOM_CONFIG": "/gluetun/custom.ovpn"}
+    state = _state(["audiobooks", "vpn"], vpn_type="openvpn")
+    result = _compose_config(tmp_path, state, extra, quiet=False)
+    assert result.returncode == 0, result.stderr
+    assert "OPENVPN_CUSTOM_CONFIG: /gluetun/custom.ovpn" in result.stdout
+
+
+def test_unused_login_variables_are_passed_empty_so_gluetun_ignores_them() -> None:
+    text = compose.render(_state(["audiobooks", "vpn"]))
+    for name in compose.WIREGUARD_VARIABLES:
+        assert f'"${{{name}:-}}"' in text
+    assert '"${PORT_FORWARD_ONLY:-}"' in text
+    text = compose.render(_state(["audiobooks", "vpn"], vpn_type="openvpn"))
+    for name in compose.OPENVPN_VARIABLES:
+        assert f'"${{{name}:-}}"' in text
 
 
 def test_every_service_is_covered_by_some_combination() -> None:

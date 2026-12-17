@@ -160,7 +160,7 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     c.head("arr einrichten")
     packages = install.pick_packages(ctx, a.packages)
     state = State(packages=packages)
-    if a.vpn and "vpn" not in state.packages:
+    if (a.vpn or a.vpn_provider) and "vpn" not in state.packages:
         state.packages.append("vpn")
     for name in a.without or []:
         if name not in SERVICES:
@@ -205,7 +205,15 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
 
     env = prepare.default_env(state, home, home.env(), str(media), puid, pgid, tz)
     if state.vpn_enabled:
-        install.ask_vpn(ctx, state, env, a.vpn_provider or "", a.vpn_type or "")
+        install.ask_vpn(
+            ctx,
+            state,
+            env,
+            a.vpn_provider or "",
+            a.vpn_type or "",
+            a.vpn_port_forwarding or "",
+            a.vpn_ovpn or "",
+        )
     install.write_all(ctx, state, env)
     warning = home.remember()
     if warning:
@@ -293,6 +301,9 @@ def _services_arg(ctx: Context, names: List[str]) -> List[str]:
 
 def cmd_start(ctx: Context, a: argparse.Namespace) -> int:
     names = _services_arg(ctx, a.services)
+    state, env = _load(ctx)
+    if state.vpn_enabled:
+        install.check_vpn(state, env)  # better to say what is missing than to let gluetun fail
     ctx.docker.compose("up", "-d", *names)
     if not names:
         late = install.wait_for_containers(ctx, ctx.home.load_state().services(), seconds=60)
@@ -681,6 +692,7 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
         c.ok(f"{a.key} entfernt. Übernehmen: arr config apply")
         return 0
     # regenerate, apply: write the files again from arr.json and .env; apply also restarts
+    install.check_vpn(state, env)
     env = prepare.default_env(
         state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
     )

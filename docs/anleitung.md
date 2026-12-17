@@ -208,7 +208,7 @@ als `http://radarr:7878` an. Die Images kommen von den Projekten selbst oder von
 | `arr add Paket\|Dienst …` | dazunehmen, starten |
 | `arr remove Paket\|Dienst …` | wegnehmen; die Einstellungen in `config/` bleiben liegen |
 | `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#8-einstellungen-und-geheimnisse) |
-| `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, siehe [VPN](#5-vpn-und-myanonamouse) |
+| `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, `providers`, siehe [VPN](#5-vpn-und-myanonamouse) |
 | `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#7-eigene-dienste) |
 | `arr connect …` | API-Keys in AudioARR und Filmarr eintragen, siehe [verbinden.md](verbinden.md) |
 | `arr credentials [--show-keys]` | die Zugänge, die `arr` angelegt hat |
@@ -235,17 +235,69 @@ sudo ./install.sh -y --packages audiobooks,vpn --vpn-provider protonvpn \
      --media-dir /srv/media
 ```
 
+### Welcher Anbieter, welche Zugangsdaten
+
+Im Terminal zeigt `arr install` eine Liste der Anbieter (`arr vpn providers` zeigt sie auch
+vorher) und fragt dann genau das, was dieser Anbieter braucht: bei Mullvad den WireGuard-Schlüssel
+und die Adresse, bei NordVPN je nach Art den Schlüssel oder die Service-Zugangsdaten, bei AirVPN
+drei Werte aus dem Config Generator. Über jeder Frage steht, wo man den Wert findet. Ohne Terminal
+gibst du den Anbieter mit `--vpn-provider` (das schaltet `--vpn` gleich mit ein) und die Werte als
+Umgebungsvariable mit.
+
+| Anbieter (`--vpn-provider`) | WireGuard | OpenVPN | Port-Weiterleitung |
+|---|---|---|---|
+| `protonvpn` | Schlüssel | Benutzername, Passwort (nicht das Konto-Login) | ja |
+| `mullvad` | Schlüssel, Adresse | gibt es nicht mehr (Mullvad hat es 2026 abgeschaltet) | nein |
+| `nordvpn` | Schlüssel | Service-Zugangsdaten (nicht E-Mail und Passwort) | nein |
+| `private internet access` (`pia`) | über „custom“ | Benutzername, Passwort | ja |
+| `surfshark` | Schlüssel, Adresse | Benutzername, Passwort | nein |
+| `windscribe` | Schlüssel, Adresse, Preshared Key | Benutzername, Passwort | nein |
+| `ivpn` | Schlüssel, Adresse | Account-ID (dann ohne Passwort) oder E-Mail und Passwort | nein |
+| `airvpn` | Schlüssel, Preshared Key, Adresse | braucht Zertifikate: nur WireGuard | nein |
+| `fastestvpn` | Schlüssel, Adresse | Benutzername, Passwort | nein |
+| `perfect privacy`, `privatevpn` | | Benutzername, Passwort | ja |
+| `expressvpn`, `cyberghost`, `ipvanish`, `torguard`, `purevpn`, `vyprvpn`, `hidemyass`, `privado`, `slickvpn`, `giganews`, `vpn unlimited` | | Benutzername, Passwort | nein |
+| `vpnsecure` | | das Passwort des Kontos | nein |
+| `custom` | Server (IP, Port, öffentlicher Schlüssel), dein Schlüssel und deine Adresse | die `.ovpn`-Datei | nein |
+
+Aus der Tabelle: wo es beide Arten gibt, empfiehlt `arr` WireGuard (schneller); mit `--vpn-type
+openvpn` nimmst du die andere. Fragt man für eine Art, die der Anbieter nicht hat, sagt `arr` das.
+Die Tabelle folgt der [gluetun-Wiki](https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers);
+dort steht auch, wo man bei jedem Anbieter die Werte holt (und was es an Filtern gibt).
+
+**Ein Anbieter, den die Liste nicht kennt**, geht trotzdem, wenn gluetun ihn kennt: Name angeben,
+`arr` fragt dann nach dem Üblichen (WireGuard-Schlüssel und -Adresse, oder Benutzer und Passwort).
+**Ein eigener Server oder ein Anbieter ohne Eintrag** läuft als `custom`:
+
+```bash
+# WireGuard: die Werte aus der Konfigurationsdatei des Anbieters, als Umgebungsvariable
+ARR_VPN_WIREGUARD_ENDPOINT_IP=203.0.113.9 ARR_VPN_WIREGUARD_PUBLIC_KEY=… \
+ARR_VPN_WIREGUARD_PRIVATE_KEY=… ARR_VPN_WIREGUARD_ADDRESSES=10.8.0.2/32 \
+  sudo -E ./install.sh -y --packages audiobooks --vpn-provider custom --vpn-type wireguard
+# OpenVPN: die Datei (alles muss in ihr stehen, auch Zertifikate)
+sudo ./install.sh -y --packages audiobooks --vpn-provider custom --vpn-type openvpn \
+     --vpn-ovpn /pfad/zu/meinem-vpn.ovpn
+```
+
+`arr` kopiert die Datei nach `<Konfigurationsordner>/gluetun/custom.ovpn` (nur für den Besitzer
+lesbar, denn sie enthält oft Schlüssel).
+
 Die Zugangsdaten gehören nicht in die Befehlszeile (sie stünden in der Prozessliste). `arr` fragt im
-Terminal danach (die Eingabe bleibt unsichtbar), oder du gibst sie als Umgebungsvariable mit:
+Terminal danach (die Eingabe bleibt unsichtbar), oder du gibst sie als Umgebungsvariable mit,
+`ARR_VPN_` und der Name der Variable von gluetun:
 
 | Variable | Wofür |
 |---|---|
-| `ARR_WIREGUARD_KEY` | WireGuard: der private Schlüssel (Vorgabe, `--vpn-type wireguard`) |
-| `ARR_WIREGUARD_ADDRESSES` | WireGuard: die Adresse, zum Beispiel `10.2.0.2/32` (bei manchen Anbietern leer) |
-| `ARR_VPN_USER`, `ARR_VPN_PASSWORD` | OpenVPN (`--vpn-type openvpn`) |
+| `ARR_WIREGUARD_KEY` (auch `ARR_VPN_WIREGUARD_PRIVATE_KEY`) | WireGuard: der private Schlüssel |
+| `ARR_WIREGUARD_ADDRESSES` (auch `ARR_VPN_WIREGUARD_ADDRESSES`) | WireGuard: die Adresse, zum Beispiel `10.2.0.2/32` |
+| `ARR_VPN_USER`, `ARR_VPN_PASSWORD` | OpenVPN: Benutzername und Passwort |
+| `ARR_VPN_WIREGUARD_PRESHARED_KEY` und alle anderen | `ARR_VPN_` plus der Name bei gluetun, auch `ARR_VPN_OPENVPN_KEY_PASSPHRASE` und so weiter |
+| `ARR_VPN_PROVIDER`, `ARR_VPN_TYPE` | statt `--vpn-provider` und `--vpn-type` |
 
-Sie landen in `.env` (nur für den Besitzer lesbar), nie in `compose.yaml`. Welche Anbieter gluetun
-kennt und was sie brauchen, steht in der [gluetun-Wiki](https://github.com/qdm12/gluetun-wiki).
+Sie landen in `.env` (nur für den Besitzer lesbar), nie in `compose.yaml`.
+
+**Anbieter wechseln** (`arr vpn set --provider mullvad`): `arr` entfernt die Zugangsdaten des alten
+Anbieters aus `.env` und fragt die des neuen. Sonst ginge der Schlüssel von Proton an Mullvad.
 
 ### `arr vpn`: das VPN im Alltag
 
@@ -256,12 +308,18 @@ kennt und was sie brauchen, steht in der [gluetun-Wiki](https://github.com/qdm12
 | `arr vpn start`, `stop`, `restart` | gluetun und die Dienste im Tunnel zusammen (beim Stoppen zuerst die Dienste) |
 | `arr vpn logs [-f] [--tail N]` | das Log von gluetun |
 | `arr vpn config` | die **aktuelle Einstellung von gluetun**: was in `arr.json` und `.env` steht (Anbieter, Art, Länder, Port-Weiterleitung, Dienste im Tunnel, HTTP-Proxy) und was im laufenden Container wirklich eingestellt ist; weichen beide ab, sagt es das und nennt `arr config apply`. Schlüssel und Passwörter zeigt es nie, nur „gesetzt“ oder „FEHLT“ |
-| `arr vpn set …` | Einstellungen ändern und übernehmen (Container neu erstellen): `--provider`, `--type wireguard\|openvpn`, `--countries Germany,Netherlands`, `--port-forwarding on\|off`, `--services qbittorrent,prowlarr,mousehole`; `--no-apply` schreibt nur |
+| `arr vpn set …` | Einstellungen ändern und übernehmen (Container neu erstellen): `--provider`, `--type wireguard\|openvpn`, `--countries Germany,Netherlands`, `--port-forwarding on\|off`, `--ovpn DATEI` (Anbieter `custom`), `--services qbittorrent,prowlarr,mousehole`; `--no-apply` schreibt nur |
+| `arr vpn providers` | die Anbieter, die `arr` kennt, mit WireGuard/OpenVPN und Port-Weiterleitung (geht auch vor der Installation) |
 
 Der Schlüssel selbst: `arr config set WIREGUARD_PRIVATE_KEY` (fragt ohne Echo; siehe
 [Einstellungen](#8-einstellungen-und-geheimnisse)), danach `arr config apply`.
 
-Port-Weiterleitung (für Torrents oft nützlich) schaltet `arr vpn set --port-forwarding on` ein.
+Port-Weiterleitung (für Torrents oft nützlich) schaltet `arr vpn set --port-forwarding on` ein, oder
+die Frage bei der Installation (`--vpn-port-forwarding on`). `gluetun` kann sie bei Proton VPN,
+Private Internet Access, Perfect Privacy und PrivateVPN; bei den anderen bleibt „on“ ohne Wirkung,
+und `arr` sagt es. Für die Anbieter, bei denen nur bestimmte Server sie anbieten (Proton, PIA),
+setzt `arr` `PORT_FORWARD_ONLY=on` mit, und bei Proton mit OpenVPN hängt es `+pmp` an den
+Benutzernamen (bei Proton mit WireGuard muss „NAT-PMP“ beim Erzeugen der Konfiguration an sein).
 `arr vpn status` zeigt dann den Port, den der Anbieter vergeben hat. Den Port in qBittorrent
 einzutragen übernimmt `arr` nicht.
 

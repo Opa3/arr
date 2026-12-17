@@ -66,8 +66,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pgid", type=int)
     p.add_argument("--tz", help="Zeitzone, zum Beispiel Europe/Berlin")
     p.add_argument("--vpn", action="store_true", help="gluetun für qBittorrent und Prowlarr")
-    p.add_argument("--vpn-provider")
+    p.add_argument(
+        "--vpn-provider",
+        metavar="ANBIETER",
+        help="VPN-Anbieter (schaltet --vpn ein; die Liste: arr vpn providers)",
+    )
     p.add_argument("--vpn-type", choices=["wireguard", "openvpn"])
+    p.add_argument(
+        "--vpn-ovpn",
+        metavar="DATEI",
+        help="eigene OpenVPN-Datei (mit --vpn-provider custom --vpn-type openvpn)",
+    )
+    p.add_argument(
+        "--vpn-port-forwarding",
+        choices=["on", "off"],
+        help="Port-Weiterleitung beim Anbieter (nur wo gluetun sie kann)",
+    )
     p.add_argument("--no-start", action="store_true", help="nur Dateien schreiben")
     p.add_argument("--no-connect", action="store_true", help="die Dienste nicht verbinden")
 
@@ -123,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="Aktion",
         nargs="?",
         default="status",
-        help="status (Vorgabe) | check | start | stop | restart | logs | config | set",
+        help="status (Vorgabe) | check | start | stop | restart | logs | config | set | providers",
     )
     p.add_argument("-f", "--follow", action="store_true", help="bei logs: mitlesen")
     p.add_argument("--tail", type=int, default=200, help="bei logs: so viele Zeilen")
@@ -133,6 +147,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--countries", help='bei set: Länder, getrennt mit Komma ("" für alle)')
     p.add_argument("--port-forwarding", choices=["on", "off"], help="bei set")
+    p.add_argument(
+        "--ovpn", metavar="DATEI", help="bei set: eigene OpenVPN-Datei (Anbieter custom)"
+    )
     p.add_argument(
         "--services", help="bei set: Dienste im Tunnel, zum Beispiel qbittorrent,prowlarr"
     )
