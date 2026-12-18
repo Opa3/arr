@@ -51,6 +51,10 @@ class Options:
     force: bool = False
     dry_run: bool = False
     rotate_keys: bool = False
+    gateway: str = ""
+    """The address of the server in arr's Docker network (the first one of ``ARR_SUBNET``): how a
+    service inside the VPN tunnel reaches a published port of one outside, which it cannot find by
+    its name."""
     reach: Dict[str, str] = field(default_factory=dict)
     """How arr itself reaches a service, where that is not its published port on this server
     (the tests point it at stand-ins)."""

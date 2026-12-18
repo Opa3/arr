@@ -215,6 +215,28 @@ def test_a_second_run_changes_nothing(make: Any) -> None:
     assert posts() == made
 
 
+def test_a_service_that_moved_into_the_vpn_is_not_entered_a_second_time(make: Any) -> None:
+    """Radarr was entered as radarr:7878; later it runs in the tunnel as gluetun:7878. What
+    exists stays (with a note what it says now), and nothing is added beside it."""
+    names = ["radarr", "prowlarr", "qbittorrent", "seerr"]
+    stack = make(names)
+    for name in ("radarr", "prowlarr", "seerr"):
+        stack.start(name)
+    assert not stack.run().failed
+    stack.tunnelled = ["radarr", "qbittorrent"]
+    report = stack.run()
+    states = _states(report)
+    assert states["radarr→prowlarr"] == "already" and states["radarr→seerr"] == "already"
+    assert states["qbittorrent→radarr"] == "already"
+    text = _texts(report)
+    assert "dort steht http://radarr:7878, jetzt wäre es http://gluetun:7878" in text
+    assert "dort steht radarr:7878, jetzt wäre es gluetun:7878" in text
+    assert "dort steht qbittorrent:8081, jetzt wäre es localhost:8081" in text  # both in the tunnel
+    assert len(stack.servarr("prowlarr").items["applications"]) == 1
+    assert len(stack.servarr("radarr").items["downloadclient"]) == 1
+    assert len(stack.servers["seerr"].servers["radarr"]) == 1  # type: ignore[attr-defined]
+
+
 def test_dry_run_creates_nothing(make: Any) -> None:
     stack = make(["radarr", "prowlarr", "qbittorrent"])
     stack.start("radarr"), stack.start("prowlarr")
@@ -297,6 +319,52 @@ def test_prowlarr_in_the_vpn_is_given_to_radarr_as_gluetun(make: Any) -> None:
     stack.run()
     app = _fields(stack.servarr("prowlarr").items["applications"][0])
     assert app["prowlarrUrl"] == "http://gluetun:9696"
+
+
+def test_prowlarr_in_the_vpn_reaches_radarr_over_the_server_in_the_docker_network(
+    make: Any,
+) -> None:
+    """A service in the tunnel does not find the ones outside by name: Prowlarr gets the address
+    of the server in arr's network and Radarr's published port."""
+    stack = make(["radarr", "prowlarr"], ["prowlarr"])
+    stack.start("radarr"), stack.start("prowlarr")
+    report = stack.run(gateway="172.29.60.1")
+    assert not report.failed, _texts(report)
+    app = _fields(stack.servarr("prowlarr").items["applications"][0])
+    assert app["baseUrl"] == "http://172.29.60.1:7878"  # Prowlarr to Radarr
+    assert app["prowlarrUrl"] == "http://gluetun:9696"  # Radarr to Prowlarr
+
+
+def test_two_services_in_the_vpn_find_each_other_on_localhost(make: Any) -> None:
+    stack = make(["prowlarr", "flaresolverr", "radarr"], ["prowlarr", "flaresolverr", "radarr"])
+    prowlarr = stack.start("prowlarr")
+    stack.start("radarr")
+    report = stack.run(gateway="172.29.60.1")
+    assert not report.failed, _texts(report)
+    assert _fields(prowlarr.items["indexerproxy"][0])["host"] == "http://localhost:8191/"
+    app = _fields(prowlarr.items["applications"][0])
+    assert app["baseUrl"] == "http://localhost:7878"  # both in the tunnel: one network
+    assert app["prowlarrUrl"] == "http://localhost:9696"
+
+
+def test_a_refused_entry_for_a_service_in_the_vpn_says_which_address_arr_took(make: Any) -> None:
+    stack = make(["radarr", "prowlarr"], ["prowlarr"])
+    options = stack.options(gateway="172.29.60.1")
+    net = links.Net(options, {}, wire.Report())
+    link = links.Link("radarr", "prowlarr", "Anwendung", "prowlarr_app")
+    hint = net.tunnel_hint(link)
+    assert "Prowlarr läuft im VPN" in hint and "http://172.29.60.1:7878" in hint
+    assert "--url radarr=" in hint
+    outside = links.Link("radarr", "sonarr", "Anwendung", "prowlarr_app")
+    assert net.tunnel_hint(outside) == ""
+
+
+def test_the_address_notes_explain_the_vpn_only_when_there_is_one(make: Any) -> None:
+    stack = make(["radarr", "prowlarr"], ["prowlarr"])
+    notes = overview.address_notes(stack.options(gateway="172.29.60.1"))
+    assert any("gluetun:<Port>" in n and "localhost:<Port>" in n for n in notes)
+    assert any("172.29.60.1" in n for n in notes)
+    assert overview.address_notes(make(["radarr"]).options()) == []
 
 
 def test_flaresolverr_becomes_an_indexer_proxy_with_a_tag(make: Any) -> None:

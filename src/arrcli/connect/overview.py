@@ -87,6 +87,7 @@ def screen_lines(
     rows: List[Tuple[str, str, str]],
     pangolin: Optional[List[str]],
     marks: Dict[str, str],
+    notes: Optional[List[str]] = None,
 ) -> List[Tuple[str, str]]:
     """The same as ``arr connect --list`` for the screen, as ``(line, style)`` pairs: the links
     with their state, then the addresses to type by hand, then the targets for Pangolin. The
@@ -119,9 +120,26 @@ def screen_lines(
     for title, inner, server in rows:
         out.append((f"{title:<{width}}{inner}", "normal"))
         out.append((f"{'':<{width}}vom Server: {server}", "dim"))
+    out += [(note, "dim") for note in notes or []]
     if pangolin is not None:  # Newt is installed
         out += [("", "normal"), ("Ziele für Pangolin (Newt)", "bold")]
         out += [(line, "normal") for line in pangolin] or [
             ("Newt darf noch keinen Dienst erreichen (`arr newt add DIENST`).", "dim")
         ]
     return out
+
+
+def address_notes(options: Options) -> List[str]:
+    """What else to know about the addresses when something runs in the VPN."""
+    if not options.tunnelled:
+        return []
+    notes = [
+        "Im VPN (gluetun) heißt ein Dienst für die anderen gluetun:<Port>; zwei Dienste im VPN "
+        "erreichen sich als localhost:<Port>."
+    ]
+    if options.gateway:
+        notes.append(
+            "Ein Dienst im VPN findet keinen außerhalb beim Namen: dorthin geht es über den "
+            f"Server im Docker-Netz, {options.gateway}:<Port des Servers>."
+        )
+    return notes

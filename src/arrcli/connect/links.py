@@ -139,14 +139,29 @@ class Net:
         """What was found of a service; a service without a reader has no key, only a port."""
         return self.found.get(name) or Found(name, port=SERVICES[name].port)
 
-    def inner(self, name: str) -> str:
-        """How the other services reach it (``http://radarr:7878``, in the VPN
-        ``http://gluetun:8081``)."""
-        return service_url(name, self.item(name), self.options)
+    def inner(self, name: str, caller: str = "") -> str:
+        """How ``caller`` (empty: any other container) reaches it: ``http://radarr:7878``, in the
+        VPN ``http://gluetun:8081`` for those outside. Two services in the tunnel share one
+        network and find each other on ``localhost``; one in the tunnel finds no other by its
+        name, so it gets the address of the server in the Docker network (the published port)."""
+        options = self.options
+        if (
+            caller
+            and caller in options.tunnelled
+            and name not in options.urls
+            and options.address_mode == "container"
+        ):
+            svc, item = SERVICES[name], self.item(name)
+            if name in options.tunnelled:
+                port = svc.tunnel_port or item.port or svc.port
+                return f"http://localhost:{port}{item.url_base}"
+            if options.gateway and svc.port:
+                return f"http://{options.gateway}:{svc.published_port}{item.url_base}"
+        return service_url(name, self.item(name), options)
 
-    def hostport(self, name: str) -> Tuple[str, int, str]:
+    def hostport(self, name: str, caller: str = "") -> Tuple[str, int, str]:
         """``(host, port, url base)`` of ``inner``."""
-        rest = self.inner(name).split("://", 1)[1]
+        rest = self.inner(name, caller).split("://", 1)[1]
         host_port, _, base = rest.partition("/")
         host, _, port = host_port.rpartition(":")
         return host, int(port or 0), f"/{base}" if base else ""
@@ -186,7 +201,19 @@ class Net:
         if error.status == 0:
             self.say(link, "blocked", f"{error.message}. Läuft der Dienst? (`arr status`)")
         else:
-            self.say(link, "fail", explain(error))
+            self.say(link, "fail", explain(error) + self.tunnel_hint(link))
+
+    def tunnel_hint(self, link: Link) -> str:
+        """Why an address may be wrong: the target is in the VPN, the source is not."""
+        tunnel = self.options.tunnelled
+        if link.source and link.target in tunnel and link.source not in tunnel:
+            return (
+                f" ({self.title(link.target)} läuft im VPN und findet {self.title(link.source)} "
+                f"nicht beim Namen: arr nimmt die Adresse des Servers im Docker-Netz, "
+                f"{self.inner(link.source, link.target)}. Geht die nicht, eine andere mit "
+                f"`--url {link.source}=http://…` vorgeben.)"
+            )
+        return ""
 
     def blocked(self, link: Link, name: str) -> None:
         item = self.item(name)
@@ -194,6 +221,14 @@ class Net:
 
 
 Handler = Callable[[Net, Link], None]
+
+
+def moved(have: str, now: str) -> str:
+    """A note for an entry that exists with another address than the one arr would use now (the
+    service moved into the VPN or out of it). arr does not change what exists."""
+    if have == now:
+        return ""
+    return f" (dort steht {have}, jetzt wäre es {now}: bei Bedarf dort ändern)"
 
 
 # --- Radarr, Sonarr: root folder, download client -------------------------------------------
@@ -226,7 +261,7 @@ def download_client(net: Net, link: Link) -> None:
     if arr is None:
         return net.blocked(link, target)
     implementation = CLIENTS[client]
-    host, port, base = net.hostport(client)
+    host, port, base = net.hostport(client, target)
     values: Dict[str, object] = {"host": host, "port": port, "useSsl": False, "urlBase": base}
     category = "movieCategory" if target in MOVIES else "tvCategory"
     values[category] = CATEGORIES[target]
@@ -241,8 +276,13 @@ def download_client(net: Net, link: Link) -> None:
             return net.blocked(link, client)
         values["apiKey"] = item.api_key
     try:
-        if any(c.get("implementation") == implementation for c in arr.list("downloadclient")):
-            return net.say(link, "already", f"{net.title(client)} ist schon eingetragen.")
+        for entry in arr.list("downloadclient"):
+            if entry.get("implementation") == implementation:
+                have = fields_of(entry)
+                where = moved(f"{have.get('host')}:{have.get('port')}", f"{host}:{port}")
+                return net.say(
+                    link, "already", f"{net.title(client)} ist schon eingetragen{where}."
+                )
         if net.options.dry_run:
             return net.say(link, "todo", f"würde {host}:{port} eintragen (Trockenlauf).")
         template = arr.template("downloadclient", implementation)
@@ -269,19 +309,26 @@ def prowlarr_app(net: Net, link: Link) -> None:
     if not item.ok:
         return net.blocked(link, source)
     implementation = "Radarr" if source in MOVIES else "Sonarr"
-    url = net.inner(source)
+    url = net.inner(source, target)  # how Prowlarr reaches it
     try:
-        for entry in prowlarr.list("applications"):
-            if entry.get("implementation") == implementation and norm_url(
-                fields_of(entry).get("baseUrl")
-            ) == norm_url(url):
+        entries = [
+            e for e in prowlarr.list("applications") if e.get("implementation") == implementation
+        ]
+        for entry in entries:
+            if norm_url(fields_of(entry).get("baseUrl")) == norm_url(url):
                 return net.say(link, "already", f"{url} ist schon eingetragen.")
+        for entry in entries:  # the same one under another address: do not add it twice
+            if entry.get("name") == net.title(source):
+                where = moved(str(fields_of(entry).get("baseUrl")), url)
+                return net.say(
+                    link, "already", f"{net.title(source)} ist schon eingetragen{where}."
+                )
         if net.options.dry_run:
             return net.say(link, "todo", f"würde {url} eintragen (Trockenlauf).")
         template = prowlarr.template("applications", implementation)
         unknown = fill(
             template,
-            {"prowlarrUrl": net.inner(target), "baseUrl": url, "apiKey": item.api_key},
+            {"prowlarrUrl": net.inner(target, source), "baseUrl": url, "apiKey": item.api_key},
         )
         template.update(name=net.title(source), syncLevel="fullSync")
         prowlarr.create("applications", template)
@@ -297,7 +344,7 @@ def indexer_proxy(net: Net, link: Link) -> None:
     prowlarr = net.servarr(link.target, "v1")
     if prowlarr is None:
         return net.blocked(link, link.target)
-    host, port, _ = net.hostport(link.source)
+    host, port, _ = net.hostport(link.source, link.target)
     url = f"http://{host}:{port}/"
     try:
         if any(p.get("implementation") == "FlareSolverr" for p in prowlarr.list("indexerproxy")):
@@ -333,7 +380,7 @@ def bazarr(net: Net, link: Link) -> None:
     if not mine.ok:
         return net.blocked(link, target)
     section = "radarr" if source in MOVIES else "sonarr"
-    host, port, base = net.hostport(source)
+    host, port, base = net.hostport(source, target)
     http = Http(
         net.control(target), {"X-API-KEY": mine.api_key}, secrets=[mine.api_key, item.api_key]
     )
@@ -381,14 +428,21 @@ def seerr(net: Net, link: Link) -> None:
         return net.blocked(link, target)
     kind = "radarr" if source in MOVIES else "sonarr"
     four_k = source.endswith("4k")
-    host, port, base = net.hostport(source)
+    host, port, base = net.hostport(source, target)
     http = Http(
         net.control(target), {"X-Api-Key": mine.api_key}, secrets=[mine.api_key, item.api_key]
     )
     try:
-        for entry in http.get(f"/api/v1/settings/{kind}") or []:
+        entries = http.get(f"/api/v1/settings/{kind}") or []
+        for entry in entries:
             if entry.get("hostname") == host and int(entry.get("port") or 0) == port:
                 return net.say(link, "already", f"{host}:{port} ist schon eingetragen.")
+        for entry in entries:  # the same one under another address: do not add it twice
+            if entry.get("name") == net.title(source) and bool(entry.get("is4k")) == four_k:
+                where = moved(f"{entry.get('hostname')}:{entry.get('port')}", f"{host}:{port}")
+                return net.say(
+                    link, "already", f"{net.title(source)} ist schon eingetragen{where}."
+                )
         if net.options.dry_run:
             return net.say(link, "todo", f"würde {host}:{port} eintragen (Trockenlauf).")
         probe = {"hostname": host, "port": port, "apiKey": item.api_key, "useSsl": False,
@@ -439,12 +493,13 @@ def manual_lines(net: Net, link: Link) -> List[str]:
         return [
             f"qui ({net.server('qui')}): beim ersten Öffnen ein Konto anlegen, dann „Instanz "
             f"hinzufügen“.",
-            f"  Host: {net.inner('qbittorrent')}   Benutzer: {user}   Passwort: `arr credentials`",
+            f"  Host: {net.inner('qbittorrent', 'qui')}   Benutzer: {user}"
+            "   Passwort: `arr credentials`",
         ]
     if link.target == "seerr":
         return [
             f"Seerr ({net.server('seerr')}): in der Einrichtung Jellyfin wählen.",
-            f"  Jellyfin-Adresse: {net.inner('jellyfin')}   danach: arr connect seerr",
+            f"  Jellyfin-Adresse: {net.inner('jellyfin', 'seerr')}   danach: arr connect seerr",
         ]
     names = [n for n in net.options.installed if n in SERVICES and SERVICES[n].port]
     lines = [
@@ -453,7 +508,7 @@ def manual_lines(net: Net, link: Link) -> List[str]:
     ]
     for name in names:
         if name != "homarr":
-            lines.append(f"  {net.title(name):<15} {net.inner(name)}")
+            lines.append(f"  {net.title(name):<15} {net.inner(name, 'homarr')}")
     return lines
 
 

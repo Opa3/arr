@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ipaddress
 import os
 import re
 import shutil
@@ -1016,6 +1017,14 @@ NOTHING_TO_CONNECT = (
 )
 
 
+def _gateway(subnet: str) -> str:
+    """The first address of arr's Docker network, where Docker puts the server."""
+    try:
+        return str(next(ipaddress.ip_network(subnet, strict=False).hosts()))
+    except (ValueError, StopIteration):
+        return ""
+
+
 def _managed_setup(
     ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace, save: bool = True
 ) -> Tuple[wire.Options, wire.SecretStore]:
@@ -1034,6 +1043,7 @@ def _managed_setup(
     for app in ("audioarr", "filmarr"):  # how the other app reaches it
         if app in state.tunnelled():
             setattr(options, f"{app}_inner", f"http://{GLUETUN}:{SERVICES[app].port}")
+    options.gateway = _gateway(env.get("ARR_SUBNET", ""))
     saved_qb = store.get("qbittorrent")
     if not options.qbittorrent_password and saved_qb:
         options.qbittorrent_user = saved_qb.get("user", "")
@@ -1066,7 +1076,7 @@ def connection_screen(ctx: Context, marks: Dict[str, str]) -> List[Tuple[str, st
     report = wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
     rows = overview.address_rows(options, _found(options))
     pangolin = [f"{t.title:<16} {t.url}" for t in newt.targets(state)] if state.newt else None
-    return overview.screen_lines(report, rows, pangolin, marks)
+    return overview.screen_lines(report, rows, pangolin, marks, overview.address_notes(options))
 
 
 NOTHING_CHOSEN = (
@@ -1092,6 +1102,8 @@ def _finish(ctx: Context, options: wire.Options, report: wire.Report, a: argpars
     c.head("Adressen, wenn du etwas von Hand eintragen willst")
     for line in overview.address_table(overview.address_rows(options, _found(options))):
         c.say(line)
+    for note in overview.address_notes(options):
+        c.dim(note)
     return 1 if report.failed else 0
 
 
