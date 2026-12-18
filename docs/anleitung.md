@@ -10,7 +10,8 @@ trägt ihnen dann die API-Keys der anderen Dienste ein, ohne dass du sie abtipps
 dieser Anleitung gilt ohne sie.
 
 Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetzungen),
-[Installieren](#2-installieren), [Pakete und Dienste](#3-pakete-und-dienste),
+[Installieren](#2-installieren) (dort auch: [Medien auf einem NAS](#die-medien-liegen-auf-einem-nas)),
+[Pakete und Dienste](#3-pakete-und-dienste),
 [Befehle](#4-befehle), [VPN und MyAnonamouse](#5-vpn-und-myanonamouse),
 [Domain und Reverse Proxy](#6-domain-und-reverse-proxy),
 [was von Hand bleibt](#7-nach-der-installation-was-von-hand-bleibt),
@@ -100,6 +101,8 @@ Wohin sollen arr und die Einstellungen der Dienste?
 Ordner für arr [/opt/arr]:
   Frei auf dem Laufwerk: 212.4 GB
 
+Liegen die Medien auf einem NAS (Netzwerkfreigabe)? [j/N]:
+
 Wo liegen die Medien?
   Vorschlag: /srv/media, ein Ordner auf einem großen Laufwerk für Filme, Serien, Hörbücher und
   Downloads zusammen. Nur auf einem Laufwerk gehen Hardlinks beim Import: nichts braucht doppelt Platz.
@@ -107,7 +110,9 @@ Medienordner [/srv/media]:
   Frei auf dem Laufwerk: 3.6 TB
 ```
 
-Zu den Ordnern: Enter nimmt den Vorschlag. `arr` sagt, wie viel Platz auf dem Laufwerk frei ist,
+Zu den Ordnern: Enter nimmt den Vorschlag. Mit `j` bei der Frage nach dem NAS startet der Assistent
+aus [Die Medien liegen auf einem NAS](#die-medien-liegen-auf-einem-nas) statt der Frage nach dem
+Medienordner. `arr` sagt, wie viel Platz auf dem Laufwerk frei ist,
 und warnt unter 5 GB (für `arr`) und 100 GB (für die Medien). Der Ordner von `arr` enthält die
 Dateien von `arr` und die Einstellungen der Dienste; der Medienordner ist der große. Wer einen
 anderen Ordner als `/opt/arr` wählt, muss ihn danach nicht mehr nennen: `arr` merkt ihn sich in
@@ -158,6 +163,120 @@ Alles liegt im Ordner von `arr` (Vorschlag `/opt/arr`, ändern mit `--home` oder
 Die Medien liegen im Medienordner: `movies/`, `tv/`, `books/` und `downloads/torrents/`,
 `downloads/usenet/…`. In jedem Container ist er als `/data` eingehängt, in Radarr zum Beispiel
 heißt der Stammordner also `/data/movies`.
+
+### Die Medien liegen auf einem NAS
+
+Der Medienordner darf eine Freigabe deines NAS sein (Synology, QNAP, TrueNAS, Unraid, OpenMediaVault,
+Fritz!Box-NAS, ein Windows-Rechner …). Dafür gibt es einen Assistenten, der die Freigabe auf dem
+Server einbindet, zum Beispiel unter `/srv/media`:
+
+- bei `arr install`: auf die Frage „Liegen die Medien auf einem NAS?“ mit `j` antworten (sie kommt
+  nur, wenn du den Medienordner nicht schon mit `--media-dir` genannt hast);
+- später, oder mit einem schon eingerichteten `arr`: `sudo arr nas`.
+
+**Vorher am NAS** (das kann `arr` nicht für dich):
+
+- eine Freigabe anlegen, auf der Filme, Serien, Hörbücher **und Downloads** zusammen liegen: nur auf
+  einer Freigabe gehen Hardlinks beim Import, und nichts braucht doppelt Platz.
+- **NFS:** in den NFS-Rechten der Freigabe die Adresse dieses Servers zulassen. NFS kennt keine
+  Anmeldung, es zählt die Benutzer-ID: der Benutzer, dem die Dateien gehören sollen (`PUID:PGID`,
+  `id <benutzer>` zeigt sie), muss auf der Freigabe schreiben dürfen. Bei „root squash“ (üblich) darf
+  root nicht schreiben; `arr` legt die Ordner dann selbst als dieser Benutzer an.
+- **SMB:** ein Benutzer mit Passwort, der auf die Freigabe schreiben darf (oder die Freigabe für Gäste
+  öffnen). Für `arr` sehen alle Dateien danach aus, als gehörten sie `PUID:PGID`.
+
+|  | NFS | SMB |
+|---|---|---|
+| Passt zu | Linux, Synology, TrueNAS, Unraid, OpenMediaVault | fast jedem NAS, auch Fritz!Box und Windows |
+| Hardlinks (kein doppelter Platz beim Import) | ja | meist nein: Importe kopieren, bis die Downloads nicht mehr geseedet werden |
+| Anmeldung | nach Server-Adresse und Benutzer-ID | Benutzer und Passwort |
+| Geschwindigkeit | schnell | etwas langsamer |
+
+Wer die Wahl hat, nimmt NFS.
+
+Der Assistent fragt der Reihe nach:
+
+```
+Wie ist das NAS erreichbar?
+  1) NFS: Linux-Freigabe (Synology, TrueNAS, Unraid …); schnell, Hardlinks gehen
+  2) SMB: Windows-Freigabe, kann fast jedes NAS (auch Fritz!Box); Hardlinks meist nicht
+  3) Ist schon eingebunden (zum Beispiel vom Proxmox-Host durchgereicht): nur prüfen
+Nummer [1]:
+Adresse des NAS (Name oder IP, zum Beispiel 192.168.1.10): 192.168.1.10
+✓ 192.168.1.10 antwortet (Port 2049).
+Das NAS bietet an:
+  1) /volume1/media
+  2) /volume1/backup
+Nummer oder Name der Freigabe: 1
+Wohin einbinden? Das wird der Medienordner [/srv/media]:
+Docker erst nach dem NAS starten? [J/n]:
+```
+
+Bei SMB kommen vorher Benutzer und Passwort (das Passwort bleibt unsichtbar), damit `arr` die
+Freigaben des NAS auflisten kann; fehlen `showmount` oder `smbclient`, tippst du den Namen der
+Freigabe selbst. Dann steht da, was passieren wird, und erst nach „So einrichten?“ passiert es.
+
+Was `arr` dabei tut, in dieser Reihenfolge:
+
+1. Fehlt das Programm zum Einbinden (`nfs-common` / `nfs-utils`, `cifs-utils`), fragt es, ob es das
+   Paket installieren soll (Debian, Ubuntu, Fedora, RHEL und Verwandte, Arch, openSUSE).
+2. Es bindet die Freigabe **zur Probe** ein, mit genau den Optionen, die später in `/etc/fstab`
+   stehen. Klappt das nicht, ändert es nichts und sagt, woran es wahrscheinlich liegt (falsches
+   Passwort, Adresse nicht freigegeben, Pfad falsch, NAS nicht erreichbar, SMB-Version …).
+3. Erst dann schreibt es einen Block in `/etc/fstab` (zwischen zwei Kommentarzeilen von `arr`; alles
+   andere dort bleibt, die alte Datei liegt als `/etc/fstab.arr-backup` daneben). Der Eintrag hat
+   `nofail`: ist das NAS beim Hochfahren nicht da, startet der Server trotzdem.
+4. **SMB-Passwort:** nie in `/etc/fstab` (die kann jeder lesen), sondern in
+   `/etc/arr/nas.credentials`, nur für root lesbar. Auch nie in einer Befehlszeile: ohne Terminal
+   liest `arr` es aus der Umgebungsvariable `ARR_NAS_PASSWORD`.
+5. Auf Wunsch (Vorschlag: ja) legt es `/etc/systemd/system/docker.service.d/arr-nas.conf` an: Docker
+   startet erst, wenn das NAS eingebunden ist. Sonst sähen die Dienste nach einem Neustart, wenn der
+   Server schneller hochkommt als das NAS, einen leeren Ordner und schrieben dort hinein (oder hielten
+   die Bibliothek für leer). Preis: ist das NAS beim Hochfahren nicht da, bleibt Docker aus,
+   bis du es eingebunden hast (`sudo arr nas mount` bindet ein und startet Docker).
+6. Es prüft, ob `PUID:PGID` auf der Freigabe schreiben kann, ob Hardlinks gehen und ob die
+   Einstellungen der Dienste (die Datenbanken, `CONFIG_ROOT`) auf dem lokalen Laufwerk liegen. Die
+   gehören **nie** auf ein NAS: SQLite geht auf Netzlaufwerken kaputt. Deshalb bleibt der Ordner von
+   `arr` auf dem Server; nur der Medienordner liegt auf dem NAS.
+
+Ohne Fragen, zum Beispiel für ein Skript (das Passwort nur bei SMB, nur über die Umgebung):
+
+```bash
+export ARR_NAS_PASSWORD='…'
+sudo -E ./install.sh -y --packages audiobooks,movies --media-dir /srv/media \
+     --nas smb://nas/medien --nas-user elias
+# NFS: --nas nfs://192.168.1.10/volume1/media     (auch: 192.168.1.10:/volume1/media, //nas/medien)
+# weitere Mount-Optionen, zum Beispiel für ein altes NAS: --nas-options vers=2.1
+```
+
+**Im Alltag** (`arr nas` ohne Angabe zeigt den Zustand, und ohne eingerichtetes NAS startet es den
+Assistenten):
+
+| Befehl | Was er tut |
+|---|---|
+| `arr nas status` | wo der Medienordner liegt, ob er eingebunden ist, was `arr` dafür eingetragen hat |
+| `arr nas check` | schreibt und liest eine Datei als `PUID:PGID`, probiert einen Hardlink, prüft freien Platz und dass die Einstellungen lokal liegen |
+| `sudo arr nas mount` | bindet das NAS wieder ein (nach einem Ausfall oder wenn es beim Hochfahren fehlte) und startet Docker, wenn er darauf gewartet hat |
+| `sudo arr nas remove` | nimmt zurück, was `arr` eingetragen hat (fstab-Block, Zugangsdaten, Docker-Warten) und hängt die Freigabe aus; die Dateien auf dem NAS bleiben |
+
+**`arr` startet nichts, solange das NAS fehlt.** Ist ein NAS eingerichtet und der Medienordner nicht
+eingebunden, lehnen `arr start`, `restart`, `update`, `add` und die Oberfläche das Starten von
+Containern ab, statt sie in einen leeren Ordner schreiben zu lassen. Anhalten geht immer.
+Dienste, die laufen, während das NAS ausfällt, sehen es nach dem Wiedereinbinden erst nach
+`arr restart`.
+
+**Schon Medien auf dem Server?** `arr` kopiert nichts. Die Dateien liegen nach dem Einbinden unter
+dem Ordner weiter, sind aber nicht zu sehen (der Assistent fragt vorher nach). Zum Umziehen: erst
+einen anderen Ordner einbinden (zum Beispiel `/mnt/nas`), `rsync -a /srv/media/ /mnt/nas/`, dann
+`arr nas setup` mit `/srv/media` als Ordner.
+
+**In einem Proxmox-Container (LXC)** darf der Container meist nicht selbst einbinden. Dann bindest du
+das NAS auf dem Proxmox-Host ein (dort mit demselben Assistenten oder von Hand) und gibst den Ordner
+dem Container als Mount-Point (`pct set <ID> -mp0 /pfad/auf/dem/host,mp=/srv/media`). Im Assistenten
+wählst du dann „3) Ist schon eingebunden“: `arr` prüft den Ordner, merkt ihn sich und startet
+keine Container, solange dort nichts eingebunden ist. Bei einem unprivilegierten Container sind die
+Benutzer-IDs verschoben (Proxmox rechnet 100000 drauf): `PUID:PGID` passt dann nicht zu den Rechten
+am NAS, sondern zur verschobenen Nummer.
 
 ## 3. Pakete und Dienste
 
@@ -791,6 +910,12 @@ YAMS und sichert vorher beides.
 | Mousehole lässt sich im Browser nicht öffnen oder sagt, der Host sei nicht erlaubt | der Name oder die IP, mit der du es aufrufst, steht nicht in `MOUSEHOLE_ALLOWED_HOSTS`: `arr config set MOUSEHOLE_ALLOWED_HOSTS "localhost,…"`, `arr config apply`. Das Passwort zeigt `arr credentials`. |
 | Mousehole meldet, MAM kenne die Sitzung nicht | der MAM-Cookie fehlt oder gehört zu einer anderen Adresse: bei MAM eine neue Sitzung für die Adresse im Tunnel anlegen (`arr vpn status` zeigt sie) und den Cookie in Mousehole eintragen. |
 | `arr self-update` scheitert beim Holen | ist `arr` bei dir ein privater Fork: `GITHUB_TOKEN` (Leserecht) in der Umgebung, oder `get.sh` noch einmal ausführen. Sonst: Netz und lokale Änderungen im Ordner von `arr` prüfen. |
+| „Das NAS ließ sich nicht einbinden“ | die Meldung darunter nennt die wahrscheinliche Ursache. Bei NFS meist: die Adresse des Servers ist am NAS nicht zugelassen („access denied by server“) oder der Pfad stimmt nicht (`showmount -e <NAS>` zeigt die Pfade); bei SMB: Benutzer oder Passwort, oder die SMB-Version (`--nas-options vers=3.0`, bei alten Geräten `vers=2.1`). |
+| „Das NAS ist nicht eingebunden … Die Dienste würden sonst in einen leeren Ordner schreiben“ | der Medienordner fehlt (NAS aus beim Hochfahren, Netz weg). `sudo arr nas mount`, danach `arr restart`. `arr nas status` zeigt, was fehlt. |
+| Nach einem Neustart läuft nichts, `systemctl status docker` meldet „dependency failed“ | Docker wartet auf das NAS (der Vorschlag des Assistenten) und es kam nicht. `sudo arr nas mount` bindet ein und startet Docker. Soll Docker nicht mehr warten: `arr nas setup --nas-docker-wait no` mit denselben Angaben noch einmal. |
+| `arr nas check`: „Schreiben klappt nicht“ | am NAS darf `PUID:PGID` nicht schreiben. NFS: Rechte der Freigabe und Besitzer des Ordners (und „root squash“, `arr` legt die Ordner dann als `PUID:PGID` an). SMB: der Benutzer in den Zugangsdaten braucht Schreibrecht auf die Freigabe. |
+| `arr nas check`: „Hardlinks gehen hier nicht“ | bei SMB normal. Importe kopieren dann; die Dateien liegen doppelt, bis die Downloads nicht mehr geseedet werden. NFS wäre die Lösung. |
+| Eingebunden, aber in Jellyfin ist die Bibliothek leer | die Container haben den Ordner gesehen, bevor das NAS dort eingebunden war: `arr restart`. |
 | Nichts geht, weil `.env` kaputt ist | `arr config regenerate` meldet, was fehlt. Eine Sicherung davon liegt in jeder `arr backup`-Datei. |
 
 Hilft das nicht: `arr logs <Dienst>` und `arr status` zeigen mehr, und die Ausgabe von

@@ -185,6 +185,37 @@ def _make(path: Path) -> List[Path]:
     return list(reversed(missing))
 
 
+def _make_as(path: Path, puid: int, pgid: int) -> List[Path]:
+    """Like ``_make``, but as ``puid:pgid``: a NAS usually does not let root write (it maps root
+    to nobody), and the services are the ones who have to write there."""
+    missing: List[Path] = []
+    node = path
+    while not node.exists():
+        missing.append(node)
+        node = node.parent
+    done = subprocess.run(
+        ["mkdir", "-p", "-m", "775", str(path)],
+        capture_output=True, text=True, check=False,
+        user=puid, group=pgid, extra_groups=[],
+    )  # fmt: skip
+    if done.returncode != 0:
+        raise PermissionError((done.stderr or "").strip() or f"mkdir Code {done.returncode}")
+    return list(reversed(missing))
+
+
+def _own(path: Path, puid: int, pgid: int) -> bool:
+    """Give ``path`` to ``puid:pgid`` unless it has them already. False if that is not possible
+    (on a NAS the NAS decides who owns what)."""
+    try:
+        info = path.stat()
+        if (info.st_uid, info.st_gid) == (puid, pgid):
+            return True
+        os.chown(path, puid, pgid)
+    except OSError:
+        return False
+    return True
+
+
 def create_folders(
     media: List[Path], config: List[Path], puid: int, pgid: int
 ) -> Tuple[List[Path], Optional[str]]:
@@ -194,12 +225,24 @@ def create_folders(
     created: List[Path] = []
     for path in media + config:
         try:
-            created += [p for p in _make(path) if p not in created]
+            try:
+                new = _make(path)
+            except PermissionError:
+                if os.geteuid() != 0:
+                    raise
+                new = _make_as(path, puid, pgid)  # a NAS that does not let root write
+            created += [p for p in new if p not in created]
         except OSError as error:
             raise UserError(f"Der Ordner {path} lässt sich nicht anlegen: {error}") from None
     if os.geteuid() == 0:
-        for path in created:
-            os.chown(path, puid, pgid)
+        failed = [path for path in created if not _own(path, puid, pgid)]
+        if failed:
+            return created, (
+                f"Bei {len(failed)} Ordnern ließ sich der Besitzer nicht auf {puid}:{pgid} setzen "
+                "(zum Beispiel auf einem NAS, das root nicht gelten lässt). Dann entscheiden "
+                "die Rechte am NAS; die Dienste müssen dort als diese Benutzer-ID schreiben "
+                "dürfen (`arr nas check`)."
+            )
         return created, None
     if created:
         return created, (
