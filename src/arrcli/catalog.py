@@ -12,13 +12,47 @@ from typing import Dict, List, Tuple
 
 # The VPN container; services may run inside its network (``network_mode: service:gluetun``).
 GLUETUN = "gluetun"
-DEFAULT_TUNNEL = ("qbittorrent", "prowlarr", "mousehole")
-"""What goes through the VPN when nothing else is chosen: the services that download."""
+DEFAULT_TUNNEL = ("qbittorrent", "prowlarr", "mousehole", "flaresolverr")
+"""What goes through the VPN when nothing else is chosen: the services that download, and
+FlareSolverr, which fetches pages for Prowlarr (a Cloudflare cookie only works for the address
+it was won from, so it has to leave through the same tunnel as Prowlarr)."""
 GLUETUN_PORTS = (8000, 8888, 8388)
 """Ports that gluetun itself listens on (control server, HTTP proxy, Shadowsocks). A service in
 its network shares them, so none may use one of them."""
 # The reverse proxy that arr can install (the package ``proxy``); see ``proxy.py``.
 CADDY = "caddy"
+# The Pangolin connector (the package ``newt``) and the network it lives in: it sees the services
+# that were let into that network and nothing else; see ``newt.py``.
+NEWT = "newt"
+EDGE_NETWORK = "arr_edge"
+DOCKER_SOCKET = "/var/run/docker.sock"
+"""Where the Docker socket is on the host (and inside the containers that get it)."""
+
+
+@dataclass(frozen=True)
+class Setting:
+    """A value a service cannot start without (or may take): asked for at install, kept in
+    ``.env``, handed to the compose file as ``${NAME}``."""
+
+    env: str
+    """Name in ``.env``."""
+    label: str
+    """The question."""
+    hint: str = ""
+    hidden: bool = False
+    """A secret: asked for without echo, never taken from the command line."""
+    required: bool = True
+    default: str = ""
+    """Offered as the answer to the question; never taken without asking."""
+    kind: str = "text"
+    """``url`` is checked to be a web address."""
+    option: str = ""
+    """Name of an ``arr install`` option that hands the value over (``newt-endpoint``); empty:
+    only the prompt and the variable ``ARR_<NAME>`` (always the way for a secret)."""
+
+    @property
+    def argument_env(self) -> str:
+        return f"ARR_{self.env}"
 
 
 @dataclass(frozen=True)
@@ -64,6 +98,18 @@ class Service:
     """File in the config folder that holds the API key (read by ``arr connect``)."""
     public: bool = False
     """Made for people (not an admin tool): the reverse proxy offers it by default."""
+    docker_socket: str = ""
+    """``rw`` or ``ro``: the container gets the Docker socket, which is full control over the
+    server. Listed in the summary of an installation so nobody is surprised."""
+    network_mode: str = ""
+    """``host`` or ``none`` instead of the network of arr (no ports, no address)."""
+    auto_update: bool = True
+    """Watchtower (if installed) updates it. Not the apps (their version is pinned: an update is
+    ``arr update``) and not gluetun (a new gluetun cuts the tunnel of everything inside it)."""
+    autoheal: bool = True
+    """Autoheal (if installed) restarts it when its healthcheck fails. Not gluetun: it mends its
+    own connection, and a restarted gluetun leaves the services in its tunnel without a network."""
+    settings: Tuple[Setting, ...] = ()
 
     @property
     def published_port(self) -> int:
@@ -86,6 +132,7 @@ SERVICES: Dict[str, Service] = {
             media=True,
             private_image=True,
             public=True,
+            auto_update=False,
         ),
         Service(
             "filmarr",
@@ -95,6 +142,7 @@ SERVICES: Dict[str, Service] = {
             port=8586,
             private_image=True,
             public=True,
+            auto_update=False,
         ),
         Service(
             "audiobookshelf",
@@ -194,6 +242,15 @@ SERVICES: Dict[str, Service] = {
             config_file="config.xml",
         ),
         Service(
+            "flaresolverr",
+            "FlareSolverr",
+            "Löst Cloudflare-Prüfungen für Indexer in Prowlarr (im VPN, wenn Prowlarr dort läuft)",
+            "ghcr.io/flaresolverr/flaresolverr:latest",
+            port=8191,
+            config_path="",
+            env=(("LOG_LEVEL", "info"),),
+        ),
+        Service(
             "qbittorrent",
             "qBittorrent",
             "Torrents laden",
@@ -202,6 +259,13 @@ SERVICES: Dict[str, Service] = {
             extra_ports=("6881:6881", "6881:6881/udp"),
             media=True,
             env=(("WEBUI_PORT", "8081"), ("TORRENTING_PORT", "6881")),
+        ),
+        Service(
+            "qui",
+            "qui",
+            "Eine zweite Oberfläche für qBittorrent (qBittorrent selbst bleibt, wie es ist)",
+            "ghcr.io/autobrr/qui:latest",
+            port=7476,
         ),
         Service(
             "sabnzbd",
@@ -240,6 +304,133 @@ SERVICES: Dict[str, Service] = {
             tunnel_env=(("GRANIAN_PORT", "8082"),),
         ),
         Service(
+            "homarr",
+            "Homarr",
+            "Startseite mit Kacheln für alle Dienste",
+            "ghcr.io/homarr-labs/homarr:latest",
+            port=7575,
+            config_path="/appdata",
+            env=(
+                (
+                    "SECRET_ENCRYPTION_KEY",
+                    "${HOMARR_SECRET_KEY:?HOMARR_SECRET_KEY fehlt in .env}",
+                ),
+            ),
+        ),
+        # The tools below get the Docker socket (or the host's network): none of them runs in the
+        # tunnel, where there would be nothing for them to do.
+        Service(
+            "dockhand",
+            "Dockhand",
+            "Container, Images und Stacks im Browser verwalten (bekommt den Docker-Zugang)",
+            "fnsys/dockhand:latest",
+            port=3000,
+            config_path="/app/data",
+            docker_socket="rw",
+            vpn_capable=False,
+        ),
+        Service(
+            "beszel-agent",
+            "Beszel Agent",
+            "Meldet CPU, RAM, Platten und Container dieses Servers an einen Beszel-Hub "
+            "(der Hub läuft woanders)",
+            "henrygd/beszel-agent:latest",
+            port=0,
+            config_path="/var/lib/beszel-agent",
+            docker_socket="ro",
+            network_mode="host",
+            vpn_capable=False,
+            env=(
+                ("LISTEN", "45876"),
+                ("KEY", "${BESZEL_KEY:?BESZEL_KEY fehlt in .env}"),
+                ("HUB_URL", "${BESZEL_HUB_URL:-}"),
+                ("TOKEN", "${BESZEL_TOKEN:-}"),
+            ),
+            settings=(
+                Setting(
+                    "BESZEL_KEY",
+                    "Öffentlicher Schlüssel des Beszel-Hubs",
+                    hint="Der Hub zeigt ihn beim Hinzufügen eines Systems (Add System).",
+                    option="beszel-key",
+                ),
+                Setting(
+                    "BESZEL_HUB_URL",
+                    "Adresse des Beszel-Hubs (Enter: der Hub holt sich die Daten selbst)",
+                    hint="Nur nötig, wenn der Agent sich beim Hub meldet statt umgekehrt.",
+                    required=False,
+                    kind="url",
+                    option="beszel-hub-url",
+                ),
+                Setting(
+                    "BESZEL_TOKEN",
+                    "Token des Beszel-Hubs (Enter: keins)",
+                    hint="Hub, Einstellungen, Tokens. Gehört zur Adresse oben.",
+                    hidden=True,
+                    required=False,
+                ),
+            ),
+        ),
+        Service(
+            "autoheal",
+            "Autoheal",
+            "Startet Container neu, deren Healthcheck fehlschlägt (bekommt den Docker-Zugang)",
+            "willfarrell/autoheal:latest",
+            port=0,
+            config_path="",
+            docker_socket="rw",
+            network_mode="none",
+            vpn_capable=False,
+            autoheal=False,
+            env=(
+                ("AUTOHEAL_CONTAINER_LABEL", "autoheal"),
+                ("AUTOHEAL_INTERVAL", "30"),
+                ("AUTOHEAL_START_PERIOD", "60"),
+            ),
+        ),
+        Service(
+            "watchtower",
+            "Watchtower",
+            "Lädt neue Images und startet die Container damit neu (bekommt den Docker-Zugang)",
+            "ghcr.io/nicholas-fedor/watchtower:latest",
+            port=0,
+            config_path="",
+            docker_socket="rw",
+            vpn_capable=False,
+            env=(
+                ("WATCHTOWER_LABEL_ENABLE", "true"),
+                ("WATCHTOWER_CLEANUP", "true"),
+                ("WATCHTOWER_SCHEDULE", "${WATCHTOWER_SCHEDULE:-0 17 4 * * *}"),
+            ),
+        ),
+        Service(
+            NEWT,
+            "Newt",
+            "Verbindet den Server mit deinem Pangolin, ohne offene Ports; sieht nur die "
+            "Dienste, die du freigibst",
+            "fosrl/newt:latest",
+            port=0,
+            config_path="",
+            vpn_capable=False,
+            settings=(
+                Setting(
+                    "PANGOLIN_ENDPOINT",
+                    "Adresse deines Pangolin (https://…)",
+                    hint="Die Adresse, unter der du Pangolin öffnest (bei Pangolin Cloud: "
+                    "https://app.pangolin.net).",
+                    default="https://app.pangolin.net",
+                    kind="url",
+                    option="newt-endpoint",
+                ),
+                Setting(
+                    "NEWT_ID",
+                    "Newt-ID der Site",
+                    hint="In Pangolin eine Site mit Newt anlegen: sie zeigt ID und Secret.",
+                    option="newt-id",
+                ),
+                Setting("NEWT_SECRET", "Newt-Secret der Site", hidden=True),
+            ),
+        ),
+        Service(
             GLUETUN,
             "gluetun",
             "VPN für qBittorrent und Prowlarr",
@@ -247,6 +438,8 @@ SERVICES: Dict[str, Service] = {
             port=0,
             config_path="/gluetun",
             vpn_capable=False,
+            auto_update=False,
+            autoheal=False,
         ),
         Service(
             CADDY,
@@ -370,6 +563,67 @@ PACKAGES: Dict[str, Package] = {
             needs_one_of=("audioarr",),
             kind="extra",
         ),
+        Package(
+            "newt",
+            "Pangolin (Newt)",
+            "Newt verbindet den Server mit deinem Pangolin: Jellyfin & Co. von außen, ohne offene "
+            "Ports. Newt erreicht nur, was du freigibst (arr newt)",
+            (NEWT,),
+            kind="extra",
+        ),
+        Package(
+            "flaresolverr",
+            "FlareSolverr",
+            "Löst Cloudflare-Prüfungen für Indexer in Prowlarr (braucht Hörbücher, Filme oder "
+            "Serien)",
+            ("flaresolverr",),
+            needs_one_of=("audiobooks", "movies", "series"),
+            kind="extra",
+        ),
+        Package(
+            "qui",
+            "qui",
+            "Eine zweite Oberfläche für qBittorrent (braucht Hörbücher, Filme oder Serien)",
+            ("qui",),
+            needs_one_of=("audiobooks", "movies", "series"),
+            kind="extra",
+        ),
+        Package(
+            "homarr",
+            "Homarr",
+            "Startseite mit Kacheln für alle Dienste",
+            ("homarr",),
+            kind="extra",
+        ),
+        Package(
+            "dockhand",
+            "Dockhand",
+            "Container im Browser verwalten (bekommt den Docker-Zugang)",
+            ("dockhand",),
+            kind="extra",
+        ),
+        Package(
+            "beszel",
+            "Beszel Agent",
+            "Meldet den Server an einen Beszel-Hub (der Hub läuft woanders)",
+            ("beszel-agent",),
+            kind="extra",
+        ),
+        Package(
+            "autoheal",
+            "Autoheal",
+            "Startet Container neu, deren Healthcheck fehlschlägt (bekommt den Docker-Zugang)",
+            ("autoheal",),
+            kind="extra",
+        ),
+        Package(
+            "watchtower",
+            "Watchtower",
+            "Aktualisiert die Container nachts selbst, außer AudioARR, Filmarr und gluetun "
+            "(bekommt den Docker-Zugang)",
+            ("watchtower",),
+            kind="extra",
+        ),
     )
 }
 
@@ -381,6 +635,21 @@ SERVICE_ORDER: List[str] = list(SERVICES)
 def tunnel_capable() -> List[str]:
     """The services that may run in the tunnel, in the order of the catalog."""
     return [name for name in SERVICE_ORDER if SERVICES[name].vpn_capable]
+
+
+def settings_of(names: List[str]) -> List[Setting]:
+    """The settings of these services, in the order of the catalog."""
+    return [s for name in SERVICE_ORDER if name in names for s in SERVICES[name].settings]
+
+
+def all_settings() -> Dict[str, Setting]:
+    """Every setting of every service, by its name in ``.env``."""
+    return {s.env: s for svc in SERVICES.values() for s in svc.settings}
+
+
+def docker_access(names: List[str]) -> List[str]:
+    """The services among ``names`` that get the Docker socket (full control of the server)."""
+    return [n for n in SERVICE_ORDER if n in names and SERVICES[n].docker_socket]
 
 
 def service_titles(names: List[str]) -> str:

@@ -21,6 +21,9 @@ VPN_ENV = {
     "OPENVPN_PASSWORD": "vpn-password-test",
     "SEARXNG_SECRET": "0" * 64,
     "MOUSEHOLE_AUTH_PASSWORD": "mousehole-password-test",
+    "NEWT_SECRET": "newt-secret-test",
+    "BESZEL_TOKEN": "beszel-token-test",
+    "HOMARR_SECRET_KEY": "1" * 64,
 }
 BASE_ENV = {
     "PUID": "1000",
@@ -32,6 +35,10 @@ BASE_ENV = {
     "AUDIOARR_VERSION": "0.14.0",
     "FILMARR_VERSION": "0.5.0",
     "MOUSEHOLE_ALLOWED_HOSTS": "localhost,192.168.1.10",
+    "PANGOLIN_ENDPOINT": "https://pangolin.example.com",
+    "NEWT_ID": "newt-id-test",
+    "BESZEL_KEY": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest",
+    "BESZEL_HUB_URL": "https://beszel.example.com",
 }
 
 
@@ -109,7 +116,9 @@ def _everything() -> State:
 def test_with_everything_in_the_tunnel_only_gluetun_and_caddy_keep_their_network() -> None:
     state = _everything()
     text = compose.render(state)
-    assert set(state.services()) - set(state.tunnelled()) == {"gluetun", "caddy"}
+    assert set(state.services()) - set(state.tunnelled()) == {
+        "gluetun", "caddy", "newt", "autoheal", "watchtower", "dockhand", "beszel-agent",
+    }  # fmt: skip
     for name in state.tunnelled():
         block = _block(text, name)
         assert 'network_mode: "service:gluetun"' in block, name
@@ -117,6 +126,7 @@ def test_with_everything_in_the_tunnel_only_gluetun_and_caddy_keep_their_network
         assert "service_healthy" in block, name
     for name in ("gluetun", "caddy"):
         assert "arr_network" in _block(text, name)
+    assert "network_mode: " not in _block(text, "dockhand") and "ports:" in _block(text, "dockhand")
 
 
 def test_gluetun_publishes_the_port_of_every_service_in_the_tunnel() -> None:
@@ -248,6 +258,9 @@ def _compose_config(
     )
 
 
+ADD_ONS = ["newt", "flaresolverr", "qui", "homarr", "dockhand", "beszel", "autoheal", "watchtower"]
+
+
 def _combinations() -> List[List[str]]:
     media = ["audiobooks", "movies", "series"]
     extras = ["requests", "usenet", "vpn", "websearch", "proxy"]
@@ -260,6 +273,7 @@ def _combinations() -> List[List[str]]:
             combos.append(list(picked))
             combos.append(list(picked) + apps)
             combos.append(list(picked) + apps + extras)
+            combos.append(list(picked) + apps + extras + ADD_ONS)
             if "audiobooks" in picked:
                 combos.append(list(picked) + apps + extras + ["mam"])
             four_k = [f"{kind}4k" for kind in ("movies", "series") if kind in picked]
@@ -270,6 +284,8 @@ def _combinations() -> List[List[str]]:
     combos.append(["audiobooks", "vpn", "mam"])
     combos.append(["movies", "requests", "usenet"])
     combos.append(["audiobooks", "audioarr", "proxy"])
+    for add_on in ADD_ONS:
+        combos.append(["movies", add_on])
     return combos
 
 
@@ -368,3 +384,126 @@ def test_every_service_is_covered_by_some_combination() -> None:
     for packages in _combinations():
         covered.update(_state(packages).services())
     assert covered == set(SERVICES)
+
+
+# --- Newt, Autoheal, Watchtower and the other add-ons ----------------------------------------
+
+
+def test_newt_lives_in_its_own_network_and_nothing_else() -> None:
+    text = compose.render(_state(["audiobooks", "audioarr", "newt"], newt_services=["audioarr"]))
+    block = _block(text, "newt")
+    assert "arr_edge" in block and "arr_network" not in block
+    assert "ports:" not in block and "network_mode" not in block
+    assert "docker.sock" not in block and "volumes:" not in block
+    assert "- ALL" in block and "no-new-privileges:true" in block
+    assert '\n  arr_edge:\n    name: "arr_edge"' in text
+
+
+def test_newt_secret_and_login_come_from_the_env_file() -> None:
+    text = compose.render(_state(["audiobooks", "newt"]))
+    for name in ("PANGOLIN_ENDPOINT", "NEWT_ID", "NEWT_SECRET"):
+        assert f'"${{{name}:?{name} fehlt in .env}}"' in text
+    for value in (VPN_ENV["NEWT_SECRET"], BASE_ENV["NEWT_ID"], BASE_ENV["PANGOLIN_ENDPOINT"]):
+        assert value not in text
+
+
+def test_only_the_services_newt_may_reach_join_its_network() -> None:
+    state = _state(
+        ["audiobooks", "audioarr", "movies", "newt"], newt_services=["audioarr", "jellyfin"]
+    )
+    text = compose.render(state)
+    assert state.newt_reach() == ["audioarr", "jellyfin"]
+    for name in ("audioarr", "jellyfin"):
+        assert "- arr_edge" in _block(text, name), name
+    for name in ("radarr", "audiobookshelf", "qbittorrent", "prowlarr", "bazarr"):
+        assert "arr_edge" not in _block(text, name), name
+    assert text.count("- arr_edge") == 3  # the two, and Newt
+
+
+def test_without_newt_there_is_no_edge_network_even_if_a_list_is_left_over() -> None:
+    text = compose.render(_state(["audiobooks", "audioarr"], newt_services=["audioarr"]))
+    assert "arr_edge" not in text
+
+
+def test_a_service_in_the_tunnel_that_newt_may_reach_takes_gluetun_into_the_edge() -> None:
+    state = _state(["audiobooks", "audioarr", "vpn", "newt"], newt_services=["audioarr"])
+    assert not state.edge_through_gluetun()
+    assert "arr_edge" not in _block(compose.render(state), "gluetun")
+    state = _state(["audiobooks", "vpn", "newt"], newt_services=["qbittorrent"])
+    assert state.edge_through_gluetun()
+    text = compose.render(state)
+    assert "- arr_edge" in _block(text, "gluetun")
+    assert "arr_edge" not in _block(
+        text, "qbittorrent"
+    )  # in the tunnel it has no network of its own
+
+
+def test_the_docker_socket_goes_to_the_four_tools_and_to_nobody_else() -> None:
+    state = _state(["audiobooks", "dockhand", "autoheal", "watchtower", "beszel", "homarr"])
+    text = compose.render(state)
+    with_socket = {n for n in state.services() if "docker.sock" in _block(text, n)}
+    assert with_socket == {"dockhand", "autoheal", "watchtower", "beszel-agent"}
+    assert '"/var/run/docker.sock:/var/run/docker.sock:ro"' in _block(text, "beszel-agent")
+    assert '"/var/run/docker.sock:/var/run/docker.sock"' in _block(text, "autoheal")
+
+
+def test_autoheal_and_beszel_have_no_address_in_the_network_of_arr() -> None:
+    text = compose.render(_state(["audiobooks", "autoheal", "beszel"]))
+    autoheal, beszel = _block(text, "autoheal"), _block(text, "beszel-agent")
+    assert 'network_mode: "none"' in autoheal and 'network_mode: "host"' in beszel
+    for block in (autoheal, beszel):
+        assert "ports:" not in block and "networks:" not in block
+
+
+def test_beszel_agent_reads_key_hub_and_token_from_the_env_file() -> None:
+    text = compose.render(_state(["audiobooks", "beszel"]))
+    block = _block(text, "beszel-agent")
+    assert '"${BESZEL_KEY:?BESZEL_KEY fehlt in .env}"' in block
+    assert '"${BESZEL_HUB_URL:-}"' in block and '"${BESZEL_TOKEN:-}"' in block
+    assert VPN_ENV["BESZEL_TOKEN"] not in text
+
+
+def test_watchtower_updates_only_what_carries_its_label() -> None:
+    state = _state(["audiobooks", "audioarr", "vpn", "proxy", "watchtower"])
+    text = compose.render(state)
+    label = "com.centurylinklabs.watchtower.enable"
+    labelled = {n for n in state.services() if label in _block(text, n)}
+    assert labelled == set(state.services()) - {"audioarr", "gluetun"}
+    assert 'WATCHTOWER_LABEL_ENABLE: "true"' in _block(text, "watchtower")
+    assert "com.centurylinklabs" not in compose.render(_state(["audiobooks", "audioarr"]))
+
+
+def test_watchtower_schedule_can_be_changed_in_the_env_file() -> None:
+    block = _block(compose.render(_state(["audiobooks", "watchtower"])), "watchtower")
+    assert '"${WATCHTOWER_SCHEDULE:-0 17 4 * * *}"' in block
+
+
+def test_autoheal_watches_only_what_carries_its_label() -> None:
+    state = _state(["audiobooks", "audioarr", "vpn", "proxy", "autoheal"])
+    text = compose.render(state)
+    labelled = {n for n in state.services() if '"autoheal": "true"' in _block(text, n)}
+    assert labelled == set(state.services()) - {"gluetun", "autoheal"}
+    assert 'AUTOHEAL_CONTAINER_LABEL: "autoheal"' in _block(text, "autoheal")
+    assert '"autoheal": "true"' not in compose.render(_state(["audiobooks", "audioarr"]))
+
+
+def test_homarr_gets_the_key_that_protects_its_logins_from_the_env_file() -> None:
+    block = _block(compose.render(_state(["homarr"])), "homarr")
+    assert '"${HOMARR_SECRET_KEY:?HOMARR_SECRET_KEY fehlt in .env}"' in block
+    assert "/appdata" in block and "docker.sock" not in block
+
+
+def test_flaresolverr_runs_in_the_tunnel_of_prowlarr_by_default() -> None:
+    state = _state(["audiobooks", "flaresolverr", "vpn"])
+    assert "flaresolverr" in state.tunnelled()
+    text = compose.render(state)
+    assert 'network_mode: "service:gluetun"' in _block(text, "flaresolverr")
+    assert '"8191:8191"' in _block(text, "gluetun")
+    plain = compose.render(_state(["audiobooks", "flaresolverr"]))
+    assert '"8191:8191"' in _block(plain, "flaresolverr")
+
+
+def test_qui_is_a_plain_container_with_its_own_config_folder() -> None:
+    block = _block(compose.render(_state(["audiobooks", "qui"])), "qui")
+    assert '"7476:7476"' in block and "${CONFIG_ROOT}/qui:/config" in block
+    assert 'PUID: "${PUID}"' in block and "user:" not in block

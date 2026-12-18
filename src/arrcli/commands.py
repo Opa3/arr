@@ -16,8 +16,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import __version__, install, prepare, proxy, vpn
-from arrcli.catalog import CADDY, GLUETUN, PACKAGES, SERVICE_ORDER, SERVICES, service_titles
+from arrcli import __version__, install, newt, prepare, proxy, vpn
+from arrcli.catalog import (
+    CADDY,
+    GLUETUN,
+    NEWT,
+    PACKAGES,
+    SERVICE_ORDER,
+    SERVICES,
+    docker_access,
+    service_titles,
+)
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
 from arrcli.connect import wire
 from arrcli.connect.managed import qbittorrent_bootstrap, sabnzbd_allow_hosts
@@ -31,6 +40,11 @@ VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
 def _load(ctx: Context):
     ctx.home.require_installed()
     return ctx.home.load_state(), ctx.home.env()
+
+
+BESZEL_PORT = 45876
+"""Where the Beszel agent listens on the server (the hub connects here, unless the agent calls
+the hub)."""
 
 
 def _published_ports(state: State) -> List[int]:
@@ -48,6 +62,8 @@ def _published_ports(state: State) -> List[int]:
         ports += [int(p.split(":")[0]) for p in svc.extra_ports if "/udp" not in p]
     if CADDY in state.services():
         ports += [80, 443]  # Let's Encrypt and the browsers come to these
+    if "beszel-agent" in state.services():
+        ports.append(BESZEL_PORT)  # it runs in the network of the host
     return ports
 
 
@@ -188,6 +204,10 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         install.pick_tunnel(ctx, state, a.vpn_services or "")
     elif a.vpn_services:
         raise UserError("--vpn-services gehört zum VPN: mit --vpn oder --packages …,vpn.")
+    if state.newt:
+        newt.choose_services(c, state, getattr(a, "newt_services", None) or "")
+    elif getattr(a, "newt_services", None):
+        raise UserError("--newt-services gehört zu Newt: mit --packages …,newt.")
 
     ctx, media = _choose_folders(ctx, a)
     home = ctx.home
@@ -222,6 +242,12 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     c.say(f"  Zeitzone:    {tz}")
     if state.vpn_enabled:
         c.say(f"  Im VPN:      {install.tunnel_words(state)}")
+    if state.newt:
+        reach = service_titles([t.name for t in newt.targets(state)])
+        c.say(f"  Newt kann:   {reach or 'noch nichts erreichen'}")
+    access = docker_access(state.services())
+    if access:
+        c.say(f"  Docker-Zugang: {service_titles(access)}  (heißt: Zugriff auf den ganzen Server)")
     if settings.get("ARR_DOMAIN"):
         c.say(f"  Domain:      {settings['ARR_DOMAIN']}  (Proxy: {proxy.MODE_TITLES[state.proxy]})")
     if c.interactive and not c.confirm("So einrichten?", default=True):
@@ -239,6 +265,7 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
             a.vpn_port_forwarding or "",
             a.vpn_ovpn or "",
         )
+    install.ask_settings(ctx, state, env, install.given_settings(a))
     install.write_all(ctx, state, env)
     warning = home.remember()
     if warning:
@@ -297,6 +324,77 @@ def notes_4k(services: List[str]) -> List[str]:
     return notes
 
 
+def peer_url(state: State, source: str, target: str) -> str:
+    """How ``source`` reaches the web interface of ``target`` (both installed): inside the tunnel
+    on ``localhost``, from outside to the tunnel on ``gluetun``. Empty if it cannot: the services
+    in the tunnel do not find the others by name."""
+    tunnel = state.tunnelled()
+    svc = SERVICES[target]
+    if source in tunnel and target in tunnel:
+        return f"http://localhost:{svc.port_in(True)}"
+    if target in tunnel:
+        return f"http://gluetun:{svc.port_in(True)}"
+    if source in tunnel:
+        return ""
+    return f"http://{target}:{svc.port}"
+
+
+def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> List[str]:
+    """What stays to do by hand for the add-on services (``names``: only for these)."""
+    services = state.services()
+    names = services if names is None else [n for n in names if n in services]
+    notes: List[str] = []
+    if "flaresolverr" in names and "prowlarr" in services:
+        url = peer_url(state, "prowlarr", "flaresolverr")
+        notes.append(
+            f"FlareSolverr: in Prowlarr unter Einstellungen > Indexer einen Proxy vom Typ "
+            f"FlareSolverr anlegen (Adresse {url}, ein Tag wie „flaresolverr“) und den Tag den "
+            "Indexern geben, die ihn brauchen."
+            if url
+            else "FlareSolverr läuft nicht im selben Netz wie Prowlarr (das eine im VPN, das "
+            "andere nicht). Beide zusammen: `arr vpn add flaresolverr` oder "
+            "`arr vpn remove prowlarr`."
+        )
+    if "qui" in names and "qbittorrent" in services:
+        url = peer_url(state, "qui", "qbittorrent")
+        notes.append(
+            f"qui (http://{ip}:{SERVICES['qui'].published_port}): gleich ein Konto anlegen (bis "
+            "dahin kann es jeder im Netz tun) und qBittorrent als Instanz eintragen: "
+            + (url or "qui und qBittorrent sollten beide im VPN laufen oder beide nicht")
+        )
+    if "homarr" in names:
+        notes.append(
+            f"Homarr (http://{ip}:{SERVICES['homarr'].published_port}): Konto anlegen und die "
+            "Dienste als Kacheln eintragen (die Adressen: arr urls)."
+        )
+    if "dockhand" in names:
+        notes.append(
+            f"Dockhand (http://{ip}:{SERVICES['dockhand'].published_port}): sofort ein Konto "
+            "anlegen und die Anmeldung einschalten. Bis dahin kann jeder im Netz damit Docker "
+            "steuern, und das ist Zugriff auf den ganzen Server."
+        )
+    if "beszel-agent" in names:
+        notes.append(
+            f"Beszel: im Hub das System anlegen (Adresse {ip}, Port {BESZEL_PORT}; der Hub muss "
+            "diesen Port erreichen), oder BESZEL_HUB_URL und BESZEL_TOKEN eintragen, dann meldet "
+            "sich der Agent selbst beim Hub."
+        )
+    if "watchtower" in names:
+        notes.append(
+            "Watchtower sucht jede Nacht um 04:17 nach neuen Images (WATCHTOWER_SCHEDULE) und "
+            "startet die Container damit neu, außer AudioARR, Filmarr und gluetun. Das kann auch "
+            "etwas kaputt machen: vorher `arr backup`."
+        )
+    if "autoheal" in names:
+        notes.append(
+            "Autoheal startet nur Container neu, deren Healthcheck fehlschlägt. Das haben "
+            "AudioARR, Filmarr, Seerr und SearXNG; bei Images ohne Healthcheck ist es wirkungslos."
+        )
+    if NEWT in names:
+        notes.append("Pangolin: die Ressourcen für Newt anlegen; die Ziele zeigt `arr newt`.")
+    return notes
+
+
 def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
     c = ctx.console
     ip = prepare.host_ip()
@@ -329,6 +427,7 @@ def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
     if "seerr" in services:
         todo.append("Seerr mit Jellyfin verbinden")
     todo += notes_4k(services)
+    todo += notes_extras(state, ip)
     apps = [SERVICES[n].title for n in ("audioarr", "filmarr") if n in services]
     if apps:
         todo.append(f"in {' und '.join(apps)} die Anmeldung (zum Beispiel Keycloak) einrichten")
@@ -361,6 +460,7 @@ def cmd_start(ctx: Context, a: argparse.Namespace) -> int:
     state, env = _load(ctx)
     if state.vpn_enabled:
         install.check_vpn(state, env)  # better to say what is missing than to let gluetun fail
+    install.check_settings(state, env)
     ctx.docker.compose("up", "-d", *names)
     if not names:
         late = install.wait_for_containers(ctx, ctx.home.load_state().services(), seconds=60)
@@ -593,6 +693,26 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     if "mousehole" in added:
         # Mousehole must show MAM the same address as qBittorrent, so it goes into the tunnel too.
         state.tunnel_add(["mousehole"])
+    if "flaresolverr" in added and state.vpn_enabled and "prowlarr" in state.services():
+        # A Cloudflare cookie only works for the address it was won from: Prowlarr's. So
+        # FlareSolverr goes where Prowlarr is, in the tunnel or outside.
+        if "prowlarr" in state.tunnelled():
+            state.tunnel_add(["flaresolverr"])
+        else:
+            state.tunnel_remove(["flaresolverr"])
+    access = docker_access(added)
+    if access:
+        c.warn(
+            f"{service_titles(access)}: bekommt den Docker-Zugang, das ist Zugriff auf den "
+            "ganzen Server."
+        )
+    if NEWT in added:
+        state.newt_services = []
+        newt.choose_services(c, state)
+    else:
+        offered_newt = newt.offer_new(state, added)
+        if offered_newt:
+            c.say(f"Newt kann auch erreichen: {service_titles(offered_newt)}")
     if CADDY in added:
         busy = _ports_in_use([80, 443])
         if busy:
@@ -611,6 +731,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     )
     if state.vpn_enabled and prepare.vpn_missing(state, env):
         install.ask_vpn(ctx, state, env, "", "")
+    install.ask_settings(ctx, state, env)
     changed = install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)
@@ -622,7 +743,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     if in_tunnel:
         c.say(f"Läuft im VPN: {service_titles(in_tunnel)} (erreichbar als gluetun:<Port>)")
     c.ok("Eingerichtet und gestartet. `arr connect` trägt die Schlüssel in die Apps ein.")
-    for note in notes_4k(added):
+    for note in notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
         c.say(f"  - {note}")
     return 0
 
@@ -663,6 +784,10 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
         return 1
     if GLUETUN in gone:
         state.vpn_all = False  # "everything in the VPN" does not come back by itself with a new one
+    # What Newt may reach is a decision about these services: it does not come back with them.
+    state.newt_services = [n for n in state.newt_services if n not in gone]
+    if NEWT in gone:
+        state.newt_services = []
     changed = install.write_all(ctx, state, env)
     install.apply_tunnel(ctx, tunnel_before, state, remove_orphans=True)
     install.reload_proxy(ctx, state, changed)
@@ -729,6 +854,7 @@ def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> Non
     else:
         value = a.value
     _check_value(key, value)
+    value = install.check_known_setting(key, value)
     if key == "ARR_DOMAIN":
         value = proxy.normalize_host(value)  # a pasted address becomes the name
     if env.get(key) == value:
@@ -797,6 +923,7 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
     env = prepare.default_env(
         state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
     )
+    install.check_settings(state, env)
     changed = install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)

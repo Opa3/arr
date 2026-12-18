@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from arrcli.catalog import DEFAULT_TUNNEL
 from arrcli.config import DEFAULT_HOME, Home, State, is_secret
 
 
@@ -142,7 +143,9 @@ def test_nothing_is_in_the_tunnel_without_the_vpn() -> None:
 def test_adding_and_removing_one_service() -> None:
     state = _vpn_state()
     state.tunnel_add(["radarr", "qbittorrent", "radarr"])
-    assert state.vpn_services == ["qbittorrent", "prowlarr", "mousehole", "radarr"]
+    assert state.vpn_services == [
+        "qbittorrent", "prowlarr", "mousehole", "flaresolverr", "radarr"
+    ]  # fmt: skip
     state.tunnel_remove(["prowlarr"])
     assert state.tunnelled() == ["qbittorrent", "radarr"]
 
@@ -167,7 +170,7 @@ def test_adding_or_removing_nothing_changes_nothing() -> None:
 def test_adding_to_everything_changes_nothing() -> None:
     state = _vpn_state(vpn_all=True)
     state.tunnel_add(["radarr"])
-    assert state.vpn_all is True and state.vpn_services == ["qbittorrent", "prowlarr", "mousehole"]
+    assert state.vpn_all is True and state.vpn_services == list(DEFAULT_TUNNEL)
 
 
 def test_set_tunnel_replaces_the_choice() -> None:

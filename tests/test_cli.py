@@ -1246,7 +1246,7 @@ def test_vpn_add_and_remove_one_service(vpn_installed: Path, calls: Calls) -> No
     stops = [c for c in calls.compose if c[0] == "stop"]
     assert stops and "radarr" in stops[0] and "qbittorrent" in stops[0] and "gluetun" in stops[0]
     assert run(vpn_installed, "vpn", "remove", "radarr", "prowlarr") == 0
-    assert state(vpn_installed)["vpn_services"] == ["qbittorrent", "mousehole"]
+    assert state(vpn_installed)["vpn_services"] == ["qbittorrent", "mousehole", "flaresolverr"]
     assert "radarr" not in tunnelled_in(composed(vpn_installed))
 
 
@@ -2115,3 +2115,328 @@ def test_a_changed_tunnel_changes_the_address_caddy_uses(
     calls.compose.clear()
     assert run(home, "vpn", "set", "--services", "prowlarr") == 0  # qBittorrent leaves the tunnel
     assert "reverse_proxy qbittorrent:8081" in caddyfile(home) and reloaded(calls)
+
+
+# --- Newt (Pangolin) and the add-on services ---------------------------------------------------
+
+NEWT_ARGS = ("--newt-endpoint", "https://pangolin.example.com", "--newt-id", "site-id-test")
+
+
+@pytest.fixture
+def newt_installed(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> Path:
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    assert install(home, tmp_path, "audiobooks,movies,audioarr,filmarr,newt", *NEWT_ARGS) == 0
+    calls.compose.clear()
+    return home
+
+
+def edge_members(text: str) -> List[str]:
+    """The services whose block in compose.yaml joins ``arr_edge``."""
+    found = []
+    for block in text.split("\n\n"):
+        match = re.search(r"^  ([a-z0-9-]+):$", block, re.MULTILINE)
+        if match and "      - arr_edge" in block:
+            found.append(match.group(1))
+    return found
+
+
+def test_newt_needs_id_and_secret_and_writes_nothing_without_them(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert install(home, tmp_path, "audiobooks,newt") == 1
+    err = capsys.readouterr().err
+    assert "PANGOLIN_ENDPOINT" in err and "NEWT_ID" in err and "NEWT_SECRET" in err
+    assert "ARR_NEWT_SECRET" in err and "--newt-id" in err
+    assert not (home / "compose.yaml").exists() and not (home / ".env").exists()
+
+
+def test_newt_install_keeps_the_secret_in_the_env_file_only(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    assert install(home, tmp_path, "audiobooks,audioarr,newt", *NEWT_ARGS) == 0
+    values = envfile.read(home / ".env")
+    assert values["PANGOLIN_ENDPOINT"] == "https://pangolin.example.com"
+    assert values["NEWT_ID"] == "site-id-test" and values["NEWT_SECRET"] == "newt-secret-value-123"
+    assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600
+    for name in ("compose.yaml", "arr.json"):
+        assert "newt-secret-value-123" not in (home / name).read_text(encoding="utf-8")
+    assert "Pangolin (Newt)" in (home / ".env").read_text(encoding="utf-8")
+
+
+def test_newt_may_reach_the_services_for_people_by_default(newt_installed: Path) -> None:
+    assert state(newt_installed)["newt_services"] == [
+        "audioarr", "filmarr", "audiobookshelf", "jellyfin",
+    ]  # fmt: skip
+    assert edge_members(composed(newt_installed)) == [
+        "audioarr", "filmarr", "audiobookshelf", "jellyfin", "newt",
+    ]  # fmt: skip
+
+
+def test_newt_services_can_be_chosen_at_install(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    code = install(
+        home, tmp_path, "audiobooks,movies,newt", *NEWT_ARGS, "--newt-services", "jellyfin,radarr"
+    )
+    assert code == 0
+    assert state(home)["newt_services"] == ["jellyfin", "radarr"]
+    assert edge_members(composed(home)) == ["radarr", "jellyfin", "newt"]
+
+
+def test_newt_services_must_exist_be_installed_and_have_a_web_interface(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    for wrong in ("sonarr", "nothing", "searxng"):
+        assert install(home, tmp_path, "audiobooks,newt", *NEWT_ARGS, "--newt-services", wrong) == 1
+    assert "nicht installiert" in capsys.readouterr().err
+    assert install(home, tmp_path, "audiobooks", "--newt-services", "audiobookshelf") == 1
+    assert "gehört zu Newt" in capsys.readouterr().err
+
+
+def test_a_pangolin_address_must_be_a_web_address(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    code = install(
+        home, tmp_path, "audiobooks,newt", "--newt-endpoint", "pangolin.example.com",
+        "--newt-id", "x",
+    )  # fmt: skip
+    assert code == 1 and "keine Adresse" in capsys.readouterr().err
+
+
+def test_a_slash_at_the_end_of_the_pangolin_address_goes(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    install(
+        home, tmp_path, "audiobooks,newt", "--newt-endpoint", "https://pangolin.example.com/",
+        "--newt-id", "x",
+    )  # fmt: skip
+    assert envfile.read(home / ".env")["PANGOLIN_ENDPOINT"] == "https://pangolin.example.com"
+
+
+def test_arr_newt_lists_the_targets_for_pangolin(
+    newt_installed: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(newt_installed, "newt") == 0
+    out = capsys.readouterr().out
+    assert "https://pangolin.example.com" in out and "site-id-test" in out
+    assert "http://audioarr:8585" in out and "http://audiobookshelf:80" in out
+    assert "http://jellyfin:8096" in out and "http://filmarr:8586" in out
+    assert "newt-secret-value-123" not in out
+    assert "radarr" in out and "arr newt allow" in out  # what Newt cannot reach
+
+
+def test_arr_newt_needs_newt(home: Path, tmp_path: Path, calls: Calls) -> None:
+    assert run(home, "newt") == 1  # no installation
+    install(home, tmp_path, "audiobooks")
+    assert run(home, "newt") == 1 and run(home, "newt", "allow", "radarr") == 1
+
+
+def test_allow_lets_one_more_service_into_the_edge_after_a_warning(
+    newt_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    assert run(newt_installed, "-y", "newt", "allow", "radarr") == 0
+    out = capsys.readouterr().out
+    assert "Verwaltungswerkzeug" in out and "Radarr" in out
+    assert "radarr" in state(newt_installed)["newt_services"]
+    assert "radarr" in edge_members(composed(newt_installed))
+    assert ("up", "-d") in calls.compose
+    assert not [c for c in calls.compose if c[0] == "stop"]  # nothing in the tunnel moved
+
+
+def test_allow_asks_before_it_lets_an_admin_tool_in(
+    newt_installed: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("arrcli.ui.Console.confirm", lambda self, question, default=True: False)
+    assert run(newt_installed, "newt", "allow", "radarr") == 1
+    assert "radarr" not in state(newt_installed)["newt_services"]
+    assert calls.compose == []
+
+
+def test_deny_takes_a_service_out_of_the_edge(newt_installed: Path, calls: Calls) -> None:
+    assert run(newt_installed, "-y", "newt", "deny", "jellyfin") == 0
+    assert "jellyfin" not in state(newt_installed)["newt_services"]
+    assert "jellyfin" not in edge_members(composed(newt_installed))
+    assert run(newt_installed, "-y", "newt", "deny", "jellyfin") == 0  # nothing left to do
+
+
+def test_allow_and_deny_know_the_names_and_the_no_apply_flag(
+    newt_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(newt_installed, "newt", "allow") == 1
+    assert run(newt_installed, "-y", "newt", "allow", "nonsense") == 1
+    assert run(newt_installed, "-y", "newt", "allow", "searxng") == 1
+    assert run(newt_installed, "-y", "newt", "allow", "newt") == 1
+    assert calls.compose == []
+    assert run(newt_installed, "-y", "newt", "deny", "audioarr", "--no-apply") == 0
+    assert calls.compose == [] and "audioarr" not in edge_members(composed(newt_installed))
+    assert "Übernehmen: arr config apply" in capsys.readouterr().out
+
+
+def test_a_tunnelled_service_takes_gluetun_into_the_edge_and_stops_the_tunnel_first(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    assert install(
+        home, tmp_path, "audiobooks,audioarr,newt", *NEWT_ARGS, "--vpn-provider", "protonvpn",
+        "--vpn-services", "qbittorrent,prowlarr",
+    ) == 0  # fmt: skip
+    assert "gluetun" not in edge_members(composed(home))
+    calls.compose.clear()
+    assert run(home, "-y", "newt", "allow", "qbittorrent") == 0
+    assert "gluetun" in edge_members(composed(home))
+    stops = [c for c in calls.compose if c[0] == "stop"]
+    assert stops and {"gluetun", "qbittorrent", "prowlarr"} <= set(stops[0])
+    calls.compose.clear()
+    assert run(home, "-y", "newt", "deny", "qbittorrent") == 0
+    assert "gluetun" not in edge_members(composed(home))
+    assert [c for c in calls.compose if c[0] == "stop"]  # and back
+
+
+def test_the_address_of_a_tunnelled_target_is_gluetuns(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    install(
+        home, tmp_path, "audiobooks,audioarr,newt", *NEWT_ARGS, "--vpn-provider", "protonvpn",
+        "--vpn-services", "all", "--newt-services", "audioarr",
+    )  # fmt: skip
+    capsys.readouterr()
+    assert run(home, "newt") == 0
+    out = capsys.readouterr().out
+    assert "http://gluetun:8585" in out and "teilen sich eine Adresse" in out
+
+
+def test_a_service_for_people_that_comes_later_is_let_in_too(
+    newt_installed: Path, calls: Calls
+) -> None:
+    assert run(newt_installed, "-y", "add", "requests") == 0
+    assert "seerr" in state(newt_installed)["newt_services"]
+    assert "seerr" in edge_members(composed(newt_installed))
+    assert "sonarr" not in state(newt_installed)["newt_services"]
+
+
+def test_removing_a_service_takes_it_off_the_list_of_newt(
+    newt_installed: Path, calls: Calls
+) -> None:
+    assert run(newt_installed, "-y", "remove", "jellyfin") == 0
+    assert "jellyfin" not in state(newt_installed)["newt_services"]
+    assert run(newt_installed, "-y", "add", "jellyfin") == 0
+    assert "jellyfin" in state(newt_installed)["newt_services"]  # for people: let in again
+
+
+def test_removing_newt_forgets_the_list_and_the_network(newt_installed: Path, calls: Calls) -> None:
+    assert run(newt_installed, "-y", "remove", "newt") == 0
+    assert state(newt_installed)["newt_services"] == []
+    assert "arr_edge" not in composed(newt_installed)
+
+
+def test_adding_newt_later_asks_for_its_login(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    install(home, tmp_path, "audiobooks,audioarr")
+    assert run(home, "-y", "add", "newt") == 1
+    assert "NEWT_SECRET" in capsys.readouterr().err
+    assert state(home)["packages"] == ["audiobooks", "audioarr"]  # nothing half done
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    monkeypatch.setenv("ARR_NEWT_ID", "site-id-test")
+    monkeypatch.setenv("ARR_PANGOLIN_ENDPOINT", "https://pangolin.example.com")
+    assert run(home, "-y", "add", "newt") == 0
+    assert state(home)["newt_services"] == ["audioarr", "audiobookshelf"]
+
+
+def test_the_stack_does_not_start_while_the_newt_secret_is_missing(
+    newt_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(newt_installed, "config", "unset", "NEWT_SECRET") == 0
+    assert run(newt_installed, "start") == 1
+    assert "NEWT_SECRET" in capsys.readouterr().err
+    assert run(newt_installed, "config", "apply") == 1
+    assert calls.compose == []
+
+
+def test_config_checks_a_pangolin_address_and_keeps_the_secret_off_the_command_line(
+    newt_installed: Path, calls: Calls
+) -> None:
+    assert run(newt_installed, "config", "set", "PANGOLIN_ENDPOINT", "nonsense") == 1
+    assert run(newt_installed, "config", "set", "NEWT_SECRET", "on-the-command-line") == 1
+    assert run(newt_installed, "config", "set", "PANGOLIN_ENDPOINT", "https://p.example.com/") == 0
+    assert envfile.read(newt_installed / ".env")["PANGOLIN_ENDPOINT"] == "https://p.example.com"
+
+
+def test_the_summary_names_the_services_with_docker_access(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    monkeypatch.setattr("arrcli.ui.Console.confirm", lambda self, question, default=True: True)
+    assert install(home, tmp_path, "audiobooks,dockhand,autoheal,watchtower,homarr") == 0
+    out = capsys.readouterr().out
+    assert "Docker-Zugang: Dockhand, Autoheal, Watchtower" in out
+    assert "Homarr," not in out.split("Docker-Zugang")[1].splitlines()[0]
+
+
+def test_homarr_gets_a_key_of_64_hex_characters_and_watchtower_a_schedule(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert install(home, tmp_path, "audiobooks,homarr,watchtower") == 0
+    values = envfile.read(home / ".env")
+    assert re.fullmatch(r"[0-9a-f]{64}", values["HOMARR_SECRET_KEY"])
+    assert values["WATCHTOWER_SCHEDULE"] == "0 17 4 * * *"
+    assert values["HOMARR_SECRET_KEY"] not in composed(home)
+    capsys.readouterr()
+    assert run(home, "config", "list") == 0
+    out = capsys.readouterr().out
+    assert values["HOMARR_SECRET_KEY"] not in out and "HOMARR_SECRET_KEY=<gesetzt>" in out
+
+
+def test_the_beszel_agent_needs_the_key_of_the_hub(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # fmt: skip
+    assert install(home, tmp_path, "audiobooks,beszel") == 1
+    assert "BESZEL_KEY" in capsys.readouterr().err
+    monkeypatch.setenv("ARR_BESZEL_TOKEN", "beszel-token-test")
+    code = install(
+        home, tmp_path, "audiobooks,beszel", "--beszel-key", "ssh-ed25519 AAAAtest",
+        "--beszel-hub-url", "https://beszel.example.com",
+    )  # fmt: skip
+    assert code == 0
+    values = envfile.read(home / ".env")
+    assert values["BESZEL_KEY"] == "ssh-ed25519 AAAAtest"
+    assert values["BESZEL_HUB_URL"] == "https://beszel.example.com"
+    assert values["BESZEL_TOKEN"] == "beszel-token-test"
+    capsys.readouterr()
+    assert run(home, "config", "list") == 0
+    out = capsys.readouterr().out
+    assert "beszel-token-test" not in out  # a secret: hidden in the list
+    assert "BESZEL_KEY=ssh-ed25519 AAAAtest" in out  # a public key: shown
+
+
+def test_the_beszel_token_is_optional(home: Path, tmp_path: Path, calls: Calls) -> None:
+    assert install(home, tmp_path, "audiobooks,beszel", "--beszel-key", "ssh-ed25519 AAAAtest") == 0
+    assert "BESZEL_TOKEN" not in envfile.read(home / ".env")
+
+
+def test_flaresolverr_follows_prowlarr_into_the_tunnel(vpn_installed: Path, calls: Calls) -> None:
+    assert run(vpn_installed, "-y", "add", "flaresolverr") == 0
+    assert "flaresolverr" in state(vpn_installed)["vpn_services"]
+    assert "flaresolverr" in tunnelled_in(composed(vpn_installed))
+
+
+def test_flaresolverr_stays_outside_if_prowlarr_is(vpn_installed: Path, calls: Calls) -> None:
+    assert run(vpn_installed, "vpn", "remove", "prowlarr") == 0
+    assert run(vpn_installed, "-y", "add", "flaresolverr") == 0
+    assert "flaresolverr" not in tunnelled_in(composed(vpn_installed))

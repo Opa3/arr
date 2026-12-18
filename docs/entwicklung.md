@@ -19,6 +19,8 @@ src/arrcli/
   install.py, commands.py, cli.py   die Befehle
   vpn.py                 `arr vpn`: Zustand, Prüfung, Start/Stopp, Einstellung von gluetun
   proxycli.py            `arr proxy`: Domain und Proxy ansehen und ändern
+  newt.py                Pangolin-Newt: was es erreichen darf (reine Funktionen), Warnungen, Fragen
+  newtcli.py             `arr newt`: ansehen, freigeben, zurücknehmen
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
   tui.py                 die Oberfläche (`arr` ohne Befehl): curses, Menüs, Logs, Pakete
   monitor.py             was die Oberfläche anzeigt: docker ps/stats lesen, Zahlen, Sortierung
@@ -123,6 +125,24 @@ bauen.
    in den Apps gehört, steht in `connect/wire.py` (`FILMARR_KINDS`, `AUDIOARR_KEYED`).
 4. `pytest` laufen lassen: `test_compose.py` prüft alle Kombinationen mit `docker compose config`.
 
+## Dienste mit Docker-Zugang, Werten und Newt
+
+- **Docker-Socket**: `Service(docker_socket="rw"|"ro")`. `docker_access(...)` in `catalog.py` liefert
+  die Dienste, `arr install` und `arr add` warnen und fragen. Wer ihn bekommt, steht in der Anleitung
+  (Zusatzdienste).
+- **Werte, die ein Dienst verlangt**: `Setting(...)` an `Service.settings` (Name in `.env`, Frage,
+  Hinweis, versteckt, Pflicht, Vorgabe, `option` für ein Argument von `arr install`). Geheimnisse
+  (`hidden=True`) nur ohne Echo, über `ARR_<NAME>` oder `arr config set`, nie als Argument.
+  Pflichtwerte stehen in der Compose-Datei als `${NAME:?…}`, `arr start` und `arr config apply`
+  prüfen sie vorher (`install.check_settings`).
+- **Etiketten**: `auto_update=False` nimmt einen Dienst aus Watchtower, `autoheal=False` aus Autoheal
+  (gluetun, AudioARR und Filmarr für Watchtower). Ein neuer Dienst bekommt beides, sofern er nichts
+  anderes sagt.
+- **Newt**: `State.newt_services` (was freigegeben ist), `State.newt_reach()` (dazu gluetun, wenn ein
+  Dienst im Tunnel freigegeben ist). `compose._networks` hängt nur diese Dienste an `arr_edge`;
+  Newt selbst hängt nur dort. Ein neuer Dienst mit `public=True` wird von `newt.offer_new` freigegeben.
+  Ein Dienst mit `network_mode: host|none` (Beszel-Agent, Autoheal) bekommt weder Ports noch Netze.
+
 ## Was bisher nicht gegen echte Dienste lief
 
 Gebaut und getestet ist gegen Nachbauten und `docker compose config`. Noch nicht an einem echten
@@ -169,6 +189,18 @@ Server probiert (Probebetrieb):
   Anbieter, die Ports der 4K-Instanzen (7879/8990) und von SearXNG (8082) im Tunnel
   (`RADARR__SERVER__PORT`, `SONARR__SERVER__PORT`, `GRANIAN_PORT` aus den Dokumentationen), und
   dass die Apps die Dienste unter `gluetun:<Port>` erreichen
+
+- Newt gegen ein echtes Pangolin (Verbindung mit ID und Secret, `cap_drop: ALL` und `no-new-privileges`
+  beim Image `fosrl/newt`, Newt ohne `NET_ADMIN` im Userspace-Modus laut Dokumentation, nicht
+  gelaufen), dass Newt `gluetun:<Port>` durch gluetuns Firewall erreicht und dass gluetun dem Netz
+  `arr_edge` beitreten und es verlassen kann, ohne die Dienste im Tunnel zu verlieren (`arr newt
+  allow|deny` stoppt sie dafür vorher)
+- die neuen Dienste als echte Container: Dockhand (Socket als `PUID:PGID`), Beszel-Agent (Schlüssel,
+  Host-Netz), qui, Homarr (`SECRET_ENCRYPTION_KEY`), FlareSolverr im Tunnel von Prowlarr,
+  Watchtower (die Abspaltung `nicholas-fedor/watchtower` mit Etiketten und mit Containern, die am
+  Netz von gluetun hängen) und Autoheal (wirkt nur bei Containern mit Healthcheck)
+- die Image-Namen und Umgebungsvariablen der neuen Dienste stammen aus deren Dokumentation, nicht
+  aus einem Lauf
 
 Nicht gebaut, bewusst: die Verknüpfung der Dienste untereinander (Radarr und Sonarr mit Prowlarr und
 qBittorrent, Stammordner), der Einrichtungsassistent von Jellyfin, Audiobookshelfs Root-Konto und
