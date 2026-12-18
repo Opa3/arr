@@ -14,7 +14,7 @@ import tarfile
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from arrcli import __version__, install, newt, prepare, proxy, vpn
 from arrcli.catalog import (
@@ -1016,8 +1016,12 @@ NOTHING_TO_CONNECT = (
 )
 
 
-def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
-    store = wire.SecretStore(ctx.home.secrets, ctx.home.save_secrets)
+def _managed_setup(
+    ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace, save: bool = True
+) -> Tuple[wire.Options, wire.SecretStore]:
+    """The options for an installation by arr, and the file it keeps its own secrets in (with
+    ``save=False`` nothing is written to it: the screen only looks)."""
+    store = wire.SecretStore(ctx.home.secrets, ctx.home.save_secrets if save else lambda _d: None)
     config_root = Path(a.config_root or env.get("CONFIG_ROOT") or ctx.home.path / "config")
     options = _options(
         a,
@@ -1027,10 +1031,6 @@ def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argpars
             tunnelled=state.tunnelled(),
         ),
     )
-    chosen = links.selected(options)
-    if not chosen:
-        ctx.console.say(NOTHING_TO_CONNECT if not options.filtered else NOTHING_CHOSEN)
-        return 0
     for app in ("audioarr", "filmarr"):  # how the other app reaches it
         if app in state.tunnelled():
             setattr(options, f"{app}_inner", f"http://{GLUETUN}:{SERVICES[app].port}")
@@ -1038,6 +1038,16 @@ def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argpars
     if not options.qbittorrent_password and saved_qb:
         options.qbittorrent_user = saved_qb.get("user", "")
         options.qbittorrent_password = saved_qb.get("password", "")
+    return options, store
+
+
+def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
+    options, store = _managed_setup(ctx, state, env, a)
+    config_root = options.config_root
+    chosen = links.selected(options)
+    if not chosen:
+        ctx.console.say(NOTHING_TO_CONNECT if not options.filtered else NOTHING_CHOSEN)
+        return 0
     sources = {link.source for link in chosen}
     if "qbittorrent" in sources and not options.qbittorrent_password and not options.dry_run:
         _bootstrap_qbittorrent(ctx, state, options, store)
@@ -1045,6 +1055,18 @@ def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argpars
         _allow_sabnzbd_hosts(ctx, state, config_root, options)
     report = wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
     return _finish(ctx, options, report, a)
+
+
+def connection_screen(ctx: Context, marks: Dict[str, str]) -> List[Tuple[str, str]]:
+    """What the screen shows for ``arr connect --list``: ``(line, style)`` pairs. It only looks
+    (nothing is entered, nothing saved), and it may take a while: services are asked."""
+    state, env = ctx.home.load_state(), ctx.home.env()
+    a = argparse.Namespace(**{**_connect_defaults(), "list": True})
+    options, store = _managed_setup(ctx, state, env, a, save=False)
+    report = wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
+    rows = overview.address_rows(options, _found(options))
+    pangolin = [f"{t.title:<16} {t.url}" for t in newt.targets(state)] if state.newt else None
+    return overview.screen_lines(report, rows, pangolin, marks)
 
 
 NOTHING_CHOSEN = (
@@ -1068,13 +1090,16 @@ def _finish(ctx: Context, options: wire.Options, report: wire.Report, a: argpars
         if line.level in ("warn", "fail") and not line.link:
             c.warn(line.text)
     c.head("Adressen, wenn du etwas von Hand eintragen willst")
+    for line in overview.address_table(overview.address_rows(options, _found(options))):
+        c.say(line)
+    return 1 if report.failed else 0
+
+
+def _found(options: wire.Options) -> Dict[str, Any]:
     from arrcli.connect.keys import discover
 
     names = [n for n in options.installed if n not in ("audioarr", "filmarr")]
-    found = discover(options.config_root, names, options.dirs)
-    for line in overview.address_table(overview.address_rows(options, found)):
-        c.say(line)
-    return 1 if report.failed else 0
+    return discover(options.config_root, names, options.dirs)
 
 
 def _connect_adopt(ctx: Context, a: argparse.Namespace) -> int:

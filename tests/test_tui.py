@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import re
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pytest
@@ -712,3 +714,183 @@ def test_the_vpn_key_is_in_the_hints(with_vpn: Context) -> None:
     app, screen = make(with_vpn)
     app.draw()
     assert "v VPN" in screen.text()
+
+
+# --- the links between the services and the addresses to type by hand ---------------------------
+
+LINES = [
+    ("Verbindungen", "bold"),
+    ("✓ qBittorrent → Radarr  (Download-Client)", "ok"),
+    ("! Radarr → Prowlarr  (Anwendung)", "wait"),
+    (
+        "    Prowlarr: config.xml nicht lesbar: gibt es noch nicht (der Dienst lief noch nie?)",
+        "dim",
+    ),
+    ("", "normal"),
+    ("Adressen für das Eintragen von Hand", "bold"),
+    ("qBittorrent    gluetun:8081  (im VPN)", "normal"),
+    ("                vom Server: http://192.0.2.5:8081", "dim"),
+]
+
+
+@pytest.fixture
+def looked(monkeypatch: pytest.MonkeyPatch) -> List[Any]:
+    """The screen reads the links (here: ``LINES``) and waits for it, so a test sees the result."""
+    asked: List[Any] = []
+
+    def fake(ctx: Context, marks: Dict[str, str]) -> List[Tuple[str, str]]:
+        asked.append(marks)
+        return LINES
+
+    monkeypatch.setattr(commands, "connection_screen", fake)
+    original = tui.App.look_at_connections
+
+    def joined(self: tui.App) -> tui.ViewJob:
+        job = original(self)
+        job.thread.join(5)
+        return job
+
+    monkeypatch.setattr(tui.App, "look_at_connections", joined)
+    return asked
+
+
+def test_c_shows_the_links_and_the_addresses(installed: Context, looked: List[Any]) -> None:
+    app, screen = make(installed, ["q"])
+    assert app.handle("c")
+    text = screen.text()
+    assert "Verbindungen zwischen den Diensten" in text
+    assert "✓ qBittorrent → Radarr" in text and "! Radarr → Prowlarr" in text
+    assert "gluetun:8081  (im VPN)" in text and "vom Server: http://192.0.2.5:8081" in text
+    line = next(y for y in range(screen.height) if "qBittorrent → Radarr" in screen.line(y))
+    assert screen.style_of(line, 2) == "ok"
+    line = next(y for y in range(screen.height) if "Radarr → Prowlarr" in screen.line(y))
+    assert screen.style_of(line, 2) == "wait"
+    assert looked[0]["done"] == "✓" and looked[0]["blocked"] == "!"
+
+
+def test_the_connections_key_is_in_the_hints(installed: Context) -> None:
+    app, screen = make(installed)
+    app.draw()
+    assert "c Verbindungen" in screen.text()
+
+
+def test_the_screen_stays_alive_while_the_services_are_asked(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = threading.Event()
+    monkeypatch.setattr(
+        commands, "connection_screen", lambda ctx, marks: gate.wait(5) and LINES
+    )  # waits until the test lets go
+    seen: List[str] = []
+
+    class Peek(FakeScreen):
+        def key(self, timeout_ms: int) -> Optional[str]:
+            if not seen:
+                seen.append(self.text())
+                gate.set()
+                return None  # nothing pressed, the loop goes round again
+            if "Adressen für das Eintragen" not in self.text():
+                self.job_wait()
+                return None
+            return "q"
+
+        def job_wait(self) -> None:
+            time.sleep(0.05)
+
+    screen = Peek()
+    mon = monitor.Monitor(installed.docker)
+    mon.poll_once()
+    app = tui.App(installed, screen, mon, shell_ctx=installed, host_ip="192.0.2.5")
+    app.handle("c")
+    assert "Frage die Dienste" in seen[0] and "gluetun:8081" not in seen[0]
+    assert "gluetun:8081  (im VPN)" in screen.text()
+
+
+def test_r_asks_again_and_enter_runs_arr_connect_outside_the_screen(
+    installed: Context, looked: List[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran: List[argparse.Namespace] = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    monkeypatch.setattr(commands, "cmd_connect", lambda ctx, a: ran.append(a) or 0)
+    app, screen = make(installed, ["r", "ENTER", "q"])
+    app.handle("c")
+    assert len(looked) == 3  # at the start, after r, after the connecting
+    assert screen.outside_runs == 1 and len(ran) == 1
+    assert ran[0].services == [] and ran[0].into == [] and ran[0].list is False
+
+
+def test_long_lines_are_broken_and_the_text_scrolls(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    many = [("Adresse " + "x" * 90, "normal")] + [(f"Zeile {n}", "normal") for n in range(40)]
+    monkeypatch.setattr(commands, "connection_screen", lambda ctx, marks: many)
+    original = tui.App.look_at_connections
+
+    def joined(self: tui.App) -> tui.ViewJob:
+        job = original(self)
+        job.thread.join(5)
+        return job
+
+    monkeypatch.setattr(tui.App, "look_at_connections", joined)
+    app, screen = make(installed, ["END"], width=52, height=12)
+    screen.keys += ["q"]
+    app.handle("c")
+    assert all(len(screen.line(y)) <= 52 for y in range(screen.height))
+    assert "Zeile 39" in screen.text() and "Zeile 0" not in screen.text()  # scrolled to the end
+    assert " von " in screen.text()  # where in the text
+
+
+def test_wrapped_lines_keep_their_indent() -> None:
+    out = tui.wrap_lines([("    " + "wort " * 20, "dim"), ("kurz", "ok")], 30)
+    assert all(len(text) <= 30 for text, _ in out)
+    assert out[0][0].startswith("    wort") and out[1][0].startswith("      wort")
+    assert out[-1] == ("kurz", "ok")
+
+
+def test_the_marks_are_plain_letters_on_a_terminal_without_utf8() -> None:
+    assert all(ord(c) < 128 for mark in tui.PLAIN.marks().values() for c in mark)
+    assert tui.UNICODE.marks()["manual"] == "✎" and tui.UNICODE.marks()["todo"] == "·"
+
+
+def test_the_real_screen_shows_addresses_and_what_is_not_ready_yet(with_vpn: Context) -> None:
+    """Nothing runs here: the links are open (`!`), the addresses are known all the same."""
+    lines = commands.connection_screen(with_vpn, tui.UNICODE.marks())
+    text = "\n".join(t for t, _ in lines)
+    assert "! qBittorrent → Radarr" in text and "gibt es noch nicht" in text
+    assert re.search(r"qBittorrent +gluetun:8081  \(im VPN\)", text)
+    assert re.search(r"Radarr +radarr:7878", text)
+    assert "Ziele für Pangolin" not in text  # Newt is not installed
+    assert {style for _t, style in lines} <= set(tui.STYLES)
+    assert not with_vpn.home.secrets_file.exists()  # looking writes nothing
+
+
+def test_the_screen_lists_what_newt_may_reach(home: Home, docker: StubDocker) -> None:
+    home.save_state(State(packages=["audiobooks", "movies", "newt"], newt_services=["radarr"]))
+    home.save_env(
+        {
+            "PUID": "1", "PGID": "1", "TZ": "UTC", "MEDIA_ROOT": "/m",
+            "PANGOLIN_ENDPOINT": "https://pangolin.example.org", "NEWT_ID": "i", "NEWT_SECRET": "s",
+        }
+    )  # fmt: skip
+    ctx = Context(home, Console(assume_yes=True), docker)  # type: ignore[arg-type]
+    text = "\n".join(t for t, _ in commands.connection_screen(ctx, tui.UNICODE.marks()))
+    assert "Ziele für Pangolin (Newt)" in text and "radarr:7878" in text
+    state = home.load_state()
+    state.newt_services = []
+    home.save_state(state)
+    text = "\n".join(t for t, _ in commands.connection_screen(ctx, tui.UNICODE.marks()))
+    assert "Newt darf noch keinen Dienst erreichen" in text
+
+
+def test_starting_a_service_that_lacks_its_settings_says_what_is_missing(
+    home: Home, docker: StubDocker
+) -> None:
+    home.save_state(State(packages=["audiobooks", "newt"]))
+    home.save_env({"PUID": "1", "PGID": "1", "TZ": "UTC", "MEDIA_ROOT": "/m"})
+    ctx = Context(home, Console(assume_yes=True), docker)  # type: ignore[arg-type]
+    app, _ = make(ctx)
+    app.selected = "newt"
+    app.handle("s")
+    finish(app)
+    assert app.message[1] == "bad" and "PANGOLIN_ENDPOINT" in app.message[0]
+    assert docker.compose_calls == []

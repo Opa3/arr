@@ -48,12 +48,19 @@ def _int(value: Optional[str]) -> int:
         return 0
 
 
+def unreadable(path: Path, error: Exception) -> str:
+    """Why a config file cannot be read; a missing one usually means "never started"."""
+    if isinstance(error, FileNotFoundError):
+        return f"{path.name} nicht lesbar: gibt es noch nicht (der Dienst lief noch nie?)"
+    return f"{path.name} nicht lesbar: {error}"
+
+
 def read_arr_xml(name: str, path: Path) -> Found:
     """Radarr, Sonarr, Prowlarr: ``<Config><ApiKey>…</ApiKey><Port>…</Port>``."""
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError) as error:
-        return Found(name, path=str(path), problem=f"{path.name} nicht lesbar: {error}")
+        return Found(name, path=str(path), problem=unreadable(path, error))
     key = (root.findtext("ApiKey") or "").strip()
     if not key:
         return Found(name, path=str(path), problem=f"kein <ApiKey> in {path.name}")
@@ -86,7 +93,7 @@ def read_sabnzbd(name: str, path: Path) -> Found:
     try:
         misc = _ini_misc(path.read_text(encoding="utf-8", errors="replace"))
     except OSError as error:
-        return Found(name, path=str(path), problem=f"{path.name} nicht lesbar: {error}")
+        return Found(name, path=str(path), problem=unreadable(path, error))
     if not misc.get("api_key"):
         return Found(name, path=str(path), problem=f"kein api_key in {path.name}")
     return Found(
@@ -158,7 +165,7 @@ def read_seerr(name: str, path: Path) -> Found:
     try:
         main = json.loads(path.read_text(encoding="utf-8")).get("main", {})
     except (OSError, ValueError) as error:
-        return Found(name, path=str(path), problem=f"{path.name} nicht lesbar: {error}")
+        return Found(name, path=str(path), problem=unreadable(path, error))
     key = str(main.get("apiKey") or "").strip()
     if not key:
         return Found(
