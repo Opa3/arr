@@ -20,6 +20,14 @@ SYMBOLS = {
 LEGEND = "✓ eingetragen   · offen (`arr connect` macht es)   ! geht noch nicht   ✎ von Hand"
 
 
+def legend(marks: Dict[str, str]) -> str:
+    """What the symbols mean, with the ones this terminal can show."""
+    return (
+        f"{marks['done']} eingetragen   {marks['todo']} offen (`arr connect` macht es)   "
+        f"{marks['blocked']} geht noch nicht   {marks['manual']} von Hand"
+    )
+
+
 def link_lines(report: Report) -> List[Line]:
     """The lines of a run that are about one link, in the order of the table."""
     return [line for line in report.lines if line.link]
@@ -92,7 +100,7 @@ def screen_lines(
     """The same as ``arr connect --list`` for the screen, as ``(line, style)`` pairs: the links
     with their state, then the addresses to type by hand, then the targets for Pangolin. The
     screen wraps long lines itself. ``marks`` are the symbols per state."""
-    out: List[Tuple[str, str]] = [("Verbindungen", "bold")]
+    out: List[Tuple[str, str]] = [(legend(marks), "dim"), ("", "normal")]
     if not link_lines(report):
         out.append(("Hier gibt es nichts zu verbinden.", "dim"))
     for line in link_lines(report):

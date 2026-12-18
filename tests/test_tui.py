@@ -849,6 +849,9 @@ def test_wrapped_lines_keep_their_indent() -> None:
 
 def test_the_marks_are_plain_letters_on_a_terminal_without_utf8() -> None:
     assert all(ord(c) < 128 for mark in tui.PLAIN.marks().values() for c in mark)
+    from arrcli.connect import overview
+
+    assert overview.legend(tui.PLAIN.marks()).isascii()
     assert tui.UNICODE.marks()["manual"] == "✎" and tui.UNICODE.marks()["todo"] == "·"
 
 
@@ -856,6 +859,7 @@ def test_the_real_screen_shows_addresses_and_what_is_not_ready_yet(with_vpn: Con
     """Nothing runs here: the links are open (`!`), the addresses are known all the same."""
     lines = commands.connection_screen(with_vpn, tui.UNICODE.marks())
     text = "\n".join(t for t, _ in lines)
+    assert lines[0][0].startswith("✓ eingetragen") and "✎ von Hand" in lines[0][0]  # the legend
     assert "! qBittorrent → Radarr" in text and "gibt es noch nicht" in text
     assert re.search(r"qBittorrent +gluetun:8081  \(im VPN\)", text)
     assert re.search(r"Radarr +radarr:7878", text)
