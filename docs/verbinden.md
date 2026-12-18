@@ -57,10 +57,21 @@ und Seerr (als 4K-Server). Filmarr, Bazarr und AudioARR kennen nur je ein Radarr
 ## Was von Hand bleibt, und welche Adresse du dafür brauchst
 
 Manches kann `arr` nicht für dich tun, weil es eine Anmeldung ist: qBittorrent in qui eintragen,
-Jellyfin in Seerr wählen, die Dienste in Homarr. Wo du etwas von Hand eintragen willst, brauchst du
-die Adresse, unter der **die anderen Container** den Dienst erreichen. Das ist der Containername
-mit dem Port im Container, hinter dem VPN `gluetun:<Port>`. Nicht `localhost`, nicht die Adresse
-des Servers.
+Jellyfin in Seerr wählen, die Dienste in Homarr. Wo du etwas von Hand eintragen willst, brauchst du die Adresse, unter der **der eine Dienst den
+anderen** erreicht. Nicht `localhost`, nicht die Adresse des Servers im Heimnetz: Docker-Container
+sprechen sich mit dem Namen des Containers und dem Port im Container an, und mit dem VPN (gluetun)
+ändert sich das:
+
+| Wer ruft | Wen | Adresse |
+|---|---|---|
+| ein Dienst außerhalb des VPN | einen außerhalb | `radarr:7878` (Name und Port im Container) |
+| ein Dienst außerhalb | einen im VPN | `gluetun:8081` (gluetun veröffentlicht die Ports des Tunnels) |
+| ein Dienst im VPN | einen im VPN | `localhost:8191` (beide teilen sich das Netz von gluetun) |
+| ein Dienst im VPN | einen außerhalb | der Server im Docker-Netz, `172.29.60.1:7878` (die erste Adresse von `ARR_SUBNET`, dazu der Port, den der Server veröffentlicht): ein Dienst im Tunnel findet andere nicht beim Namen |
+
+Die letzte Zeile ist die unsichere: gebaut nach den Regeln von Docker und gluetun, aber nicht an
+einem echten Server probiert. Geht die Adresse bei dir nicht, steht im Ergebnis, welche `arr`
+genommen hat; eine andere gibst du mit `--url radarr=http://…` vor.
 
 ```bash
 arr connect --list
@@ -83,7 +94,7 @@ was noch offen ist, mit `r` liest sie neu. Sie fragt die Dienste dafür im Hinte
 paar Sekunden dauern, wenn einer nicht antwortet.
 
 Ein Dienst, der in den VPN-Tunnel wandert (oder wieder heraus), ändert seine Adresse
-(`radarr:7878` wird zu `gluetun:7878`). Was schon in einem anderen Dienst eingetragen ist, ändert
+(`radarr:7878` wird zu `gluetun:7878`, in der Sicht eines Dienstes im Tunnel zu `localhost:7878`). Was schon in einem anderen Dienst eingetragen ist, ändert
 `arr` nicht: `arr connect` sagt dann „schon eingetragen (dort steht radarr:7878, jetzt wäre es
 gluetun:7878)“ und legt nichts doppelt an. Die Adresse änderst du dann im Dienst selbst (in
 Prowlarr unter Einstellungen → Apps, in Radarr unter Einstellungen → Download-Clients). Liegen zwei

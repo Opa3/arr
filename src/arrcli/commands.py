@@ -354,9 +354,8 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
     if "flaresolverr" in names and "prowlarr" in services:
         url = peer_url(state, "prowlarr", "flaresolverr")
         notes.append(
-            f"FlareSolverr: in Prowlarr unter Einstellungen > Indexer einen Proxy vom Typ "
-            f"FlareSolverr anlegen (Adresse {url}, ein Tag wie „flaresolverr“) und den Tag den "
-            "Indexern geben, die ihn brauchen."
+            f"FlareSolverr: `arr connect` legt in Prowlarr den Proxy an (Adresse {url}, Tag "
+            "„flaresolverr“); den Tag gibst du in Prowlarr den Indexern, die ihn brauchen."
             if url
             else "FlareSolverr läuft nicht im selben Netz wie Prowlarr (das eine im VPN, das "
             "andere nicht). Beide zusammen: `arr vpn add flaresolverr` oder "
@@ -372,7 +371,8 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
     if "homarr" in names:
         notes.append(
             f"Homarr (http://{ip}:{SERVICES['homarr'].published_port}): Konto anlegen und die "
-            "Dienste als Kacheln eintragen (die Adressen: arr urls)."
+            "Dienste als Kacheln eintragen (die Adressen: `arr urls`, und `arr connect --list` "
+            "für die im Docker-Netz)."
         )
     if "dockhand" in names:
         notes.append(

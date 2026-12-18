@@ -83,15 +83,19 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   Proxy, Einstellungen und
   Geheimnisse, eigene Dienste, was nach der Installation von Hand bleibt, aktualisieren, sichern,
   Fehlersuche
-- [Dienste verbinden](docs/verbinden.md): für AudioARR und Filmarr: woher `arr` die Schlüssel
-  nimmt, und wie du ein vorhandenes YAMS anbindest (`arr connect --config-root /opt/yams/config`)
+- [Dienste verbinden](docs/verbinden.md): `arr connect` trägt die Dienste ineinander ein (Radarr,
+  Sonarr, Prowlarr, Download-Clients, Bazarr, Seerr, FlareSolverr) und in AudioARR und Filmarr;
+  alle oder einzelne (`arr connect radarr`, `arr connect qbittorrent --in radarr`), die Adressen für
+  das, was von Hand bleibt (`arr connect --list`, in der Oberfläche `c`), und wie du ein vorhandenes
+  YAMS anbindest (`arr connect --config-root /opt/yams/config`)
 - [Entwicklung](docs/entwicklung.md): Aufbau, Tests, was noch nicht an einem echten Server lief
 
 ## Stand
 
 Gebaut und getestet gegen Nachbauten der Apps und `docker compose config` für jede
 Paket-Kombination (Python 3.9 bis 3.13). **Noch nicht an einem echten Server probiert**: das ist
-der Probebetrieb. Nicht enthalten: die Verknüpfung der Dienste untereinander (Radarr und Sonarr mit
-Prowlarr und qBittorrent), Jellyfins Einrichtungsassistent, Audiobookshelfs Root-Konto.
+der Probebetrieb; das gilt auch für die Verbindungen der Dienste untereinander (gegen die
+veröffentlichte Schnittstelle gebaut, mit Attrappen getestet). Nicht enthalten: Jellyfins
+Einrichtungsassistent, Audiobookshelfs Root-Konto, Indexer in Prowlarr.
 
 MIT-Lizenz, siehe [LICENSE](LICENSE).
