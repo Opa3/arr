@@ -172,7 +172,7 @@ Server einbindet, zum Beispiel unter `/srv/media`:
 
 - bei `arr install`: auf die Frage „Liegen die Medien auf einem NAS?“ mit `j` antworten (sie kommt
   nur, wenn du den Medienordner nicht schon mit `--media-dir` genannt hast);
-- später, oder mit einem schon eingerichteten `arr`: `sudo arr nas` (in der Oberfläche: `n`).
+- später, oder mit einem schon eingerichteten `arr`: `sudo arr nas`.
 
 **Vorher am NAS** (das kann `arr` nicht für dich):
 

@@ -1024,9 +1024,3 @@ def test_the_help_lists_arr_nas(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         main(["--help"])
     assert "arr nas" in capsys.readouterr().out
-
-
-def test_the_screen_has_a_key_for_the_assistant() -> None:
-    from arrcli import tui
-
-    assert ("n", "NAS") in tui.HINTS

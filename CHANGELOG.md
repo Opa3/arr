@@ -10,7 +10,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   dem Server einbindet, zum Beispiel unter `/srv/media`. `arr install` fragt „Liegen die Medien auf
   einem NAS?“ (ohne Frage: `--nas nfs://192.168.1.10/volume1/media` oder `--nas smb://nas/medien`,
   dazu `--nas-user`, `--nas-options`, `--nas-docker-wait`; das SMB-Passwort nur über
-  `ARR_NAS_PASSWORD`), in der Oberfläche öffnet `n` ihn.
+  `ARR_NAS_PASSWORD`).
   - Er fragt Protokoll, Adresse (und prüft, ob das NAS antwortet), listet die Freigaben des NAS
     (`showmount`, `smbclient`, wenn da) und installiert auf Wunsch `nfs-common` / `cifs-utils`.
   - Er bindet **zur Probe** ein, mit genau den Optionen der späteren fstab-Zeile, und schreibt erst

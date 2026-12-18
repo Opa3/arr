@@ -712,18 +712,3 @@ def test_the_vpn_key_is_in_the_hints(with_vpn: Context) -> None:
     app, screen = make(with_vpn)
     app.draw()
     assert "v VPN" in screen.text()
-
-
-def test_the_nas_key_opens_the_assistant_in_the_plain_terminal(
-    installed: Context, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from arrcli import nascli
-
-    seen: List[Any] = []
-    monkeypatch.setattr(nascli, "cmd_nas", lambda ctx, a: seen.append(a.action) or 0)
-    monkeypatch.setattr("builtins.input", lambda prompt="": "")
-    app, screen = make(installed)
-    app.handle("n")
-    assert seen == [None] and screen.outside_runs == 1  # no action: status, or the assistant
-    app.draw()
-    assert "n NAS" in screen.text()
