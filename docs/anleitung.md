@@ -179,6 +179,14 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `mam` | Mousehole | hält die Adresse bei MyAnonamouse aktuell; braucht `audiobooks` |
 | `websearch` | SearXNG | Websuche für die KI-Hilfen von AudioARR; braucht `audioarr` |
 | `proxy` | Caddy | Reverse Proxy: die Apps unter eigenen Namen mit HTTPS; braucht eine Domain und die Ports 80 und 443, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
+| `newt` | Newt | verbindet den Server mit deinem Pangolin, ohne offene Ports; erreicht nur, was du freigibst, siehe [Pangolin (Newt)](#pangolin-newt) |
+| `flaresolverr` | FlareSolverr | löst Cloudflare-Prüfungen für Indexer in Prowlarr; läuft im VPN, wenn Prowlarr dort läuft; braucht `audiobooks`, `movies` oder `series` |
+| `qui` | qui | eine zweite Oberfläche für qBittorrent; braucht `audiobooks`, `movies` oder `series` |
+| `homarr` | Homarr | Startseite mit Kacheln für alle Dienste |
+| `dockhand` | Dockhand | Container, Images und Stacks im Browser verwalten; **bekommt den Docker-Zugang**, siehe [Zusatzdienste](#zusatzdienste) |
+| `beszel` | Beszel-Agent | meldet CPU, RAM, Platten und Container dieses Servers an einen Beszel-Hub, der woanders läuft |
+| `autoheal` | Autoheal | startet Container neu, deren Healthcheck fehlschlägt; **bekommt den Docker-Zugang** |
+| `watchtower` | Watchtower | lädt nachts neue Images und startet die Container damit neu, außer AudioARR, Filmarr und gluetun; **bekommt den Docker-Zugang** |
 
 Einzelne Dienste weglassen: `--without filmarr` beim Installieren, später `arr remove filmarr`.
 Einen einzelnen Dienst dazunehmen geht auch: `arr add sabnzbd`. `arr packages` und `arr services`
@@ -195,7 +203,10 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 | Sonarr | 8989 | Seerr | 5055 |
 | Bazarr | 6767 | Mousehole | 5010 |
 | Radarr 4K | 7879 | Sonarr 4K | 8990 |
-| SearXNG | (nur intern) | | |
+| SearXNG | (nur intern) | FlareSolverr | 8191 |
+| qui | 7476 | Homarr | 7575 |
+| Dockhand | 3000 | Beszel-Agent | 45876 |
+| Newt, Autoheal, Watchtower | (keiner) | | |
 
 Mit einer Domain kommen die Namen dazu (`jellyfin.media.example.com`, siehe
 [Domain und Reverse Proxy](#6-domain-und-reverse-proxy)); `arr urls` zeigt beides.
@@ -232,6 +243,47 @@ Dazunehmen noch einmal):
 `arr connect` trägt die 4K-Instanzen **nicht** in AudioARR und Filmarr ein, und Bazarr hat in seinen
 Einstellungen nur Platz für ein Radarr und ein Sonarr: sie kennen jeweils nur das normale.
 
+### Zusatzdienste
+
+Alles hier gibt es nur, wenn du es dazunimmst (`arr add NAME`, `--packages …` bei der Installation
+oder die Taste `p` in der Oberfläche). Bazarr für Untertitel gehört schon zu `movies` und `series`.
+
+- **FlareSolverr** (`:8191`) löst Cloudflare-Prüfungen für Indexer. Es läuft im VPN, wenn Prowlarr
+  dort läuft (das Cookie gilt nur für die Adresse, von der es geholt wurde). In Prowlarr unter
+  Settings → Indexers einen Tag und einen Proxy vom Typ FlareSolverr mit `http://flaresolverr:8191`
+  (im VPN: `http://gluetun:8191`) anlegen und den Tag an die Indexer hängen; das macht `arr` nicht.
+  `arr add flaresolverr` sagt es noch einmal.
+- **qui** (`:7476`) ist eine zweite Oberfläche für qBittorrent; qBittorrent selbst bleibt, wie es
+  ist. Beim ersten Öffnen legt man sofort das Konto an. Als qBittorrent-Adresse `http://qbittorrent:8081`
+  (im VPN `http://gluetun:8081`) und den Zugang aus `arr credentials`.
+- **Homarr** (`:7575`) ist die Startseite mit Kacheln. Beim ersten Öffnen das Konto anlegen; die
+  Kacheln trägt man dort selbst ein (`arr urls` zeigt die Adressen). Der Schlüssel zum Verschlüsseln
+  (`HOMARR_SECRET_KEY`) steht in `.env`; `arr` erzeugt ihn. Homarr bekommt keinen Docker-Zugang.
+- **Beszel-Agent** meldet den Server an einen Beszel-Hub, **der Hub läuft woanders** (oder neben
+  `arr` als eigener Dienst in `compose.custom.yaml`). Der Agent hört auf Port 45876 im
+  Host-Netz. Beim Installieren fragt `arr` nach dem öffentlichen Schlüssel des Hubs
+  (`BESZEL_KEY`, Hub → Add System); `BESZEL_HUB_URL` und `BESZEL_TOKEN` sind nur nötig, wenn der
+  Agent sich beim Hub melden soll statt umgekehrt. Ohne Schlüssel startet er nicht.
+- **Dockhand** (`:3000`) verwaltet Container, Images und Stacks im Browser. **Beim ersten Öffnen ist
+  die Anmeldung aus**, bis das erste Konto angelegt ist: sofort tun, und den Port nicht ins Netz
+  stellen.
+- **Autoheal** startet Container neu, deren Healthcheck fehlschlägt. Es beobachtet nur Container
+  mit dem Etikett `autoheal=true` (das setzt `arr`) und nur solche, die einen Healthcheck haben:
+  AudioARR, Filmarr, Seerr und SearXNG haben einen, bei den anderen Images hängt es vom Image ab.
+  gluetun lässt `arr` aus, es heilt sich selbst und ein Neustart würde die Dienste im Tunnel
+  verwaisen.
+- **Watchtower** lädt nachts (Vorgabe 4:17 Uhr, `WATCHTOWER_SCHEDULE` in `.env`) neue Images und
+  startet die Container damit neu. `arr` benutzt die gepflegte Abspaltung
+  `ghcr.io/nicholas-fedor/watchtower` (das Original läuft mit neuen Docker-Versionen nicht mehr
+  zuverlässig) und setzt bei jedem Dienst ein Etikett: **ausgenommen sind AudioARR und Filmarr**
+  (ihre Version steht fest in `.env`, `arr update --audioarr X.Y.Z`) **und gluetun** (die Dienste
+  im Tunnel hängen an seinem Netz). Eigene Dienste in `compose.custom.yaml` bleiben unberührt.
+
+**Docker-Zugang.** Dockhand, Autoheal, Watchtower und der Beszel-Agent bekommen den Docker-Socket
+(`/var/run/docker.sock`, der Beszel-Agent nur lesend). Wer ihn hat, kann Container starten und über
+einen neuen Container den ganzen Server übernehmen. `arr` sagt das bei der Installation und beim
+Dazunehmen und fragt nach; mit `-y` entfällt die Frage. Hinter eine Anmeldung gehören sie alle.
+
 ## 4. Befehle
 
 | Befehl | Was er tut |
@@ -250,6 +302,7 @@ Einstellungen nur Platz für ein Radarr und ein Sonarr: sie kennen jeweils nur d
 | `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#9-einstellungen-und-geheimnisse) |
 | `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, `add`, `remove`, `providers`, siehe [VPN](#5-vpn-und-myanonamouse) |
 | `arr proxy …` | Domain und Reverse Proxy: `status`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
+| `arr newt …` | Pangolin-Verbindung: `status`, `allow DIENST`, `deny DIENST`, siehe [Pangolin (Newt)](#pangolin-newt) |
 | `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#8-eigene-dienste) |
 | `arr connect …` | API-Keys in AudioARR und Filmarr eintragen, siehe [verbinden.md](verbinden.md) |
 | `arr credentials [--show-keys]` | die Zugänge, die `arr` angelegt hat |
@@ -627,6 +680,61 @@ Alles hier ist nur gegen die erzeugten Dateien getestet (die Caddyfile mit dem e
 geprüft, `docker compose config` für jede Kombination), **noch nicht mit einem echten Zertifikat
 und einem echten Namen**.
 
+### Pangolin (Newt)
+
+[Pangolin](https://github.com/fosrl/pangolin) macht Dienste von außen erreichbar, **ohne dass auf
+dem Server Ports offen sind**: Pangolin läuft auf einem Server im Netz (eigener oder
+Pangolin Cloud), und **Newt** auf deinem Server baut die Verbindung dorthin auf. Pangolin sagt Newt
+dann „öffne eine Verbindung zu `jellyfin:8096`“, und Newt tut es. Was Newt erreichen kann, kann also
+auch jeder erreichen, der dein Pangolin-Konto oder das Newt-Secret hat. Darum hält `arr` es klein:
+
+- Newt läuft in einem **eigenen Docker-Netz `arr_edge`** und in keinem anderen.
+- In dieses Netz kommen **nur die Dienste, die du freigibst**. Vorgabe: die Dienste für Leute
+  (Jellyfin, Seerr, Audiobookshelf, AudioARR, Filmarr, soweit installiert). Radarr, Sonarr,
+  Prowlarr, qBittorrent, Dockhand und Co. sind für Newt nicht erreichbar, bis du sie freigibst.
+- Newt bekommt **keinen Docker-Zugang, kein Host-Netz, keine Rechte und keine Ports**
+  (`cap_drop: ALL`, `no-new-privileges`).
+
+```bash
+sudo ./install.sh -y --packages movies,requests,newt \
+     --newt-endpoint https://pangolin.example.com --newt-id ABC123 \
+     --newt-services jellyfin,seerr            # das Secret: ARR_NEWT_SECRET in der Umgebung
+```
+
+`arr install` fragt nach der Adresse von Pangolin (Vorgabe `https://app.pangolin.net`), der **ID**
+und dem **Secret** der Site (in Pangolin: Sites → Site anlegen → Newt) und danach, was Newt
+erreichen darf. Das Secret kommt nie in die Befehlszeile: Eingabe ohne Anzeige oder `ARR_NEWT_SECRET` in
+der Umgebung; `arr` schreibt es in `.env` (`0600`), dort ändert es `arr config set NEWT_SECRET`.
+Nachträglich:
+
+| Befehl | Was er tut |
+|---|---|
+| `arr newt` oder `arr newt status` | Adresse von Pangolin, ID, ob Newt läuft, die Dienste mit der Adresse für Pangolin (`http://jellyfin:8096`), was nicht erreichbar ist, Warnungen |
+| `arr newt allow DIENST …` | einen Dienst freigeben (Verwaltungswerkzeuge nur nach Rückfrage, mit `-y` ohne) |
+| `arr newt deny DIENST …` | die Freigabe zurücknehmen |
+
+`allow` und `deny` schreiben die Dateien neu und übernehmen es sofort; `--no-apply` schreibt nur.
+Dienste, die später mit `arr add` kommen und für Leute gedacht sind, werden mit freigegeben.
+
+In Pangolin legst du dann pro Dienst eine **Ressource** an: Ziel ist die Site mit diesem Newt,
+Methode `http`, als Adresse und Port die Zeile aus `arr newt status`. Der Port ist der im
+Container, nicht der auf dem Server veröffentlichte. **Anmeldung für die Ressource einschalten**
+(Pangolin hat eine eigene), vor allem bei Verwaltungswerkzeugen: viele Dienste lassen Zugriffe aus
+dem „lokalen Netz“ ohne Anmeldung zu, und für sie kommt Newt aus dem lokalen Netz.
+
+**Dienste im VPN-Tunnel:** gibst du einen Dienst frei, der im VPN läuft, tritt gluetun dem Netz
+`arr_edge` bei, und Newt erreicht ihn unter `gluetun:<Port>`. Weil sich alle Dienste im Tunnel eine
+Adresse teilen, erreicht Newt dann **alles**, was im Tunnel läuft. `arr newt status` warnt davor;
+besser den Dienst aus dem Tunnel nehmen (`arr vpn remove NAME`).
+
+**Was `arr_edge` nicht verhindert:** Newt darf ins Internet, ins Heimnetz und an die Ports, die der
+Server selbst veröffentlicht (über die Adresse des Docker-Hosts). Das zu sperren ist eine Regel
+in der Firewall des Servers; `arr` schreibt keine.
+
+Nicht probiert gegen ein echtes Pangolin: die Verbindung selbst, `cap_drop: ALL` beim Image
+`fosrl/newt`, und dass Newt `gluetun:<Port>` durch gluetuns Firewall erreicht
+([Entwicklung](entwicklung.md)).
+
 ## 7. Nach der Installation: was von Hand bleibt
 
 `arr` richtet die Dienste ein (und verbindet **AudioARR und Filmarr** mit ihnen, wenn sie dabei
@@ -790,6 +898,10 @@ YAMS und sichert vorher beides.
 | gluetun kommt nicht hoch (`unhealthy`) | `arr vpn logs`: meistens stimmen Anbieter, Schlüssel oder Adresse nicht. `arr config set WIREGUARD_PRIVATE_KEY`, `arr vpn set --provider …`, dann `arr config apply`. |
 | Mousehole lässt sich im Browser nicht öffnen oder sagt, der Host sei nicht erlaubt | der Name oder die IP, mit der du es aufrufst, steht nicht in `MOUSEHOLE_ALLOWED_HOSTS`: `arr config set MOUSEHOLE_ALLOWED_HOSTS "localhost,…"`, `arr config apply`. Das Passwort zeigt `arr credentials`. |
 | Mousehole meldet, MAM kenne die Sitzung nicht | der MAM-Cookie fehlt oder gehört zu einer anderen Adresse: bei MAM eine neue Sitzung für die Adresse im Tunnel anlegen (`arr vpn status` zeigt sie) und den Cookie in Mousehole eintragen. |
+| Newt meldet sich nicht bei Pangolin (`arr logs newt`) | ID oder Secret stimmen nicht (`arr config set NEWT_SECRET`, dann `arr config apply`), oder die Adresse von Pangolin (`PANGOLIN_ENDPOINT`) ist falsch. Newt braucht nur ausgehende Verbindungen. |
+| Pangolin zeigt eine Ressource, aber die Seite lädt nicht | der Dienst ist für Newt nicht freigegeben (`arr newt status` zeigt, was Newt erreicht), oder in Pangolin steht der Port von der Serverseite statt des Ports im Container (Zeile aus `arr newt status` nehmen). |
+| Autoheal startet nichts neu, obwohl ein Dienst hängt | Autoheal sieht nur Container mit Healthcheck. `docker inspect --format '{{.State.Health.Status}}' NAME` zeigt, ob der Container einen hat; ohne Healthcheck bleibt er unberührt. |
+| Dockhand, qui oder Homarr lassen jeden herein | beim ersten Öffnen ist die Anmeldung aus, bis das erste Konto angelegt ist. Sofort anlegen und den Port nicht ins Netz stellen. |
 | `arr self-update` scheitert beim Holen | ist `arr` bei dir ein privater Fork: `GITHUB_TOKEN` (Leserecht) in der Umgebung, oder `get.sh` noch einmal ausführen. Sonst: Netz und lokale Änderungen im Ordner von `arr` prüfen. |
 | Nichts geht, weil `.env` kaputt ist | `arr config regenerate` meldet, was fehlt. Eine Sicherung davon liegt in jeder `arr backup`-Datei. |
 

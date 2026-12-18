@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import time
 from pathlib import Path
@@ -13,10 +14,14 @@ from arrcli.catalog import (
     CADDY,
     DEFAULT_TUNNEL,
     GLUETUN,
+    NEWT,
     PACKAGES,
     SERVICES,
+    Setting,
+    all_settings,
     resolve_package_names,
     service_titles,
+    settings_of,
     tunnel_capable,
 )
 from arrcli.config import State
@@ -293,12 +298,93 @@ def check_vpn(state: State, env: Dict[str, str]) -> None:
         raise UserError(problem)
 
 
+# --- values the services ask for -------------------------------------------------------------
+
+
+def check_setting(setting: Setting, value: str) -> str:
+    """The value as it is kept, or ``UserError`` if it cannot be right for this setting."""
+    if any(ch in value for ch in "\n\r\0"):
+        raise UserError(f"{setting.env}: in einem Wert darf kein Zeilenumbruch stehen.")
+    if setting.kind == "url":
+        scheme, _, rest = value.partition("://")
+        if scheme.lower() not in ("http", "https") or not rest or " " in value:
+            raise UserError(
+                f"{setting.env}: „{value}“ ist keine Adresse wie https://pangolin.example.com."
+            )
+        return value.rstrip("/")
+    return value.strip()
+
+
+def check_known_setting(name: str, value: str) -> str:
+    """``check_setting`` for a name from ``.env``; other names pass unchanged."""
+    setting = all_settings().get(name)
+    return check_setting(setting, value) if setting else value
+
+
+def given_settings(args: argparse.Namespace) -> Dict[str, str]:
+    """The values handed over as options of ``arr install`` (``--newt-id``), by name in ``.env``."""
+    found: Dict[str, str] = {}
+    for setting in all_settings().values():
+        if setting.option:
+            value = getattr(args, "opt_" + setting.option.replace("-", "_"), None)
+            if value:
+                found[setting.env] = value
+    return found
+
+
+def ask_settings(
+    ctx: Context, state: State, env: Dict[str, str], given: Optional[Dict[str, str]] = None
+) -> None:
+    """Fill in what the installed services need: a value handed over (option, or the variable
+    ``ARR_<NAME>``; a secret only the variable), else asked for with a terminal (a secret without
+    echo). What is in ``.env`` already stays. Raises ``UserError`` naming what is still missing."""
+    console = ctx.console
+    given = given or {}
+    for setting in settings_of(state.services()):
+        if env.get(setting.env):
+            continue
+        value = given.get(setting.env) or os.environ.get(setting.argument_env, "")
+        if not value and console.interactive:
+            if setting.hint:
+                console.dim(f"  {setting.hint}")
+            value = console.ask(setting.label, setting.default, secret=setting.hidden)
+        if value:
+            env[setting.env] = check_setting(setting, value)
+    missing = prepare.settings_missing(state, env)
+    if missing:
+        options = {s.env: s for s in settings_of(state.services())}
+        hand_over = [
+            (f"--{options[n].option} oder " if options[n].option else "") + options[n].argument_env
+            for n in missing
+        ]
+        raise UserError(
+            f"Es fehlt: {', '.join(missing)}. Im Terminal wird danach gefragt; ohne Terminal "
+            f"übergeben ({'; '.join(hand_over)}) oder später `arr config set NAME` und "
+            "`arr config apply`."
+        )
+
+
+def check_settings(state: State, env: Dict[str, str]) -> None:
+    """Stop before the start if a service lacks a value it cannot start without."""
+    missing = prepare.settings_missing(state, env)
+    if missing:
+        raise UserError(
+            f"Es fehlt: {', '.join(missing)}. Eintragen mit `arr config set NAME` (Geheimnisse "
+            "fragt es ohne Echo), danach `arr config apply`."
+        )
+
+
 # --- what goes through the VPN ---------------------------------------------------------------
 
 ALL_WORDS = ("all", "alle", "alles")
 NOT_IN_TUNNEL = {
     GLUETUN: "er ist der Tunnel selbst",
     CADDY: "er braucht die Ports 80 und 443 des Servers",
+    NEWT: "er muss Pangolin direkt erreichen und lebt in seinem eigenen Netz",
+    "autoheal": "er braucht nur den Docker-Zugang, kein Netz",
+    "beszel-agent": "er braucht das Netz des Servers selbst",
+    "watchtower": "es holt die Images direkt aus den Registern",
+    "dockhand": "er verwaltet Docker auf dem Server, er lädt nichts",
 }
 
 

@@ -50,6 +50,11 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `mam` | Mousehole: hält die Adresse bei MyAnonamouse aktuell (braucht `audiobooks`) |
 | `websearch` | SearXNG für die KI-Hilfen von AudioARR (braucht `audioarr`) |
 | `proxy` | Caddy: die Apps unter eigenen Namen mit HTTPS (braucht eine Domain, Ports 80 und 443) |
+| `newt` | Newt: verbindet den Server mit deinem Pangolin, ohne offene Ports; erreicht nur die Dienste, die du freigibst (`arr newt`) |
+| `flaresolverr` | FlareSolverr: löst Cloudflare-Prüfungen für Indexer in Prowlarr |
+| `qui` | qui: eine zweite Oberfläche für qBittorrent |
+| `homarr` | Homarr: Startseite mit Kacheln für alle Dienste |
+| `dockhand`, `beszel`, `autoheal`, `watchtower` | Dockhand (Container im Browser), Beszel-Agent (meldet den Server an einen Hub), Autoheal (startet kranke Container neu), Watchtower (lädt nachts neue Images, außer für AudioARR, Filmarr und gluetun). **Diese vier bekommen den Docker-Zugang**, siehe die [Anleitung](docs/anleitung.md#zusatzdienste) |
 
 Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media-dir /srv/media`.
 
@@ -57,7 +62,7 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 
 `tui` (auch: `arr` allein), `install`, `start`, `stop`, `restart`, `status`, `logs`, `pull`,
 `update`, `add`, `remove`, `config`, `connect`, `credentials`, `backup`, `urls`, `destroy`,
-`self-update`, dazu vier, die etwas verwalten:
+`self-update`, dazu fünf, die etwas verwalten:
 
 - `arr vpn status | check | start | stop | restart | logs | config | set | add | remove | providers`:
   das VPN betreiben, die aktuelle Einstellung von gluetun sehen und wählen, welche Dienste durch das
@@ -66,6 +71,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   `arr` oder dein eigener)
 - `arr config list | get | set | unset | apply`: alle Einstellungen und Geheimnisse an einem Ort
   (`.env`), Geheimnisse nie in der Befehlszeile
+- `arr newt status | allow | deny`: was Newt (Pangolin) erreichen darf; vorgegeben nur die Dienste für
+  Leute, in einem eigenen Docker-Netz
 - `arr custom list | edit | example`: eigene Dienste in `compose.custom.yaml`
 
 `arr --help` zeigt sie mit Beispielen.

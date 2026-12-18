@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from arrcli import envfile
-from arrcli.catalog import CADDY, DEFAULT_TUNNEL, GLUETUN, SERVICES, Selection
+from arrcli.catalog import CADDY, DEFAULT_TUNNEL, GLUETUN, NEWT, SERVICES, Selection
 from arrcli.ui import UserError
 
 DEFAULT_HOME = "/opt/arr"
@@ -39,14 +39,22 @@ ENV_SECTIONS = [
         "MOUSEHOLE_ALLOWED_HOSTS", "MOUSEHOLE_AUTH_PASSWORD"]),
     ("Domain and reverse proxy (arr proxy): base name, certificates, e-mail for Let's Encrypt", [
         "ARR_DOMAIN", "ARR_PROXY_TLS", "ARR_PROXY_EMAIL"]),
+    ("Pangolin (Newt): address of your Pangolin, ID and secret of the site (arr newt)", [
+        "PANGOLIN_ENDPOINT", "NEWT_ID", "NEWT_SECRET"]),
+    ("Beszel agent: public key of the hub, and if the agent calls the hub its address, token", [
+        "BESZEL_KEY", "BESZEL_HUB_URL", "BESZEL_TOKEN"]),
+    ("Homarr: key that protects the logins it stores", ["HOMARR_SECRET_KEY"]),
+    ("Watchtower: when it looks for new images (cron with seconds in front)", [
+        "WATCHTOWER_SCHEDULE"]),
 ]  # fmt: skip
 
 # Values that must not appear on a command line or in output: the words below in a name, plus
 # a few names that hold a login without saying so.
 SECRET_WORDS = ("KEY", "PASSWORD", "SECRET", "TOKEN")
 SECRET_NAMES = {"OPENVPN_USER"}
-PUBLIC_NAMES = {"WIREGUARD_PUBLIC_KEY"}
-"""Names with KEY in them that are not secret: the server's public key."""
+PUBLIC_NAMES = {"WIREGUARD_PUBLIC_KEY", "BESZEL_KEY"}
+"""Names with KEY in them that are not secret: the public keys of a VPN server and of a Beszel
+hub."""
 
 
 def is_secret(name: str) -> bool:
@@ -80,6 +88,9 @@ class State:
     """Services that are offered under their own name (``<service>.<domain>``)."""
     proxy_hosts: Dict[str, str] = field(default_factory=dict)
     """Names that differ from ``<service>.<domain>``."""
+    newt_services: List[str] = field(default_factory=list)
+    """Services that Newt may reach: they join the network ``arr_edge``, Newt is in nothing
+    else."""
 
     def selection(self) -> Selection:
         return Selection(list(self.packages), list(self.services_on), list(self.services_off))
@@ -117,6 +128,22 @@ class State:
             self.vpn_services = self.tunnelled()
             self.vpn_all = False
         self.vpn_services = [n for n in self.vpn_services if n not in names]
+
+    @property
+    def newt(self) -> bool:
+        return NEWT in self.services()
+
+    def newt_reach(self) -> List[str]:
+        """What Newt can really reach: installed, let in, with a web interface (none without
+        Newt)."""
+        if not self.newt:
+            return []
+        return [n for n in self.services() if n in self.newt_services and SERVICES[n].port]
+
+    def edge_through_gluetun(self) -> bool:
+        """A service that Newt may reach runs in the tunnel: gluetun has to join ``arr_edge``,
+        and with it Newt reaches everything else in the tunnel too (one address for all)."""
+        return bool(set(self.newt_reach()) & set(self.tunnelled()))
 
     @property
     def proxy(self) -> str:

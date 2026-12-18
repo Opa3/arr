@@ -215,6 +215,7 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
         state, env = ctx.home.load_state(), ctx.home.env()
         if state.vpn_enabled:
             install.check_vpn(state, env)
+        install.check_settings(state, env)
     if action in ("stop", "restart"):
         docker.compose("stop", *names, capture=True)
     if action in ("start", "restart"):
