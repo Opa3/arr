@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import argparse
 import threading
-from typing import Any, Callable, Dict, List, Optional, Tuple
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 
@@ -36,7 +37,7 @@ class FakeScreen:
         self.rows: List[List[str]] = []
         self.styles: List[List[str]] = []
         self.refreshed = 0
-        self.outside_runs = 0
+        self.app: Optional[tui.App] = None
         self.clear()
 
     def size(self) -> Tuple[int, int]:
@@ -57,12 +58,14 @@ class FakeScreen:
         self.refreshed += 1
 
     def key(self, timeout_ms: int) -> Optional[str]:
+        # A change in the background: until it is over or asks something, nobody presses a key.
+        job = self.app.job if self.app is not None else None
+        run = getattr(job, "run", None)
+        if job is not None and run is not None and not job.done and run.waiting() is None:
+            time.sleep(0.005)
+            return None  # nobody presses a key while there is nothing to look at but a bar
         assert self.keys, "the test gave no more keys, but the program asked for one"
         return self.keys.pop(0)
-
-    def outside(self, func: Callable[[], None]) -> None:
-        self.outside_runs += 1
-        func()
 
     def line(self, y: int) -> str:
         return "".join(self.rows[y]).rstrip()
@@ -84,6 +87,8 @@ class StubDocker:
         self.compose_error = ""
         self.log_text = ""
         self.gate: Optional[threading.Event] = None  # while it is closed, compose waits
+        self.sink: Optional[Any] = None
+        self.output: Dict[str, List[str]] = {}  # compose command -> the lines it prints
 
     def ps_text(self) -> str:
         return self.ps
@@ -95,9 +100,21 @@ class StubDocker:
         if self.gate is not None:
             assert self.gate.wait(5), "the test never opened the gate"
         self.compose_calls.append((args, capture))
+        if self.sink is not None and not capture:
+            self.sink.begin(list(args))
+            for text in self.output.get(args[0], []):
+                self.sink.line(text)
+            self.sink.end(not self.compose_error)
         if self.compose_error:
             raise UserError(self.compose_error)
         return ""
+
+    def with_sink(self, sink: Any) -> StubDocker:
+        self.sink = sink
+        return self
+
+    def login_needed(self, image: str) -> bool:
+        return False
 
     def logs(self, container: str, tail: int = 400) -> str:
         return self.log_text
@@ -127,7 +144,8 @@ def make(ctx: Context, keys: Optional[List[str]] = None, **size: int) -> Tuple[t
     screen = FakeScreen(keys, **size)
     mon = monitor.Monitor(ctx.docker)
     mon.poll_once()
-    app = tui.App(ctx, screen, mon, shell_ctx=ctx, host_ip="192.0.2.5")
+    app = tui.App(ctx, screen, mon, host_ip="192.0.2.5")
+    screen.app = app
     return app, screen
 
 
@@ -411,86 +429,358 @@ def test_a_service_without_container_has_no_logs(installed: Context) -> None:
     assert "keinen Container" in app.message[0] and app.message[1] == "bad"
 
 
-# --- packages: the second Radarr and Sonarr for 4K -----------------------------------
+# --- packages: tick with the space bar, apply with Enter ------------------------------------
 
 
-def packages_keys_to(name: str) -> List[str]:
+def move(start: str, name: str) -> List[str]:
+    """The keys that move the cursor of the package list from ``start`` to ``name``."""
     from arrcli.catalog import PACKAGES
 
-    return ["DOWN"] * list(PACKAGES).index(name) + ["ENTER"]
+    step = list(PACKAGES).index(name) - list(PACKAGES).index(start)
+    return ["DOWN"] * step if step >= 0 else ["UP"] * -step
 
 
-def test_a_package_that_needs_another_says_so_and_runs_nothing(
+def go_to(name: str) -> List[str]:
+    """The same from the top of the list."""
+    return move("audiobooks", name)
+
+
+class Commands:
+    """Stand-ins for ``arr add`` and ``arr remove``: they write down what they were asked for and
+    change the installation like the real ones."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, docker: Optional[StubDocker] = None):
+        self.added: List[List[str]] = []
+        self.removed: List[List[str]] = []
+        self.docker = docker
+        monkeypatch.setattr(commands, "cmd_add", self.add)
+        monkeypatch.setattr(commands, "cmd_remove", self.remove)
+
+    def add(self, context: Context, a: argparse.Namespace) -> int:
+        self.added.append(a.names)
+        state = context.home.load_state()
+        state.packages += a.names
+        context.home.save_state(state)
+        if self.docker is not None and "movies4k" in a.names:
+            self.docker.ps += "radarr4k|running|Up 2 seconds\n"
+        return 0
+
+    def remove(self, context: Context, a: argparse.Namespace) -> int:
+        self.removed.append(a.names)
+        state = context.home.load_state()
+        state.packages = [p for p in state.packages if p not in a.names]
+        context.home.save_state(state)
+        return 0
+
+
+def frames(screen: FakeScreen) -> List[str]:
+    """Every picture the screen is asked to show from now on."""
+    seen: List[str] = []
+    original = screen.refresh
+    screen.refresh = lambda: (seen.append(screen.text()), original())[1]  # type: ignore[method-assign]
+    return seen
+
+
+def test_a_package_that_needs_another_cannot_be_ticked(
     installed: Context, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: List[Any] = []
-    monkeypatch.setattr(commands, "cmd_add", lambda ctx, a: seen.append(a.names) or 0)
+    done = Commands(monkeypatch)
     # series4k needs series, which is not installed
-    app, screen = make(installed, keys=[*packages_keys_to("series4k"), "q"])
+    app, screen = make(installed, keys=[*go_to("series4k"), " ", "q"])
+    seen = frames(screen)
     app.packages()
-    assert seen == [] and screen.outside_runs == 0
+    assert done.added == [] and done.removed == [] and app.job is None
     assert app.message[0] == "„Serien in 4K“ braucht Serien." and app.message[1] == "bad"
+    assert "[ ] Serien in 4K" in seen[-1]  # still not ticked
 
 
-def test_the_4k_package_of_installed_media_is_offered_and_added(
+def test_a_package_another_one_needs_cannot_be_unticked(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = Commands(monkeypatch)
+    app, screen = make(installed, keys=[*go_to("movies"), " ", "q"])  # movies4k needs movies
+    seen = frames(screen)
+    app.packages()
+    assert done.removed == []
+    assert app.message[0] == "Filme in 4K braucht Filme. Zuerst dort abwählen."
+    assert "[x] Filme " in seen[-1]
+
+
+def test_series4k_can_be_ticked_together_with_series(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = Commands(monkeypatch)
+    keys = [*go_to("series"), " ", *move("series", "series4k"), " ", "ENTER", "ENTER"]
+    app, _ = make(installed, keys=keys)
+    app.packages()
+    assert done.added == [["series", "series4k"]]
+
+
+def test_the_space_bar_marks_and_the_list_says_what_will_happen(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = Commands(monkeypatch)
+    keys = [*go_to("series"), " ", *move("series", "movies4k"), " ", "q"]  # one on, one off
+    app, screen = make(installed, keys=keys)
+    seen = frames(screen)
+    app.packages()
+    assert done.added == [] and done.removed == []  # nothing runs until Enter
+    text = seen[-1]
+    assert "[x] Serien" in text and "kommt dazu" in text
+    assert "[ ] Filme in 4K" in text and "wird entfernt" in text
+
+
+def test_enter_without_a_change_says_so_and_runs_nothing(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = Commands(monkeypatch)
+    app, _ = make(installed, keys=[*go_to("series"), " ", " ", "ENTER"])  # on, off again
+    app.packages()
+    assert done.added == [] and done.removed == [] and app.job is None
+    assert app.message[0] == "Nichts geändert."
+
+
+def test_enter_adds_the_ticked_package_in_the_background_and_goes_back(
     home: Home, docker: StubDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home.save_state(State(packages=["audiobooks", "movies", "series"]))
     home.save_env({"PUID": "1", "PGID": "1", "TZ": "UTC", "MEDIA_ROOT": "/m"})
     ctx = Context(home, Console(assume_yes=True), docker)  # type: ignore[arg-type]
-    seen: List[Any] = []
-
-    def add(context: Context, a: argparse.Namespace) -> int:
-        seen.append(a.names)
-        state = context.home.load_state()
-        state.packages.append(a.names[0])
-        context.home.save_state(state)
-        docker.ps += "radarr4k|running|Up 2 seconds\n"
-        return 0
-
-    monkeypatch.setattr(commands, "cmd_add", add)
-    monkeypatch.setattr("builtins.input", lambda prompt="": "")
-    app, screen = make(ctx, keys=packages_keys_to("movies4k"))
+    done = Commands(monkeypatch, docker)
+    app, screen = make(ctx, keys=[*go_to("movies4k"), " ", "ENTER", "ENTER"])
+    seen = frames(screen)
     app.packages()
-    assert seen == [["movies4k"]] and screen.outside_runs == 1
+    assert done.added == [["movies4k"]] and done.removed == []
     assert "radarr4k" in app.names and app.selected == "radarr4k"  # the new one is selected
+    assert app.message == ("Pakete angepasst: dazu Filme in 4K.", "ok", app.message[2])
+    assert any("Pakete anpassen: dazu Filme in 4K" in frame for frame in seen)
+    assert app.job is None
 
 
-def test_an_installed_package_is_removed_with_arr_remove(
+def test_several_changes_are_one_add_and_one_remove(
     installed: Context, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    seen: List[Any] = []
-    monkeypatch.setattr(commands, "cmd_remove", lambda ctx, a: seen.append(a.names) or 0)
-    monkeypatch.setattr("builtins.input", lambda prompt="": "")
-    app, _ = make(installed, keys=packages_keys_to("movies4k"))
+    done = Commands(monkeypatch)
+    keys = [
+        *go_to("series"), " ", *move("series", "movies4k"), " ",
+        *move("movies4k", "usenet"), " ", "ENTER", "ENTER",
+    ]  # fmt: skip
+    app, _ = make(installed, keys=keys)
     app.packages()
-    assert seen == [["movies4k"]]
+    assert done.added == [["series", "usenet"]] and done.removed == [["movies4k"]]
+    assert app.message[0] == "Pakete angepasst: dazu Serien, Usenet; weg Filme in 4K."
 
 
 def test_the_package_list_marks_installed_ones_and_what_is_missing(installed: Context) -> None:
     app, screen = make(installed, keys=["q"])
-    seen: List[str] = []
-    original = screen.refresh
-    screen.refresh = lambda: (seen.append(screen.text()), original())[1]  # type: ignore[method-assign]
+    seen = frames(screen)
     app.packages()
     text = seen[-1]
     assert "[x] Filme in 4K" in text and "Radarr 4K" in text
     assert "[ ] Serien in 4K" in text and "(braucht Serien)" in text
+    assert "Leertaste" in text and "Enter übernehmen" in text
 
 
-def test_errors_of_add_are_shown_in_the_plain_terminal_and_wait_for_enter(
-    installed: Context, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_the_screen_stays_and_shows_how_far_the_change_is(
+    installed: Context, docker: StubDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docker.output = {
+        "pull": [
+            " Image lscr.io/linuxserver/sonarr:latest Pulling",
+            " Image ghcr.io/seerr-team/seerr:latest Pulling",
+            " Image lscr.io/linuxserver/sonarr:latest Pulled",
+        ],
+        "up": [" Container sonarr Started", " Container seerr Starting"],
+    }
+
+    def add(context: Context, a: argparse.Namespace) -> int:
+        context.console.say("Kommt dazu: Sonarr, Seerr")
+        context.docker.compose("pull", "sonarr", "seerr")
+        context.docker.compose("up", "-d")
+        context.console.ok("Eingerichtet und gestartet.")
+        return 0
+
+    monkeypatch.setattr(commands, "cmd_add", add)
+    app, screen = make(installed, keys=[*go_to("series"), " ", "ENTER", "ENTER"])
+    seen = frames(screen)
+    app.packages()
+    last = [frame for frame in seen if "Eingerichtet und gestartet." in frame][-1]
+    assert "Pakete anpassen: dazu Serien" in last
+    lines = last.splitlines()
+    assert any(x.startswith(" ✓ Images laden") and x.endswith("2 von 2") for x in lines)
+    assert any(x.startswith(" ✓ Dienste starten") and x.endswith("2 von 2") for x in lines)
+    assert "Kommt dazu: Sonarr, Seerr" in last and "Image lscr.io/linuxserver/sonarr" in last
+    assert "✓ Pakete angepasst: dazu Serien." in last and "Enter zurück" in last
+    # docker output went to the screen, not to the terminal: the compose calls are not captured
+    assert docker.compose_calls == [(("pull", "sonarr", "seerr"), False), (("up", "-d"), False)]
+
+
+def test_a_question_of_the_command_is_asked_on_the_screen(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers: Dict[str, Any] = {}
+
+    def add(context: Context, a: argparse.Namespace) -> int:
+        console = context.console
+        console.say("Welcher VPN-Anbieter?")
+        answers["provider"] = console.ask("Nummer oder Name", "proton")
+        answers["token"] = console.ask("Token", secret=True)
+        answers["sure"] = console.confirm("Sicher?", default=False)
+        answers["many"] = console.choose_many(
+            "Welche Dienste durchs VPN?",
+            [("a", "Alpha", "der erste"), ("b", "Beta", "der zweite"), ("c", "Gamma", "dritte")],
+            ["a"],
+        )
+        return 0
+
+    monkeypatch.setattr(commands, "cmd_add", add)
+    keys = [
+        *go_to("series"), " ", "ENTER",           # apply
+        "n", "o", "r", "d", "BACKSPACE", "ENTER",   # the provider: "nor"
+        "s", "3", "ENTER",                          # the token, shown as stars
+        "j",                                        # sure: yes
+        "DOWN", " ", "ENTER",                       # the list: Beta as well
+        "ENTER",                                    # back to the list
+    ]  # fmt: skip
+    app, screen = make(installed, keys=keys)
+    seen = frames(screen)
+    app.packages()
+    assert answers == {"provider": "nor", "token": "s3", "sure": True, "many": ["a", "b"]}
+    assert any("Nummer oder Name [proton]: nor_" in frame for frame in seen)
+    assert any("Token: **_" in frame and "s3" not in frame.split("Token:")[1] for frame in seen)
+    assert any("Sicher? [j/N]" in frame for frame in seen)
+    assert any("Welche Dienste durchs VPN?" in frame and "[x] Alpha" in frame for frame in seen)
+    assert any("Welcher VPN-Anbieter?" in frame for frame in seen)  # said before it asked
+
+
+def test_enter_on_a_question_takes_the_suggestion(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers: List[Any] = []
+
+    def add(context: Context, a: argparse.Namespace) -> int:
+        answers.append(context.console.ask("Zertifikate", "auto"))
+        answers.append(context.console.confirm("So anbieten?", default=True))
+        return 0
+
+    monkeypatch.setattr(commands, "cmd_add", add)
+    app, _ = make(installed, keys=[*go_to("series"), " ", "ENTER", "ENTER", "ENTER", "ENTER"])
+    app.packages()
+    assert answers == ["auto", True]
+
+
+def test_esc_on_a_question_stops_the_change(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    after: List[str] = []
+
+    def add(context: Context, a: argparse.Namespace) -> int:
+        context.console.ask("Domain")
+        after.append("went on")
+        return 0
+
+    monkeypatch.setattr(commands, "cmd_add", add)
+    app, screen = make(installed, keys=[*go_to("series"), " ", "ENTER", "ESC", "ENTER"])
+    seen = frames(screen)
+    app.packages()
+    assert after == []
+    assert app.message[0] == "Abgebrochen." and app.message[1] == "bad"
+    assert any("✗ Abgebrochen." in frame for frame in seen)
+
+
+def test_an_error_of_the_command_stays_on_the_screen_until_enter(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def add(context: Context, a: argparse.Namespace) -> int:
+        context.console.say("Kommt dazu: Sonarr")
         raise UserError("Port 80 ist belegt")
 
-    asked: List[str] = []
     monkeypatch.setattr(commands, "cmd_add", add)
-    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
-    app, _ = make(installed, keys=packages_keys_to("series"))
+    app, screen = make(installed, keys=[*go_to("series"), " ", "ENTER", "ENTER"])
+    seen = frames(screen)
     app.packages()
-    assert "Port 80 ist belegt" in capsys.readouterr().err
-    assert asked and "Enter" in asked[0]
+    last = seen[-1]  # the last picture before Enter took the person back
+    assert "✗ Port 80 ist belegt" in last and "Kommt dazu: Sonarr" in last
+    assert "Enter zurück" in last
+    assert app.message[0] == "Port 80 ist belegt" and app.message[1] == "bad"
+
+
+def test_a_removal_that_the_person_declines_is_not_a_failure_of_the_screen(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def remove(context: Context, a: argparse.Namespace) -> int:
+        context.console.warn("Wird entfernt: Radarr 4K.")
+        if not context.console.confirm("Weiter?", default=False):
+            context.console.say("Abgebrochen.")
+            return 1
+        return 0
+
+    monkeypatch.setattr(commands, "cmd_remove", remove)
+    app, screen = make(installed, keys=[*go_to("movies4k"), " ", "ENTER", "ENTER", "ENTER"])
+    seen = frames(screen)
+    app.packages()
+    assert any("Weiter? [j/N]" in frame and "Wird entfernt: Radarr 4K." in frame for frame in seen)
+    assert app.message[0] == "Abgebrochen."
+
+
+def test_leaving_while_a_question_waits_does_not_hang(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def add(context: Context, a: argparse.Namespace) -> int:
+        context.console.ask("Domain")
+        return 0
+
+    monkeypatch.setattr(commands, "cmd_add", add)
+    app, screen = make(installed, keys=[*go_to("series"), " ", "ENTER"])
+    original = screen.key
+
+    def interrupted(timeout_ms: int) -> Optional[str]:
+        if not screen.keys:
+            raise KeyboardInterrupt
+        return original(timeout_ms)
+
+    screen.key = interrupted  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):  # Ctrl+C while the question is open
+        app.packages()
+    app.finish()  # gives the question up, then waits for the thread
+    assert app.job is not None and app.job.done and not app.job.ok
+
+
+def test_the_progress_screen_has_nothing_a_plain_terminal_cannot_show(
+    installed: Context, docker: StubDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docker.output = {"pull": [" Image a Pulling", " Image a Pulled"]}
+
+    def add(context: Context, a: argparse.Namespace) -> int:
+        context.docker.compose("pull", "a")
+        context.console.ok("Eingerichtet.")
+        context.console.ask("Frage")
+        return 0
+
+    monkeypatch.setattr(commands, "cmd_add", add)
+    app, screen = make(installed, keys=[*go_to("series"), " ", "ENTER", "x", "ENTER", "ENTER"])
+    screen.symbols = tui.PLAIN  # type: ignore[misc]
+    app.sym = tui.PLAIN
+    seen = frames(screen)
+    app.packages()
+    allowed = {chr(code) for code in tui._ASCII}  # what the real screen spells out: ä, …
+    for frame in seen:
+        odd = {c for c in frame if ord(c) > 127 and c not in allowed}
+        assert not odd, odd
+    assert any("+ Images laden" in frame and "####" in frame for frame in seen)
+
+
+def test_a_second_change_waits_for_the_first(
+    installed: Context, docker: StubDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done = Commands(monkeypatch)
+    app, _ = make(installed)
+    gate = threading.Event()
+    app.run_job("Starte alles", lambda: "ok" if gate.wait(5) else "zu spät")
+    app.change_packages(["series"], [])
+    assert done.added == [] and app.message[0] == "Es läuft noch: Starte alles"
+    gate.set()
+    finish(app)
 
 
 # --- starting it --------------------------------------------------------------------
@@ -700,12 +990,12 @@ def test_v_without_a_vpn_offers_to_set_it_up(
     app, screen = make(installed)
     screen.keys = ["ESC"]
     app.handle("v")
-    assert app.job is None and screen.outside_runs == 0
-    asked: List[str] = []
-    monkeypatch.setattr(app, "toggle_package", lambda name, have: asked.append(name) or True)
+    assert app.job is None
+    asked: List[Any] = []
+    monkeypatch.setattr(app, "change_packages", lambda add, remove: asked.append((add, remove)))
     screen.keys = ["ENTER"]
     app.handle("v")
-    assert asked == ["vpn"]
+    assert asked == [(["vpn"], [])]
 
 
 def test_the_vpn_key_is_in_the_hints(with_vpn: Context) -> None:

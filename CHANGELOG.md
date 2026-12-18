@@ -6,6 +6,16 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Neu
 
+- **Pakete in der Oberfläche**: Taste `p` zeigt die Pakete. Die **Leertaste** wählt ein Paket an
+  oder ab (dahinter steht, was sich ändert: *kommt dazu*, *wird entfernt*), **Enter** übernimmt
+  alles auf einmal, `q` verwirft. Vorher nahm Enter ein Paket sofort dazu oder weg.
+  - Die Oberfläche **bleibt** dabei, statt das Terminal an `docker compose` abzugeben: oben die
+    Schritte mit Fortschritt (*Images laden 2 von 5*, *Dienste starten 3 von 5*), darunter das Log
+    zum Blättern, am Ende bleibt das Ergebnis stehen (Enter geht zurück).
+  - Fragen von `arr` (VPN-Anbieter, Domain, Token für ghcr.io, Ja/Nein, Auswahllisten) kommen am
+    unteren Rand der Oberfläche; Esc bricht ab, Tokens erscheinen als Sterne.
+  - Ein Paket, das ein anderes braucht, lässt sich nur anwählen, wenn das andere gewählt ist.
+
 - **Welche Dienste durchs VPN laufen, ist wählbar**: bisher nur qBittorrent, Prowlarr und
   Mousehole, jetzt jeder Dienst außer gluetun und Caddy, bis hin zu allen auf einmal.
   - Bei der Installation: mit VPN fragt `arr install` jetzt, ob nur die Downloader (der Vorschlag),

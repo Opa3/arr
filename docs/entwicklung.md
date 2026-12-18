@@ -21,6 +21,7 @@ src/arrcli/
   proxycli.py            `arr proxy`: Domain und Proxy ansehen und ändern
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
   tui.py                 die Oberfläche (`arr` ohne Befehl): curses, Menüs, Logs, Pakete
+  progress.py            Paket-Änderung im Hintergrund: Fortschritt, Log, Fragen an die Oberfläche
   monitor.py             was die Oberfläche anzeigt: docker ps/stats lesen, Zahlen, Sortierung
   docker.py              alles, was `docker` aufruft (eine Klasse, in Tests ersetzbar)
   http.py                kleiner JSON-Client auf urllib; maskiert Schlüssel in Fehlern
@@ -63,10 +64,19 @@ Die Oberfläche (`tui.py`) kennt curses nur in `CursesScreen`; alles andere spri
 kleinen `Screen` (Text setzen, Taste lesen). `test_tui.py` ersetzt ihn durch ein Raster aus Zeichen
 und prüft, was auf dem Schirm steht und welche `docker compose`-Befehle laufen (immer mit
 `capture=True`: Ausgabe mitten in der Oberfläche würde sie zerstören). `test_tui_terminal.py` startet
-sie einmal wirklich in einem Pseudo-Terminal gegen ein erfundenes `docker`; das ist der einzige Test,
-der die curses-Aufrufe selbst ausführt (er wird übersprungen, wo es kein `curses`, kein Terminfo für
+sie in einem Pseudo-Terminal gegen ein erfundenes `docker`; das sind die einzigen Tests, die die
+curses-Aufrufe selbst ausführen (sie werden übersprungen, wo es kein `curses`, kein Terminfo für
 `xterm` oder keine Pseudo-Terminals gibt). Ein Dienst mit Container-Aktionen im Hintergrund muss
-seine Ausgabe immer abfangen. Wer an der Oberfläche arbeitet, sieht sie sich am besten in `tmux`
+seine Ausgabe immer abfangen.
+
+Pakete dazunehmen und wegnehmen ist die Ausnahme: `arr add` und `arr remove` laufen in einem Thread
+(`Change` in `tui.py`) mit einer eigenen Konsole und einem Docker, dessen Ausgabe nicht ins Terminal
+geht (`progress.py`). `TuiConsole` schreibt, was der Befehl sagt, in ein Log und reicht Fragen
+(`ask`, `confirm`, `choose_many`) an die Oberfläche weiter, die sie am unteren Rand stellt.
+`Docker(home, sink)` liest die Zeilen von `docker compose` (ohne Terminal sind es einfache Zeilen
+wie `Image … Pulled` und `Container … Started`), und `Run` zählt sie pro Befehl: daraus wird
+„Images laden 2 von 5“. Wer in `commands.py` oder `install.py` Ausgabe oder Fragen für `add` und
+`remove` ändert, nimmt `ctx.console` und `ctx.docker.compose`, nie `print` oder `input`. Wer an der Oberfläche arbeitet, sieht sie sich am besten in `tmux`
 an (`tmux new -d -x 100 -y 30 …`, dann `tmux capture-pane -p`) mit einem erfundenen `docker` im `PATH`.
 
 `install.sh` testen die Tests mit `--dry-run` gegen erfundene Systeme: `ARR_OS_RELEASE` zeigt auf
