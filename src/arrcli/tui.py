@@ -23,8 +23,8 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
 from arrcli import commands as cmd
-from arrcli import install, monitor, prepare
-from arrcli.catalog import GLUETUN, PACKAGES, SERVICES, service_titles
+from arrcli import install, monitor, prepare, vpn
+from arrcli.catalog import DEFAULT_TUNNEL, GLUETUN, PACKAGES, SERVICES, service_titles
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.ui import Console, UserError
@@ -167,9 +167,11 @@ class CursesScreen:
 class Job:
     """One docker action. It runs in a thread so the screen stays alive while it takes its time."""
 
-    def __init__(self, label: str, func: Callable[[], str]) -> None:
+    def __init__(self, label: str, func: Callable[[], str], reload: bool = False) -> None:
         self.label = label
         self.func = func
+        self.reload = reload
+        """The installation changed: the list has to be read again when the job is done."""
         self.done = False
         self.ok = True
         self.text = ""
@@ -224,7 +226,8 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
 
 HINTS = [
     ("↑↓", "wählen"), ("Enter", "Menü"), ("s", "Start"), ("x", "Stopp"), ("r", "Neustart"),
-    ("l", "Logs"), ("p", "Pakete und 4K"), ("a", "Alle"), ("o", "Sortieren"), ("q", "Ende"),
+    ("l", "Logs"), ("v", "VPN"), ("p", "Pakete und 4K"), ("a", "Alle"), ("o", "Sortieren"),
+    ("q", "Ende"),
 ]  # fmt: skip
 
 
@@ -281,6 +284,8 @@ class App:
         self.host_mem = monitor.host_memory()
         self.cores = os.cpu_count() or 1
         self.names: List[str] = []
+        self.vpn_on = False
+        self.tunnel: dict = {}
         self.titles: dict = {}
         self.urls: dict = {}
         self.descriptions: dict = {}
@@ -300,6 +305,13 @@ class App:
         installed = state.services()
         custom = [n for n in home.custom_services() if n not in installed]
         self.names = installed + custom
+        self.vpn_on = state.vpn_enabled
+        tunnelled = state.tunnelled()
+        self.tunnel = {
+            n: "yes" if n in tunnelled else "no"
+            for n in installed
+            if self.vpn_on and SERVICES[n].vpn_capable
+        }
         self.titles, self.urls, self.descriptions = {}, {}, {}
         for name in self.names:
             svc = SERVICES.get(name)
@@ -315,8 +327,9 @@ class App:
     def view(self) -> List[monitor.Row]:
         live, usage, _error, seen = self.monitor.snapshot()
         rows = monitor.build_rows(
-            self.names, self.titles, self.urls, self.descriptions, live, usage, known=bool(seen)
-        )
+            self.names, self.titles, self.urls, self.descriptions, live, usage,
+            known=bool(seen), tunnel=self.tunnel,
+        )  # fmt: skip
         return monitor.sort_rows(rows, self.sort)
 
     def say(self, text: str, kind: str = "ok") -> None:
@@ -360,7 +373,10 @@ class App:
         if hidden > 0:
             screen.put(3 + area, 1, f"{self.sym.down} {hidden} weitere", "dim")
         row = next((r for r in rows if r.name == self.selected), None)
-        self.draw_bottom(bottom, width, f"{row.title}: {row.description}" if row else "")
+        about = f"{row.title}: {row.description}" if row else ""
+        if row and row.tunnel == "yes":
+            about += " (läuft im VPN)"
+        self.draw_bottom(bottom, width, about)
         for number, line in enumerate(hints):
             parts: List[Tuple[str, str]] = [(" ", "normal")]
             for key, words in line:
@@ -385,7 +401,10 @@ class App:
         """Which columns fit, with their widths. The address goes first when it gets tight."""
         name = max(10, min(20, max([len(r.title) for r in rows] + [10])))
         url = max([len(r.url) for r in rows] + [0])
-        wanted = [("name", name), ("state", 14), ("cpu", 7), ("ram", 9), ("bar", 8), ("url", url)]
+        wanted = [("name", name), ("state", 14), ("cpu", 7), ("ram", 9), ("bar", 8)]
+        if self.vpn_on:  # goes before the address, which narrow windows drop first
+            wanted.append(("vpn", 4))
+        wanted.append(("url", url))
 
         def needed() -> int:
             # Three cells in front of the first column (space, dot, space), two behind each one.
@@ -403,7 +422,7 @@ class App:
             "name": "Dienst", "state": "Zustand", "bar": "",
             "cpu": "CPU" + (arrow if self.sort == "cpu" else ""),
             "ram": "RAM" + (arrow if self.sort == "mem" else ""),
-            "url": "Adresse",
+            "url": "Adresse", "vpn": "VPN",
         }  # fmt: skip
         out = "   "
         for name, size in cols:
@@ -430,6 +449,9 @@ class App:
             elif name == "bar":
                 filled = 0 if not row.mem else max(1, round(size * row.mem / widest))
                 parts += [(self.sym.bar * filled, "dim"), (" " * (size - filled), "normal")]
+            elif name == "vpn":
+                word = {"yes": "ja", "no": "nein"}.get(row.tunnel, "")
+                parts.append((word.ljust(size), "ok" if row.tunnel == "yes" else "dim"))
             else:
                 parts.append((row.url.ljust(size), "dim"))
             parts.append(("  ", "normal"))
@@ -499,13 +521,15 @@ class App:
         if job and job.done:
             self.job = None
             self.say(one_line(job.text), "ok" if job.ok else "bad")
+            if job.reload:
+                self.reload()
             self.monitor.refresh_soon()
 
-    def run_job(self, label: str, func: Callable[[], str]) -> None:
+    def run_job(self, label: str, func: Callable[[], str], reload: bool = False) -> None:
         if self.job and not self.job.done:
             self.say(f"Es läuft noch: {self.job.label}", "bad")
             return
-        self.job = Job(label, func)
+        self.job = Job(label, func, reload)
         self.job.start()
 
     def service_job(self, action: str, name: str) -> None:
@@ -575,6 +599,8 @@ class App:
             self.menu_all()
         elif key == "p":
             self.packages()
+        elif key == "v":
+            self.menu_vpn()
         elif self.selected:
             row = self.row()
             if key == "ENTER":
@@ -603,11 +629,67 @@ class App:
             items = [("start", "Starten (legt den Container an)")]
         else:
             items = [("start", "Starten"), ("logs", "Logs ansehen")]
+        if row.tunnel:  # the VPN is on and this service can go through it
+            items.append(("vpn", "Aus dem VPN nehmen" if row.tunnel == "yes" else "Ins VPN nehmen"))
         choice = self.choose(row.title, items, row.label)
         if choice in ("start", "stop", "restart"):
             self.service_job(choice, row.name)
         elif choice == "logs":
             self.logs(row.name)
+        elif choice == "vpn":
+            self.tunnel_toggle(row)
+
+    def confirm(self, yes: str) -> bool:
+        return self.choose("Wirklich?", [("no", "Nein"), ("yes", yes)]) == "yes"
+
+    def menu_vpn(self) -> None:
+        """What goes through the VPN: the selected service, everything, or only the downloaders."""
+        if not self.vpn_on:
+            choice = self.choose(
+                "VPN",
+                [("add", "VPN einrichten (arr add vpn)")],
+                "Das VPN (gluetun) ist nicht eingerichtet.",
+            )
+            if choice == "add":
+                self.toggle_package("vpn", self.ctx.home.load_state().packages)
+            return
+        row = self.row()
+        items: List[Tuple[str, str]] = []
+        if row and row.tunnel:
+            where = "aus dem VPN" if row.tunnel == "yes" else "ins VPN"
+            items.append(("one", f"{row.title} {where} nehmen"))
+        items += [
+            ("all", "Alles ins VPN (jeden Dienst, der es kann)"),
+            ("downloaders", "Nur die Downloader ins VPN"),
+        ]
+        note = f"Im VPN: {', '.join(self.titles[n] for n, w in self.tunnel.items() if w == 'yes')}"
+        choice = self.choose("VPN", items, note)
+        if choice == "one" and row:
+            self.tunnel_toggle(row)
+        elif choice == "all" and self.confirm("Ja, alles ins VPN (startet die Dienste neu)"):
+            self.run_job(
+                "Schicke alles durchs VPN",
+                lambda: vpn.change_tunnel(self.ctx, [], [], everything=True, capture=True),
+                reload=True,
+            )
+        elif choice == "downloaders" and self.confirm("Ja, nur die Downloader (startet neu)"):
+            titles = service_titles(list(DEFAULT_TUNNEL))
+            self.run_job(
+                f"Schicke nur {titles} durchs VPN",
+                lambda: vpn.change_tunnel(self.ctx, [], [], downloaders=True, capture=True),
+                reload=True,
+            )
+
+    def tunnel_toggle(self, row: monitor.Row) -> None:
+        """One service in or out of the tunnel. It and everything in the tunnel start again."""
+        inside = row.tunnel == "yes"
+        add, remove = ([], [row.name]) if inside else ([row.name], [])
+        label = f"{row.title} {'aus dem VPN' if inside else 'ins VPN'}"
+        self.run_job(
+            label,
+            lambda: vpn.change_tunnel(self.ctx, add, remove, capture=True),
+            reload=True,
+        )
 
     def menu_all(self) -> None:
         choice = self.choose(

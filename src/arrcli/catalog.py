@@ -10,8 +10,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Tuple
 
-# Services that may run behind the VPN container (network_mode: service:gluetun).
+# The VPN container; services may run inside its network (``network_mode: service:gluetun``).
 GLUETUN = "gluetun"
+DEFAULT_TUNNEL = ("qbittorrent", "prowlarr", "mousehole")
+"""What goes through the VPN when nothing else is chosen: the services that download."""
+GLUETUN_PORTS = (8000, 8888, 8388)
+"""Ports that gluetun itself listens on (control server, HTTP proxy, Shadowsocks). A service in
+its network shares them, so none may use one of them."""
 # The reverse proxy that arr can install (the package ``proxy``); see ``proxy.py``.
 CADDY = "caddy"
 
@@ -44,8 +49,15 @@ class Service:
     healthcheck: str = ""
     """Shell command for a compose healthcheck; empty: the image's own."""
     extra_volumes: Tuple[str, ...] = ()
-    vpn_capable: bool = False
-    """May run inside the network of the VPN container."""
+    vpn_capable: bool = True
+    """May run inside the network of the VPN container. Only the VPN container itself and the
+    reverse proxy (which has to take the ports 80 and 443 of the server) cannot."""
+    tunnel_port: int = 0
+    """Port inside the container while it shares the network of gluetun, if it has to differ
+    from ``port``: the services of one tunnel share one address, so two cannot listen on the same
+    port (a second Radarr and the first, SearXNG and SABnzbd). 0: the same as ``port``."""
+    tunnel_env: Tuple[Tuple[str, str], ...] = ()
+    """Environment that moves the service to ``tunnel_port`` (only while it is in the tunnel)."""
     private_image: bool = False
     """The image sits in a private registry: ``docker login ghcr.io`` is needed once."""
     config_file: str = ""
@@ -56,6 +68,10 @@ class Service:
     @property
     def published_port(self) -> int:
         return self.host_port or self.port
+
+    def port_in(self, tunnel: bool) -> int:
+        """The port the service listens on inside its container, in the tunnel or not."""
+        return (self.tunnel_port or self.port) if tunnel else self.port
 
 
 SERVICES: Dict[str, Service] = {
@@ -123,6 +139,8 @@ SERVICES: Dict[str, Service] = {
             port=7878,
             host_port=7879,
             media=True,
+            tunnel_port=7879,
+            tunnel_env=(("RADARR__SERVER__PORT", "7879"),),
         ),
         Service(
             "sonarr4k",
@@ -132,6 +150,8 @@ SERVICES: Dict[str, Service] = {
             port=8989,
             host_port=8990,
             media=True,
+            tunnel_port=8990,
+            tunnel_env=(("SONARR__SERVER__PORT", "8990"),),
         ),
         Service(
             "bazarr",
@@ -171,7 +191,6 @@ SERVICES: Dict[str, Service] = {
             "Indexer für Radarr, Sonarr und AudioARR",
             "lscr.io/linuxserver/prowlarr:latest",
             port=9696,
-            vpn_capable=True,
             config_file="config.xml",
         ),
         Service(
@@ -183,7 +202,6 @@ SERVICES: Dict[str, Service] = {
             extra_ports=("6881:6881", "6881:6881/udp"),
             media=True,
             env=(("WEBUI_PORT", "8081"), ("TORRENTING_PORT", "6881")),
-            vpn_capable=True,
         ),
         Service(
             "sabnzbd",
@@ -192,7 +210,6 @@ SERVICES: Dict[str, Service] = {
             "lscr.io/linuxserver/sabnzbd:latest",
             port=8080,
             media=True,
-            vpn_capable=True,
             config_file="sabnzbd.ini",
         ),
         Service(
@@ -211,7 +228,6 @@ SERVICES: Dict[str, Service] = {
                     "${MOUSEHOLE_AUTH_PASSWORD:?MOUSEHOLE_AUTH_PASSWORD fehlt in .env}",
                 ),
             ),
-            vpn_capable=True,
         ),
         Service(
             "searxng",
@@ -220,6 +236,8 @@ SERVICES: Dict[str, Service] = {
             "docker.io/searxng/searxng:latest",
             port=0,
             config_path="",
+            tunnel_port=8082,
+            tunnel_env=(("GRANIAN_PORT", "8082"),),
         ),
         Service(
             GLUETUN,
@@ -228,6 +246,7 @@ SERVICES: Dict[str, Service] = {
             "qmcgaw/gluetun:v3",
             port=0,
             config_path="/gluetun",
+            vpn_capable=False,
         ),
         Service(
             CADDY,
@@ -236,6 +255,7 @@ SERVICES: Dict[str, Service] = {
             "docker.io/library/caddy:2",
             port=0,
             config_path="",
+            vpn_capable=False,
         ),
     )
 }
@@ -356,6 +376,11 @@ PACKAGES: Dict[str, Package] = {
 # Startup order does not matter for compose, but a stable order keeps the generated file and
 # the output of ``arr status`` the same from run to run.
 SERVICE_ORDER: List[str] = list(SERVICES)
+
+
+def tunnel_capable() -> List[str]:
+    """The services that may run in the tunnel, in the order of the catalog."""
+    return [name for name in SERVICE_ORDER if SERVICES[name].vpn_capable]
 
 
 def service_titles(names: List[str]) -> str:

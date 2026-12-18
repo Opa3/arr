@@ -4,6 +4,31 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+### Neu
+
+- **Welche Dienste durchs VPN laufen, ist wählbar**: bisher nur qBittorrent, Prowlarr und
+  Mousehole, jetzt jeder Dienst außer gluetun und Caddy, bis hin zu allen auf einmal.
+  - Bei der Installation: mit VPN fragt `arr install` jetzt, ob nur die Downloader (der Vorschlag),
+    alles oder eine eigene Auswahl durchs VPN gehen soll; ohne Frage mit `--vpn-services all` oder
+    `--vpn-services qbittorrent,prowlarr,radarr` (setzt `--vpn` voraus).
+  - Danach: `arr vpn add NAME …`, `arr vpn remove NAME …` und `arr vpn set --services all`. Ist
+    „alles“ gewählt, laufen später dazugenommene Dienste ebenfalls im VPN. `arr add vpn` fragt nach
+    der Auswahl.
+  - In der Oberfläche: eine Spalte „VPN“ (ja/nein), `v` öffnet das VPN-Menü (einzelne Dienste,
+    alles, nur die Downloader), und im Menü eines Dienstes steht „Ins VPN nehmen“ / „Aus dem VPN
+    nehmen“.
+  - Wechselt ein Dienst, stoppt `arr` die betroffenen Container zuerst und startet sie neu, weil
+    Docker einen Port nicht an zwei Container vergibt.
+  - Dienste im Tunnel teilen sich eine Adresse: Radarr 4K (7879), Sonarr 4K (8990) und SearXNG
+    (8082) weichen deshalb auf eigene Ports aus. Für Apps und Caddy ist ein Dienst im Tunnel unter
+    `gluetun:<Port>` zu erreichen; nach einem Wechsel `arr connect --force`.
+  - `arr vpn check` fragt auch gluetuns eigene Adresse und meldet einen Dienst ohne `curl` und
+    `wget` nur noch als Hinweis, wenn gluetun eine Adresse hat.
+
+Noch nicht an einem echten Docker probiert: geprüft sind die erzeugten Dateien
+(`docker compose config`) und die Reihenfolge der Befehle, nicht der Wechsel eines Dienstes in
+den Tunnel und zurück an einem laufenden gluetun (`docs/entwicklung.md`).
+
 ## [0.2.0] - 2026-12-17
 
 ### Neu

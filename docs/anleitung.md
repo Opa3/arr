@@ -175,7 +175,7 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `filmarr` | Filmarr | eigene App des Autors, **privates Image**; braucht `movies` oder `series` |
 | `requests` | Seerr | Anfragen von Leuten; braucht `movies` oder `series` |
 | `usenet` | SABnzbd | zweiter Weg zum Laden, neben Torrents |
-| `vpn` | gluetun | schickt qBittorrent, Prowlarr und Mousehole durchs VPN, siehe [VPN](#5-vpn-und-myanonamouse) |
+| `vpn` | gluetun | schickt Dienste durchs VPN: Vorgabe qBittorrent, Prowlarr und Mousehole, auf Wunsch jeder einzelne oder alle, siehe [VPN](#5-vpn-und-myanonamouse) |
 | `mam` | Mousehole | hält die Adresse bei MyAnonamouse aktuell; braucht `audiobooks` |
 | `websearch` | SearXNG | Websuche für die KI-Hilfen von AudioARR; braucht `audioarr` |
 | `proxy` | Caddy | Reverse Proxy: die Apps unter eigenen Namen mit HTTPS; braucht eine Domain und die Ports 80 und 443, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
@@ -248,7 +248,7 @@ Einstellungen nur Platz für ein Radarr und ein Sonarr: sie kennen jeweils nur d
 | `arr add Paket\|Dienst …` | dazunehmen, starten |
 | `arr remove Paket\|Dienst …` | wegnehmen; die Einstellungen in `config/` bleiben liegen |
 | `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#9-einstellungen-und-geheimnisse) |
-| `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, `providers`, siehe [VPN](#5-vpn-und-myanonamouse) |
+| `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, `add`, `remove`, `providers`, siehe [VPN](#5-vpn-und-myanonamouse) |
 | `arr proxy …` | Domain und Reverse Proxy: `status`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
 | `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#8-eigene-dienste) |
 | `arr connect …` | API-Keys in AudioARR und Filmarr eintragen, siehe [verbinden.md](verbinden.md) |
@@ -278,7 +278,7 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
  ○ SABnzbd         gestoppt              –          –            http://192.168.1.20:8080
 
  Jellyfin: Filme und Serien ansehen
- ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   p Pakete und 4K   a Alle   q Ende
+ ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   p Pakete und 4K   a Alle   q Ende
 ```
 
 - **CPU** ist, wie bei `docker stats`, Prozent **eines** Kerns: ein Container, der vier Kerne
@@ -297,6 +297,12 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
   fragen vorher nach.
 - `l` zeigt das Log (die letzten 300 Zeilen, es liest mit; Pfeile halten es an, `f` schaltet das
   Mitlesen, `q` geht zurück).
+- `v` ist das **VPN**. Ist es eingerichtet, zeigt die Liste eine Spalte „VPN“: *ja* heißt, der Dienst
+  geht durch den Tunnel, *nein*, er könnte, tut es aber nicht. `v` (oder im Menü von `Enter`
+  „Ins VPN nehmen“ / „Aus dem VPN nehmen“) nimmt den markierten Dienst hinein oder heraus, oder
+  schickt alles durchs VPN, oder wieder nur die Downloader. Das startet gluetun und die Dienste im
+  Tunnel neu, bei „alles“ fragt die Oberfläche vorher nach. Ist noch kein VPN da, bietet `v` an, es
+  einzurichten (`arr add vpn`).
 - `p` zeigt die **Pakete**: `Enter` nimmt eins dazu oder weg, auch Filme und Serien in 4K. Das ist
   `arr add` und `arr remove` mitten in der Oberfläche: sie gibt das Terminal für die Ausgabe (und
   Fragen wie zum VPN) frei und kommt danach mit Enter zurück.
@@ -306,17 +312,65 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
 
 ## 5. VPN und MyAnonamouse
 
-Mit dem Paket `vpn` läuft [gluetun](https://github.com/qdm12/gluetun) als Tunnel. qBittorrent,
-Prowlarr (und Mousehole, wenn es dabei ist) hängen im Netz dieses Containers
-(`network_mode: service:gluetun`): geht der Tunnel aus, haben sie keine Verbindung, und es gibt
-nichts, das an ihm vorbei ins Netz geht. Ihre Ports veröffentlicht gluetun, deshalb bleiben die
-Adressen gleich. Die anderen Dienste erreichen sie als `gluetun:8081`, `gluetun:9696` und
-`gluetun:5010`; `arr connect` trägt das richtig ein.
+Mit dem Paket `vpn` läuft [gluetun](https://github.com/qdm12/gluetun) als Tunnel. Welche Dienste
+durch ihn gehen, wählst du: Vorgabe sind qBittorrent, Prowlarr (und Mousehole, wenn es dabei ist),
+du kannst aber jeden Dienst einzeln hineinnehmen oder **alles** durchs VPN schicken (siehe
+[Was durchs VPN geht](#was-durchs-vpn-geht)). Was im Tunnel ist, hängt im Netz des Containers
+(`network_mode: service:gluetun`): geht der Tunnel aus, hat es keine Verbindung, und es gibt
+nichts, das an ihm vorbei ins Netz geht. Die Ports veröffentlicht gluetun, deshalb bleiben die
+Adressen von außen gleich. Die anderen Dienste erreichen einen Dienst im Tunnel als
+`gluetun:<Port>`, zum Beispiel `gluetun:8081` und `gluetun:9696`; `arr connect` trägt das richtig ein.
 
 ```bash
 sudo ./install.sh -y --packages audiobooks,vpn --vpn-provider protonvpn \
      --media-dir /srv/media
 ```
+
+### Was durchs VPN geht
+
+Jeder Dienst von `arr` kann durch den Tunnel, nur gluetun selbst und Caddy nicht (Caddy braucht die
+Ports 80 und 443 des Servers). Gewählt wird bei der Installation und später jederzeit:
+
+| Wo | Wie |
+|---|---|
+| `arr install` im Terminal | nach der Frage nach dem VPN: **1** die Downloader (Vorschlag), **2** alles, was es kann, **3** selbst auswählen (Nummern aus einer Liste) |
+| `arr install` ohne Terminal | `--vpn-services all` oder `--vpn-services radarr,sonarr,qbittorrent`; ohne die Angabe die Downloader. `--vpn-services` schaltet `--vpn` mit ein |
+| `arr vpn add radarr jellyfin` | diese Dienste ins VPN nehmen und übernehmen |
+| `arr vpn remove radarr` | aus dem VPN nehmen. War „alles“ eingestellt, bleibt der Rest drin |
+| `arr vpn set --services all` | alles, was es kann (auch was später dazukommt); mit einer Liste statt `all` genau diese |
+| `arr vpn set --services qbittorrent,prowlarr,mousehole` | wieder nur die Downloader |
+| in der Oberfläche | `v`, siehe [Die Oberfläche](#die-oberfläche) |
+| `arr add vpn` | fragt im Terminal dieselbe Frage |
+
+`--no-apply` schreibt nur und startet nichts; `arr config apply` übernimmt später. `arr vpn config`
+und `arr config` zeigen, wer im Tunnel ist.
+
+Was dabei anders wird, und was du wissen solltest:
+
+- **Adressen**: ein Dienst im Tunnel hat im Netz von `arr` keinen eigenen Namen mehr, die anderen
+  erreichen ihn als `gluetun:<Port>` (Radarr als `gluetun:7878`). Hast du Radarr, Sonarr, Seerr,
+  Prowlarr und andere schon untereinander verbunden, **stimmen deren Adressen danach nicht mehr**:
+  `arr connect --force` trägt sie für AudioARR und Filmarr neu ein, in den anderen Diensten
+  (Radarr → qBittorrent, Prowlarr → Radarr, Seerr → Radarr …) änderst du sie selbst. Von außen
+  ändert sich nichts: gluetun veröffentlicht dieselben Ports, auch Caddy kennt die neuen Adressen
+  (`arr proxy` schreibt sie selbst).
+- **Zwei Dienste im Tunnel, ein Netz**: sie teilen sich eine Adresse und können deshalb nicht
+  denselben Port belegen, und sie erreichen sich gegenseitig als `localhost:<Port>` (Radarr →
+  qBittorrent als `localhost:8081`). Radarr 4K und Sonarr 4K hören im Tunnel auf 7879 und 8990
+  statt 7878 und 8989 (`arr` stellt das mit `RADARR__SERVER__PORT` und `SONARR__SERVER__PORT` ein),
+  SearXNG auf 8082 statt 8080 (SABnzbd hat 8080). Die Adresse für AudioARR ist dann
+  `http://gluetun:8082`. Die Ports, die gluetun selbst braucht (8000, 8888), nimmt kein Dienst.
+- **Das Neustarten**: wer ins VPN geht oder es verlässt, ändert, wo sein Port veröffentlicht wird.
+  `arr` stoppt dafür gluetun und alle Dienste im Tunnel und legt sie neu an, Docker gibt einen
+  Port sonst nicht frei. Das dauert ein paar Sekunden pro Dienst; bei „alles“ also eine Weile.
+- **Alles hinter einem Anbieter**: Jellyfin, Seerr und die Apps im Tunnel gehen mit der Adresse des
+  VPN-Anbieters ins Netz. Dienste, die Anmeldungen mit Konto oder Herkunft prüfen (Keycloak,
+  Seerr → Jellyfin-Konto), sehen auch aus dem Tunnel dieselben Server, nur die öffentliche Adresse
+  ist eine andere. Für Dienste, die Adressen im LAN finden sollen (Jellyfin-Gerätesuche, DLNA), ist
+  das Netz des Tunnels der falsche Ort; lass sie draußen.
+- **`arr vpn check`** fragt aus jedem Dienst nach der Adresse. Dienste, deren Image weder `curl`
+  noch `wget` hat (viele Apps), kann es nicht fragen; sie teilen sich aber das Netz von gluetun,
+  und das zeigt `check` an. Es meldet das ohne Fehler, solange gluetun selbst ins Netz kommt.
 
 ### Welcher Anbieter, welche Zugangsdaten
 
@@ -391,7 +445,8 @@ Anbieters aus `.env` und fragt die des neuen. Sonst ginge der Schlüssel von Pro
 | `arr vpn start`, `stop`, `restart` | gluetun und die Dienste im Tunnel zusammen (beim Stoppen zuerst die Dienste) |
 | `arr vpn logs [-f] [--tail N]` | das Log von gluetun |
 | `arr vpn config` | die **aktuelle Einstellung von gluetun**: was in `arr.json` und `.env` steht (Anbieter, Art, Länder, Port-Weiterleitung, Dienste im Tunnel, HTTP-Proxy) und was im laufenden Container wirklich eingestellt ist; weichen beide ab, sagt es das und nennt `arr config apply`. Schlüssel und Passwörter zeigt es nie, nur „gesetzt“ oder „FEHLT“ |
-| `arr vpn set …` | Einstellungen ändern und übernehmen (Container neu erstellen): `--provider`, `--type wireguard\|openvpn`, `--countries Germany,Netherlands`, `--port-forwarding on\|off`, `--ovpn DATEI` (Anbieter `custom`), `--services qbittorrent,prowlarr,mousehole`; `--no-apply` schreibt nur |
+| `arr vpn set …` | Einstellungen ändern und übernehmen (Container neu erstellen): `--provider`, `--type wireguard\|openvpn`, `--countries Germany,Netherlands`, `--port-forwarding on\|off`, `--ovpn DATEI` (Anbieter `custom`), `--services qbittorrent,prowlarr,mousehole` oder `--services all`; `--no-apply` schreibt nur |
+| `arr vpn add Dienst …`, `arr vpn remove Dienst …` | einzelne Dienste ins VPN nehmen oder herausnehmen, siehe [Was durchs VPN geht](#was-durchs-vpn-geht); `--no-apply` schreibt nur |
 | `arr vpn providers` | die Anbieter, die `arr` kennt, mit WireGuard/OpenVPN und Port-Weiterleitung (geht auch vor der Installation) |
 
 Der Schlüssel selbst: `arr config set WIREGUARD_PRIVATE_KEY` (fragt ohne Echo; siehe
@@ -729,7 +784,8 @@ YAMS und sichert vorher beides.
 | `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`. |
 | compose.yaml sieht falsch aus | sie wird bei jedem Lauf neu geschrieben, Änderungen darin gehen verloren. Werte gehören in `.env`, eigene Container in `compose.custom.yaml`, danach `arr config regenerate`. |
 | `arr` sagt, in `/opt/arr` sei nichts eingerichtet, obwohl es läuft | du hast bei der Installation einen anderen Ordner gewählt und `/etc/arr/home` fehlt oder ist nicht lesbar (zum Beispiel anderer Benutzer). `arr --home /dein/ordner status`, oder `export ARR_HOME=/dein/ordner`. |
-| `arr vpn check` meldet „geht mit der echten Adresse des Servers ins Netz“ | der Dienst läuft nicht im Tunnel: `arr vpn config` zeigt unter „Im Tunnel“, wer drin ist; `arr vpn set --services qbittorrent,prowlarr,mousehole`. Danach `arr vpn check` noch einmal. |
+| `arr vpn check` meldet „geht mit der echten Adresse des Servers ins Netz“ | der Dienst läuft nicht im Tunnel: `arr vpn config` zeigt unter „Im Tunnel“, wer drin ist; `arr vpn add <Dienst>` nimmt ihn hinein. Danach `arr vpn check` noch einmal. |
+| Ein Dienst, den ich ins VPN genommen habe, ist für die anderen nicht mehr erreichbar | im Tunnel heißt er `gluetun:<Port>`, nicht mehr `radarr:7878`. In den Diensten, die ihn benutzen, die Adresse ändern; für AudioARR und Filmarr `arr connect --force`. Siehe [Was durchs VPN geht](#was-durchs-vpn-geht). |
 | `arr vpn config` meldet „Das laufende gluetun weicht ab“ | `.env` oder `arr.json` wurden geändert, der Container nicht neu erstellt: `arr config apply`. |
 | gluetun kommt nicht hoch (`unhealthy`) | `arr vpn logs`: meistens stimmen Anbieter, Schlüssel oder Adresse nicht. `arr config set WIREGUARD_PRIVATE_KEY`, `arr vpn set --provider …`, dann `arr config apply`. |
 | Mousehole lässt sich im Browser nicht öffnen oder sagt, der Host sei nicht erlaubt | der Name oder die IP, mit der du es aufrufst, steht nicht in `MOUSEHOLE_ALLOWED_HOSTS`: `arr config set MOUSEHOLE_ALLOWED_HOSTS "localhost,…"`, `arr config apply`. Das Passwort zeigt `arr credentials`. |

@@ -92,8 +92,74 @@ def test_tunnelled_services_must_be_installed() -> None:
     assert state.tunnelled() == ["prowlarr"]
     state = _state(["audiobooks"], vpn_services=["qbittorrent", "radarr"])
     assert state.tunnelled() == []  # no gluetun
+    state = _state(["audiobooks", "vpn", "proxy"], vpn_services=["qbittorrent", "caddy"])
+    assert state.tunnelled() == ["qbittorrent"]  # the proxy cannot be tunnelled
     state = _state(["audiobooks", "vpn"], vpn_services=["qbittorrent", "audioarr"])
-    assert state.tunnelled() == ["qbittorrent"]  # audioarr cannot be tunnelled
+    assert state.tunnelled() == ["qbittorrent"]  # audioarr is not installed
+
+
+def _block(text: str, name: str) -> str:
+    return text.split(f"\n  {name}:\n", 1)[1].split("\n\n", 1)[0]
+
+
+def _everything() -> State:
+    return _state(list(PACKAGES), vpn_all=True)
+
+
+def test_with_everything_in_the_tunnel_only_gluetun_and_caddy_keep_their_network() -> None:
+    state = _everything()
+    text = compose.render(state)
+    assert set(state.services()) - set(state.tunnelled()) == {"gluetun", "caddy"}
+    for name in state.tunnelled():
+        block = _block(text, name)
+        assert 'network_mode: "service:gluetun"' in block, name
+        assert "ports:" not in block and "networks:" not in block, name
+        assert "service_healthy" in block, name
+    for name in ("gluetun", "caddy"):
+        assert "arr_network" in _block(text, name)
+
+
+def test_gluetun_publishes_the_port_of_every_service_in_the_tunnel() -> None:
+    text = compose.render(_everything())
+    gluetun = _block(text, "gluetun")
+    for port in ('"7878:7878"', '"8989:8989"', '"13378:80"', '"8585:8585"', '"8096:8096"',
+                 '"5055:5055"', '"6767:6767"', '"8080:8080"', '"6881:6881/udp"'):  # fmt: skip
+        assert port in gluetun, port
+    assert "searxng" not in gluetun  # it publishes nothing, the others call it gluetun:8082
+
+
+def test_two_radarrs_in_one_tunnel_listen_on_different_ports() -> None:
+    state = _state(["movies", "movies4k", "series", "series4k", "vpn"], vpn_all=True)
+    text = compose.render(state)
+    radarr, radarr4k = _block(text, "radarr"), _block(text, "radarr4k")
+    assert "RADARR__SERVER__PORT" not in radarr
+    assert 'RADARR__SERVER__PORT: "7879"' in radarr4k
+    assert 'SONARR__SERVER__PORT: "8990"' in _block(text, "sonarr4k")
+    gluetun = _block(text, "gluetun")
+    assert '"7878:7878"' in gluetun and '"7879:7879"' in gluetun  # not 7879:7878
+    assert '"8989:8989"' in gluetun and '"8990:8990"' in gluetun
+
+
+def test_a_4k_radarr_outside_the_tunnel_keeps_its_old_port() -> None:
+    text = compose.render(_state(["movies", "movies4k", "vpn"]))
+    block = _block(text, "radarr4k")
+    assert '"7879:7878"' in block and "RADARR__SERVER__PORT" not in block
+
+
+def test_searxng_in_the_tunnel_listens_on_its_own_port() -> None:
+    state = _state(["audiobooks", "audioarr", "usenet", "websearch", "vpn"], vpn_all=True)
+    text = compose.render(state)
+    searxng = _block(text, "searxng")
+    assert 'GRANIAN_PORT: "8082"' in searxng and "127.0.0.1:8082/healthz" in searxng
+    assert 'network_mode: "service:gluetun"' in searxng and "networks:" not in searxng
+    assert '"8080:8080"' in _block(text, "gluetun")  # SABnzbd keeps 8080
+
+
+def test_searxng_outside_the_tunnel_is_unchanged() -> None:
+    text = compose.render(_state(["audiobooks", "audioarr", "websearch", "vpn"]))
+    searxng = _block(text, "searxng")
+    assert "GRANIAN_PORT" not in searxng and "127.0.0.1:8080/healthz" in searxng
+    assert "arr_network" in searxng and "network_mode" not in searxng
 
 
 def test_mousehole_is_tunnelled_with_the_vpn_and_has_its_own_ports_without() -> None:
@@ -211,6 +277,25 @@ def _combinations() -> List[List[str]]:
 @pytest.mark.parametrize("packages", _combinations(), ids=lambda p: "+".join(p))
 def test_docker_compose_accepts_every_combination(tmp_path: Path, packages: List[str]) -> None:
     result = _compose_config(tmp_path, _state(packages))
+    assert result.returncode == 0, result.stderr
+
+
+@needs_compose
+@pytest.mark.parametrize("packages", _combinations(), ids=lambda p: "+".join(p))
+def test_docker_compose_accepts_everything_in_the_tunnel(
+    tmp_path: Path, packages: List[str]
+) -> None:
+    result = _compose_config(tmp_path, _state(sorted({*packages, "vpn"}), vpn_all=True))
+    assert result.returncode == 0, result.stderr
+
+
+@needs_compose
+def test_docker_compose_accepts_a_chosen_few_in_the_tunnel(tmp_path: Path) -> None:
+    state = _state(
+        ["movies", "series", "movies4k", "vpn", "websearch", "audiobooks", "audioarr"],
+        vpn_services=["radarr", "radarr4k", "jellyfin", "audioarr", "searxng", "qbittorrent"],
+    )
+    result = _compose_config(tmp_path, state)
     assert result.returncode == 0, result.stderr
 
 

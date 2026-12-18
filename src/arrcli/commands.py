@@ -162,7 +162,7 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     c.head("arr einrichten")
     packages = install.pick_packages(ctx, a.packages)
     state = State(packages=packages)
-    if (a.vpn or a.vpn_provider) and "vpn" not in state.packages:
+    if (a.vpn or a.vpn_provider or a.vpn_services) and "vpn" not in state.packages:
         state.packages.append("vpn")
     for name in a.without or []:
         if name not in SERVICES:
@@ -170,9 +170,12 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         state.services_off.append(name)
     if (
         c.interactive  # with --yes or without a terminal the VPN needs --vpn: it needs secrets
-        and "qbittorrent" in state.services()
+        and any(SERVICES[n].vpn_capable for n in state.services())
         and "vpn" not in state.packages
-        and c.confirm("qBittorrent und Prowlarr durch ein VPN (gluetun) schicken?", default=False)
+        and c.confirm(
+            "Dienste durch ein VPN (gluetun) schicken (qBittorrent, Prowlarr, auf Wunsch alles)?",
+            default=False,
+        )
     ):
         state.packages.append("vpn")
     state.packages = [p for p in PACKAGES if p in state.packages]
@@ -181,6 +184,10 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     problems = state.selection().problems()
     if problems:
         raise UserError(" ".join(problems))
+    if state.vpn_enabled:
+        install.pick_tunnel(ctx, state, a.vpn_services or "")
+    elif a.vpn_services:
+        raise UserError("--vpn-services gehört zum VPN: mit --vpn oder --packages …,vpn.")
 
     ctx, media = _choose_folders(ctx, a)
     home = ctx.home
@@ -213,6 +220,8 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     c.say(f"  Medien:      {media}")
     c.say(f"  Dateien von: {owner}  (ändern mit --user NAME)")
     c.say(f"  Zeitzone:    {tz}")
+    if state.vpn_enabled:
+        c.say(f"  Im VPN:      {install.tunnel_words(state)}")
     if settings.get("ARR_DOMAIN"):
         c.say(f"  Domain:      {settings['ARR_DOMAIN']}  (Proxy: {proxy.MODE_TITLES[state.proxy]})")
     if c.interactive and not c.confirm("So einrichten?", default=True):
@@ -557,6 +566,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, env = _load(ctx)
     before = state.services()
+    tunnel_before = state.tunnelled()
     for name in a.names:
         if _classify(ctx, name) == "package":
             if name not in state.packages:
@@ -578,9 +588,11 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
         c.say("Nichts Neues: das ist schon alles installiert.")
         return 0
     c.say(f"Kommt dazu: {service_titles(added)}")
-    if "mousehole" in added and "mousehole" not in state.vpn_services:
+    if GLUETUN in added:  # a new VPN: what goes through it?
+        install.pick_tunnel(ctx, state)
+    if "mousehole" in added:
         # Mousehole must show MAM the same address as qBittorrent, so it goes into the tunnel too.
-        state.vpn_services.append("mousehole")
+        state.tunnel_add(["mousehole"])
     if CADDY in added:
         busy = _ports_in_use([80, 443])
         if busy:
@@ -604,8 +616,11 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     install.check_compose(ctx)
     install.login_for_private_images(ctx, state, env)
     ctx.docker.compose("pull", *added)
-    ctx.docker.compose("up", "-d")
+    install.apply_tunnel(ctx, tunnel_before, state)
     install.reload_proxy(ctx, state, changed and CADDY not in added)
+    in_tunnel = [n for n in added if n in state.tunnelled()]
+    if in_tunnel:
+        c.say(f"Läuft im VPN: {service_titles(in_tunnel)} (erreichbar als gluetun:<Port>)")
     c.ok("Eingerichtet und gestartet. `arr connect` trägt die Schlüssel in die Apps ein.")
     for note in notes_4k(added):
         c.say(f"  - {note}")
@@ -616,6 +631,7 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, env = _load(ctx)
     before = state.services()
+    tunnel_before = state.tunnelled()
     for name in a.names:
         if _classify(ctx, name) == "package":
             if name in state.packages:
@@ -645,8 +661,10 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     if not c.confirm("Weiter?", default=False):
         c.say("Abgebrochen.")
         return 1
+    if GLUETUN in gone:
+        state.vpn_all = False  # "everything in the VPN" does not come back by itself with a new one
     changed = install.write_all(ctx, state, env)
-    ctx.docker.compose("up", "-d", "--remove-orphans")
+    install.apply_tunnel(ctx, tunnel_before, state, remove_orphans=True)
     install.reload_proxy(ctx, state, changed)
     c.ok("Entfernt.")
     return 0
@@ -746,7 +764,7 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
         if state.vpn_enabled:
             c.say(
                 f"VPN:         {env.get('VPN_SERVICE_PROVIDER')} ({state.vpn_type}), "
-                f"im Tunnel: {', '.join(state.tunnelled())}"
+                f"im Tunnel: {install.tunnel_words(state)}"
             )
         if env.get("ARR_DOMAIN"):
             offered = ", angeboten: " + ", ".join(state.exposed()) if state.exposed() else ""
@@ -867,6 +885,9 @@ def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argpars
             tunnelled=state.tunnelled(),
         ),
     )
+    for app in ("audioarr", "filmarr"):  # how the other app reaches it
+        if app in state.tunnelled():
+            setattr(options, f"{app}_inner", f"http://{GLUETUN}:{SERVICES[app].port}")
     saved_qb = store.get("qbittorrent")
     if not options.qbittorrent_password and saved_qb:
         options.qbittorrent_user = saved_qb.get("user", "")

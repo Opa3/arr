@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from arrcli import envfile
-from arrcli.catalog import CADDY, GLUETUN, SERVICES, Selection
+from arrcli.catalog import CADDY, DEFAULT_TUNNEL, GLUETUN, SERVICES, Selection
 from arrcli.ui import UserError
 
 DEFAULT_HOME = "/opt/arr"
@@ -67,10 +67,11 @@ class State:
     services_off: List[str] = field(default_factory=list)
     vpn_type: str = "wireguard"
     """``wireguard`` or ``openvpn``: decides which variables the compose file passes on."""
-    vpn_services: List[str] = field(
-        default_factory=lambda: ["qbittorrent", "prowlarr", "mousehole"]
-    )
+    vpn_services: List[str] = field(default_factory=lambda: list(DEFAULT_TUNNEL))
     """Services that run inside the tunnel (only used while gluetun is on)."""
+    vpn_all: bool = False
+    """Everything that can runs in the tunnel, also what is added later; ``vpn_services`` is
+    then not used."""
     vpn_port_forwarding: bool = False
     proxy_external: bool = False
     """The person runs a reverse proxy of their own; arr only says what to enter there. (With
@@ -95,7 +96,27 @@ class State:
         if not self.vpn_enabled:
             return []
         installed = self.services()
-        return [n for n in self.vpn_services if n in installed and SERVICES[n].vpn_capable]
+        chosen = installed if self.vpn_all else self.vpn_services
+        return [n for n in chosen if n in installed and SERVICES[n].vpn_capable]
+
+    def set_tunnel(self, names: List[str], everything: bool = False) -> None:
+        """Choose what runs in the tunnel: the names, or everything that can."""
+        self.vpn_all = everything
+        if not everything:
+            self.vpn_services = list(dict.fromkeys(names))
+
+    def tunnel_add(self, names: List[str]) -> None:
+        if self.vpn_all:
+            return  # everything is in already
+        self.vpn_services += [n for n in dict.fromkeys(names) if n not in self.vpn_services]
+
+    def tunnel_remove(self, names: List[str]) -> None:
+        if not names:
+            return
+        if self.vpn_all:  # from "everything" to "everything but these"
+            self.vpn_services = self.tunnelled()
+            self.vpn_all = False
+        self.vpn_services = [n for n in self.vpn_services if n not in names]
 
     @property
     def proxy(self) -> str:

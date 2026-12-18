@@ -258,10 +258,11 @@ def wire_audioarr(http: Http, found: Dict[str, Found], options: Options, report:
 
     if "audiobookshelf" in options.installed:
         if options.abs_token:
+            abs_host = "gluetun" if "audiobookshelf" in options.tunnelled else "audiobookshelf"
             url = options.abs_url or (
                 f"http://{options.host_ip}:13378"
                 if options.address_mode == "host"
-                else "http://audiobookshelf:80"
+                else f"http://{abs_host}:80"
             )
             _apply_section(
                 http, "audiobookshelf", {"url": url, "token": options.abs_token},

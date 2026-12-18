@@ -148,12 +148,9 @@ def entries(state: State, env: Dict[str, str]) -> List[Entry]:
         if not host:
             continue
         svc = SERVICES[name]
-        upstream_host = "gluetun" if name in state.tunnelled() else name
-        found.append(
-            Entry(
-                name, svc.title, host, f"{upstream_host}:{svc.port}", svc.published_port, svc.public
-            )
-        )
+        tunnel = name in state.tunnelled()
+        upstream = f"gluetun:{svc.port_in(True)}" if tunnel else f"{name}:{svc.port}"
+        found.append(Entry(name, svc.title, host, upstream, svc.published_port, svc.public))
     return found
 
 

@@ -353,6 +353,20 @@ def test_service_url_modes() -> None:
     )
 
 
+def test_audiobookshelf_in_the_tunnel_is_reached_through_gluetun(
+    config_root: Path, apps: Dict[str, FakeApp]
+) -> None:
+    apps["audioarr"].libraries = [
+        {"id": "lib-books", "name": "Hörbücher", "media_type": "book", "folders": ["/data/books"]},
+    ]
+    options = _options(
+        config_root, apps, installed=["audioarr", "audiobookshelf"],
+        tunnelled=["audiobookshelf"], abs_token="abs-token",
+    )  # fmt: skip
+    _run(options, Store(), apps)
+    assert apps["audioarr"].settings["audiobookshelf"]["url"] == "http://gluetun:80"
+
+
 def test_explicit_address_wins() -> None:
     options = wire.Options(Path("."), [], urls={"radarr": "https://radarr.example.org/"})
     found = Found("radarr", api_key="k", port=7878)

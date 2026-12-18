@@ -3,11 +3,15 @@ from __future__ import annotations
 import pytest
 
 from arrcli.catalog import (
+    CADDY,
+    DEFAULT_TUNNEL,
     GLUETUN,
+    GLUETUN_PORTS,
     PACKAGES,
     SERVICES,
     Selection,
     resolve_package_names,
+    tunnel_capable,
 )
 
 
@@ -95,10 +99,33 @@ def test_resolve_unknown_package() -> None:
         resolve_package_names(["audiobooks", "nonsense"])
 
 
-def test_only_vpn_capable_services_may_be_tunnelled() -> None:
+def test_every_service_but_the_tunnel_and_the_proxy_may_be_tunnelled() -> None:
     capable = {n for n, s in SERVICES.items() if s.vpn_capable}
-    assert capable == {"qbittorrent", "prowlarr", "sabnzbd", "mousehole"}
-    assert GLUETUN not in capable
+    assert capable == set(SERVICES) - {GLUETUN, CADDY}
+    assert set(tunnel_capable()) == capable
+    assert set(DEFAULT_TUNNEL) <= capable
+
+
+def test_services_in_one_tunnel_never_share_a_port() -> None:
+    """They share one address: two on the same port cannot start, and gluetun's own are taken."""
+    seen: dict[int, str] = {}
+    for name in tunnel_capable():
+        service = SERVICES[name]
+        ports = [service.port_in(True)] + [
+            int(extra.split(":")[1].split("/")[0]) for extra in service.extra_ports
+        ]
+        for port in {p for p in ports if p}:
+            assert port not in GLUETUN_PORTS, f"{name} would take a port of gluetun"
+            assert port not in seen, f"{name} and {seen[port]} both listen on {port} in the tunnel"
+            seen[port] = name
+
+
+def test_a_service_with_a_tunnel_port_is_told_to_listen_there() -> None:
+    moved = {n: s for n, s in SERVICES.items() if s.tunnel_port}
+    assert set(moved) == {"radarr4k", "sonarr4k", "searxng"}
+    for service in moved.values():
+        assert [value for _key, value in service.tunnel_env] == [str(service.tunnel_port)]
+    assert SERVICES["qbittorrent"].port_in(True) == SERVICES["qbittorrent"].port_in(False)
 
 
 def test_private_images_are_the_two_apps() -> None:

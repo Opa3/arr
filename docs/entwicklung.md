@@ -113,7 +113,11 @@ bauen.
 ## Einen Dienst dazunehmen
 
 1. `Service(...)` in `catalog.py` eintragen (Image, Port, ob er `/data` braucht, ob er PUID/PGID
-   kennt, ob er hinter das VPN darf) und einem Paket zuordnen.
+   kennt) und einem Paket zuordnen. Hinter das VPN darf jeder Dienst außer gluetun und Caddy
+   (`vpn_capable=False`). Zwei Dienste im Tunnel teilen sich eine Adresse und damit die Ports: hat
+   der neue den Port eines anderen, bekommt er `tunnel_port` und in `tunnel_env` die Einstellung,
+   die ihn dorthin verlegt (so bei den 4K-Instanzen und SearXNG). `test_catalog.py` prüft, dass
+   keine zwei Dienste im Tunnel denselben Port belegen.
 2. Braucht er Ordner im Medienordner: `MEDIA_DIRS` in `prepare.py`.
 3. Steht sein API-Key in einer Datei: einen Leser in `connect/keys.py` und in `READERS`; wohin er
    in den Apps gehört, steht in `connect/wire.py` (`FILMARR_KINDS`, `AUDIOARR_KEYED`).
@@ -157,6 +161,14 @@ Server probiert (Probebetrieb):
   Farben dort
 - die beiden 4K-Instanzen (`radarr4k`, `sonarr4k`) als echte Container; `docker compose config`
   nimmt die Datei an, gestartet wurden sie nicht
+- die Wahl, welche Dienste im VPN laufen (`--vpn-services`, `arr vpn add | remove | set --services`,
+  `v` in der Oberfläche): geprüft sind die erzeugten Dateien (`docker compose config` für alle
+  Kombinationen, auch alles im Tunnel) und die Reihenfolge der Befehle (erst stoppen, dann
+  starten). Nicht probiert gegen ein echtes Docker: dass ein Dienst beim Wechsel seinen Port
+  freigibt und gluetun ihn übernimmt (oder umgekehrt), alle Dienste im Tunnel mit einem echten
+  Anbieter, die Ports der 4K-Instanzen (7879/8990) und von SearXNG (8082) im Tunnel
+  (`RADARR__SERVER__PORT`, `SONARR__SERVER__PORT`, `GRANIAN_PORT` aus den Dokumentationen), und
+  dass die Apps die Dienste unter `gluetun:<Port>` erreichen
 
 Nicht gebaut, bewusst: die Verknüpfung der Dienste untereinander (Radarr und Sonarr mit Prowlarr und
 qBittorrent, Stammordner), der Einrichtungsassistent von Jellyfin, Audiobookshelfs Root-Konto und
