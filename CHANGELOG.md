@@ -6,6 +6,27 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Neu
 
+- **Ein NAS als Medienordner**: `arr nas` ist ein Assistent, der eine Freigabe (NFS oder SMB) auf
+  dem Server einbindet, zum Beispiel unter `/srv/media`. `arr install` fragt „Liegen die Medien auf
+  einem NAS?“ (ohne Frage: `--nas nfs://192.168.1.10/volume1/media` oder `--nas smb://nas/medien`,
+  dazu `--nas-user`, `--nas-options`, `--nas-docker-wait`; das SMB-Passwort nur über
+  `ARR_NAS_PASSWORD`), in der Oberfläche öffnet `n` ihn.
+  - Er fragt Protokoll, Adresse (und prüft, ob das NAS antwortet), listet die Freigaben des NAS
+    (`showmount`, `smbclient`, wenn da) und installiert auf Wunsch `nfs-common` / `cifs-utils`.
+  - Er bindet **zur Probe** ein, mit genau den Optionen der späteren fstab-Zeile, und schreibt erst
+    danach einen Block in `/etc/fstab` (`nofail`, `_netdev`; Sicherung `/etc/fstab.arr-backup`).
+    Das SMB-Passwort liegt in `/etc/arr/nas.credentials` (`0600`), nie in fstab.
+  - Auf Wunsch lässt er Docker erst nach dem NAS starten (`docker.service.d/arr-nas.conf`).
+  - Danach prüft er, ob `PUID:PGID` schreiben kann, ob Hardlinks gehen und dass die Einstellungen
+    der Dienste lokal bleiben (`arr nas check`, auch ohne Assistent nutzbar).
+  - `arr nas status | check | mount | remove` für den Alltag.
+  - **Solange das NAS fehlt, startet `arr` keine Container** (`start`, `restart`, `update`, `add`,
+    Oberfläche, `arr vpn`, `arr proxy`): sie würden in einen leeren Ordner schreiben.
+  - Wird das NAS von außen eingebunden (zum Beispiel vom Proxmox-Host in einen LXC-Container), wählt
+    man „Ist schon eingebunden“: `arr` prüft den Ordner und wacht darüber.
+- Ordner legt `arr` auf einer Freigabe, auf der root nicht schreiben darf („root squash“), als
+  `PUID:PGID` an; einen Besitzer, den das NAS nicht setzen lässt, meldet es als Hinweis statt mit
+  einem Fehler.
 - **Welche Dienste durchs VPN laufen, ist wählbar**: bisher nur qBittorrent, Prowlarr und
   Mousehole, jetzt jeder Dienst außer gluetun und Caddy, bis hin zu allen auf einmal.
   - Bei der Installation: mit VPN fragt `arr install` jetzt, ob nur die Downloader (der Vorschlag),
@@ -28,6 +49,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 Noch nicht an einem echten Docker probiert: geprüft sind die erzeugten Dateien
 (`docker compose config`) und die Reihenfolge der Befehle, nicht der Wechsel eines Dienstes in
 den Tunnel und zurück an einem laufenden gluetun (`docs/entwicklung.md`).
+
+Noch an keinem echten NAS probiert: geprüft sind Adressen, fstab-Block, die Befehle in ihrer
+Reihenfolge (mit einem nachgebauten Rechner), ein echtes `mount -T` mit `tmpfs` als Ersatz und die
+Zeilen mit `systemd-fstab-generator` (`docs/entwicklung.md`).
 
 ## [0.2.0] - 2026-12-17
 

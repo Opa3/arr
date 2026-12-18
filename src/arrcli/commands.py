@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import __version__, install, prepare, proxy, vpn
+from arrcli import __version__, install, nascli, prepare, proxy, vpn
 from arrcli.catalog import CADDY, GLUETUN, PACKAGES, SERVICE_ORDER, SERVICES, service_titles
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
 from arrcli.connect import wire
@@ -127,21 +127,31 @@ def _choose_folders(ctx: Context, a: argparse.Namespace) -> Tuple[Context, Path]
         if folder != ctx.home.path:
             home = Home(folder)
             ctx = Context(home, c, Docker(home))
-    if media:
+    nas_plan = None
+    if getattr(a, "nas", None):
+        nas_plan = nascli.install_plan(ctx, a)
+        media_path = Path(nas_plan.mount)
+    elif media:
         media_path = _absolute(media, "--media-dir")
     elif c.interactive:
-        media_path = _ask_folder(
-            ctx,
-            "Wo liegen die Medien?",
-            DEFAULT_MEDIA,
-            "Vorschlag: /srv/media, ein Ordner auf einem großen Laufwerk für Filme, Serien, "
-            "Hörbücher und Downloads zusammen. Nur auf einem Laufwerk gehen Hardlinks beim "
-            "Import: nichts braucht doppelt Platz.",
-            100,
-            "Medienordner",
+        nas_plan = nascli.install_plan(ctx, a)  # asks if they are on a NAS
+        media_path = (
+            Path(nas_plan.mount)
+            if nas_plan
+            else _ask_folder(
+                ctx,
+                "Wo liegen die Medien?",
+                DEFAULT_MEDIA,
+                "Vorschlag: /srv/media, ein Ordner auf einem großen Laufwerk für Filme, Serien, "
+                "Hörbücher und Downloads zusammen. Nur auf einem Laufwerk gehen Hardlinks beim "
+                "Import: nichts braucht doppelt Platz.",
+                100,
+                "Medienordner",
+            )
         )
     else:
         media_path = Path(DEFAULT_MEDIA)
+    a.nas_plan = nas_plan  # what ``cmd_install`` mounts once the person has confirmed
     return ctx, media_path.resolve()
 
 
@@ -190,6 +200,7 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         raise UserError("--vpn-services gehört zum VPN: mit --vpn oder --packages …,vpn.")
 
     ctx, media = _choose_folders(ctx, a)
+    nas_plan = getattr(a, "nas_plan", None)  # set when the media are on a NAS
     home = ctx.home
     if home.installed():
         raise UserError(already.format(home.path))
@@ -218,6 +229,11 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     c.say(f"  Dienste:     {service_titles(state.services())}")
     c.say(f"  arr:         {home.path}")
     c.say(f"  Medien:      {media}")
+    if nas_plan and nas_plan.source:
+        how = nas_plan.protocol.upper()
+        c.say(f"  NAS:         {nas_plan.source} ({how}), auf {media} eingebunden")
+    elif nas_plan:
+        c.say(f"  NAS:         schon eingebunden auf {media} (arr prüft es nur)")
     c.say(f"  Dateien von: {owner}  (ändern mit --user NAME)")
     c.say(f"  Zeitzone:    {tz}")
     if state.vpn_enabled:
@@ -239,6 +255,10 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
             a.vpn_port_forwarding or "",
             a.vpn_ovpn or "",
         )
+    if nas_plan:
+        if nas_plan.protocol != "extern":
+            c.head("NAS einbinden")
+        nascli.apply_for_install(ctx, nas_plan, puid, pgid, state, env["CONFIG_ROOT"])
     install.write_all(ctx, state, env)
     warning = home.remember()
     if warning:

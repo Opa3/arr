@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
 from arrcli import commands as cmd
-from arrcli import install, monitor, prepare, vpn
+from arrcli import install, monitor, nascli, prepare, vpn
 from arrcli.catalog import DEFAULT_TUNNEL, GLUETUN, PACKAGES, SERVICES, service_titles
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -226,8 +226,8 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
 
 HINTS = [
     ("↑↓", "wählen"), ("Enter", "Menü"), ("s", "Start"), ("x", "Stopp"), ("r", "Neustart"),
-    ("l", "Logs"), ("v", "VPN"), ("p", "Pakete und 4K"), ("a", "Alle"), ("o", "Sortieren"),
-    ("q", "Ende"),
+    ("l", "Logs"), ("v", "VPN"), ("p", "Pakete und 4K"), ("n", "NAS"), ("a", "Alle"),
+    ("o", "Sortieren"), ("q", "Ende"),
 ]  # fmt: skip
 
 
@@ -601,6 +601,9 @@ class App:
             self.packages()
         elif key == "v":
             self.menu_vpn()
+        elif key == "n":
+            self.shell_out(lambda: nascli.cmd_nas(self.shell_ctx, nascli.args()))
+            self.reload()
         elif self.selected:
             row = self.row()
             if key == "ENTER":

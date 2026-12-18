@@ -7,7 +7,7 @@ import sys
 from typing import List, Optional
 
 from arrcli import commands as cmd
-from arrcli import custom, proxycli, tui, vpn
+from arrcli import custom, nascli, proxycli, tui, vpn
 from arrcli.config import Home
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -24,6 +24,7 @@ Beispiele:
   arr connect --config-root /opt/yams/config     vorhandenes YAMS mit AudioARR/Filmarr verbinden
   arr vpn [status|check|start|stop|logs|config|set|add|remove]   das VPN (gluetun) betreiben
   arr proxy [status|set|add|remove|snippet|check]     Domain und Reverse Proxy (Caddy oder eigener)
+  arr nas [setup|status|check|mount|remove]    ein NAS (NFS oder SMB) als Medienordner einbinden
   arr config [list|get|set|unset|apply]    Einstellungen und Geheimnisse (.env) verwalten
   arr custom [list|edit|example]      eigene Dienste in compose.custom.yaml
 Anleitung: docs/anleitung.md"""
@@ -108,6 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Zertifikate: auto (Let's Encrypt), internal (Caddys eigene Stelle), off",
     )
     p.add_argument("--proxy-email", metavar="ADRESSE", help="E-Mail für Let's Encrypt")
+    nascli.add_arguments(p)  # --nas …: the media on a NAS (the media folder is then the mount)
     p.add_argument("--no-start", action="store_true", help="nur Dateien schreiben")
     p.add_argument("--no-connect", action="store_true", help="die Dienste nicht verbinden")
 
@@ -220,6 +222,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="bei snippet: unter dieser Adresse erreicht dein Proxy diesen Server (127.0.0.1)",
     )
     p.add_argument("--no-apply", action="store_true", help="bei set, add, remove: nur schreiben")
+
+    p = add(
+        "nas",
+        nascli.cmd_nas,
+        "ein NAS (NFS oder SMB) als Medienordner einbinden: setup, status, check, mount, remove",
+    )
+    p.add_argument(
+        "action",
+        choices=nascli.ACTIONS,
+        metavar="Aktion",
+        nargs="?",
+        default=None,
+        help="setup (der Assistent) | status | check | mount | remove; ohne Angabe: status, "
+        "wenn schon eingerichtet, sonst der Assistent",
+    )
+    nascli.add_arguments(p)
+    p.add_argument("--mount", metavar="ORDNER", help="bei setup: wohin (Vorgabe: der Medienordner)")
+    p.add_argument("--puid", type=int, help="bei setup und check: Benutzer-ID der Dienste")
+    p.add_argument("--pgid", type=int, help="bei setup und check: Gruppen-ID der Dienste")
 
     p = add("custom", custom.cmd_custom, "eigene Dienste in compose.custom.yaml")
     p.add_argument("action", choices=custom.ACTIONS, nargs="?", default="list",
