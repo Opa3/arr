@@ -21,8 +21,8 @@ arr                                # danach: die Oberfläche (oder arr start | s
 ```
 
 `arr` ohne Befehl öffnet im Terminal eine Übersicht: alle Dienste mit Zustand, **CPU und RAM**,
-starten, stoppen, neu starten, Logs lesen, Pakete dazunehmen (zum Beispiel ein zweites Radarr und
-Sonarr für 4K). Dafür braucht `arr` nichts außer Python: die Oberfläche nutzt `curses` aus der
+starten, stoppen, neu starten, Logs lesen, Pakete mit der Leertaste an- und abwählen (zum Beispiel
+ein zweites Radarr und Sonarr für 4K) und dabei sehen, wie weit es ist. Dafür braucht `arr` nichts außer Python: die Oberfläche nutzt `curses` aus der
 Standardbibliothek.
 
 Der Installer fragt, was installiert werden soll und wohin (Vorschläge `/opt/arr` und
