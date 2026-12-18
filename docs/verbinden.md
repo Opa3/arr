@@ -50,8 +50,10 @@ umgekehrt, wenn beide laufen. Die geteilte Gesamtübersicht und andere Funktione
 ab Werk ausgeschaltet sind, lässt `arr` aus; das schaltest du selbst in den Einstellungen ein.
 
 **Adressen**: bei einer Installation von `arr` ist es der Containername mit dem Port im Container
-(`http://radarr:7878`, `http://sonarr:8989` …), hinter dem VPN `http://gluetun:8081` und
-`http://gluetun:9696`. Hat ein Dienst eine URL-Basis (`/radarr`), wird sie angehängt. Mit
+(`http://radarr:7878`, `http://sonarr:8989` …), hinter dem VPN `http://gluetun:<Port>`, etwa
+`http://gluetun:8081` für qBittorrent und `http://gluetun:9696` für Prowlarr. Welche Dienste im VPN
+laufen, steht in `arr vpn config`; wechselt einer, ändert sich seine Adresse, dann `arr connect
+--force`. Hat ein Dienst eine URL-Basis (`/radarr`), wird sie angehängt. Mit
 `--url radarr=https://radarr.example.org` gibst du eine andere Adresse vor.
 
 ## Der erste Start der Apps

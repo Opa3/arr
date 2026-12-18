@@ -102,6 +102,9 @@ class StubDocker:
     def logs(self, container: str, tail: int = 400) -> str:
         return self.log_text
 
+    def validate(self) -> Optional[str]:
+        return None
+
 
 @pytest.fixture
 def docker() -> StubDocker:
@@ -533,3 +536,179 @@ def test_a_terminal_that_is_not_utf8_gets_plain_letters() -> None:
     assert tui.asciify("läuft nicht gesund \u2013 Größe …") == "laeuft nicht gesund - Groesse ..."
     assert tui.asciify("↑↓ ● ○ „Ja“") == '^v * o "Ja"'
     assert tui.asciify("日本") == "??"
+
+
+# --- the VPN ------------------------------------------------------------------------------------
+
+VPN_ENV = {
+    "PUID": "1000", "PGID": "1000", "TZ": "UTC", "MEDIA_ROOT": "/m", "ARR_SUBNET": "172.29.60.0/24",
+    "VPN_SERVICE_PROVIDER": "protonvpn", "WIREGUARD_PRIVATE_KEY": "not-a-real-key",
+}  # fmt: skip
+
+
+@pytest.fixture
+def with_vpn(home: Home, docker: StubDocker) -> Context:
+    home.save_state(State(packages=["audiobooks", "movies", "audioarr", "vpn"]))
+    home.save_env(dict(VPN_ENV))
+    docker.ps = PS + "gluetun|running|Up 1 hour (healthy)\nqbittorrent|running|Up 1 hour\n"
+    return Context(home, Console(assume_yes=True), docker)  # type: ignore[arg-type]
+
+
+def row_of(screen: FakeScreen, title: str) -> str:
+    return next(line for line in screen.text().splitlines() if f" {title} " in f" {line} ")
+
+
+def test_the_list_marks_who_is_in_the_vpn(with_vpn: Context) -> None:
+    app, screen = make(with_vpn)
+    app.draw()
+    assert "VPN" in screen.line(2)
+    assert " ja " in row_of(screen, "qBittorrent") + " "
+    assert " nein " in row_of(screen, "Radarr") + " "
+    # gluetun itself and what cannot go through it get no mark
+    assert "ja" not in row_of(screen, "gluetun") and "nein" not in row_of(screen, "gluetun")
+
+
+def test_without_a_vpn_there_is_no_column_for_it(installed: Context) -> None:
+    app, screen = make(installed)
+    app.draw()
+    assert "VPN" not in screen.line(2)
+    assert " ja " not in screen.text() and " nein " not in screen.text()
+
+
+def test_the_selected_service_says_it_runs_in_the_vpn(with_vpn: Context) -> None:
+    app, screen = make(with_vpn)
+    app.selected = "qbittorrent"
+    app.draw()
+    assert "(läuft im VPN)" in screen.text()
+    app.selected = "radarr"
+    app.draw()
+    assert "(läuft im VPN)" not in screen.text()
+
+
+def test_the_vpn_column_gives_way_before_the_numbers_do(with_vpn: Context) -> None:
+    app, screen = make(with_vpn, width=tui.MIN_WIDTH, height=tui.MIN_HEIGHT + 8)
+    app.selected = "radarr"
+    app.draw()
+    radarr = row_of(screen, "Radarr")
+    assert radarr.rstrip().endswith("1,2 GB") and "12 %" in radarr
+    assert all(len(screen.line(y)) <= tui.MIN_WIDTH for y in range(screen.height))
+    wide, screen = make(with_vpn, width=110)
+    wide.draw()
+    assert "VPN" in screen.line(2) and "http://" in row_of(screen, "Radarr")
+
+
+def test_v_puts_the_selected_service_into_the_vpn(with_vpn: Context, docker: StubDocker) -> None:
+    app, screen = make(with_vpn)
+    app.selected = "radarr"
+    screen.keys = ["ENTER"]  # the first item: Radarr ins VPN nehmen
+    app.handle("v")
+    finish(app)
+    assert app.message[0] == "Radarr läuft jetzt im VPN." and app.message[1] == "ok"
+    # everything in the tunnel and gluetun stop first, so the port can move; all captured
+    assert docker.compose_calls[0][0][0] == "stop" and docker.compose_calls[0][1] is True
+    assert {"radarr", "qbittorrent", "gluetun"} <= set(docker.compose_calls[0][0])
+    assert docker.compose_calls[-1] == (("up", "-d"), True)
+    assert with_vpn.home.load_state().vpn_services[-1] == "radarr"
+    assert app.tunnel["radarr"] == "yes"  # the list was read again
+    assert "radarr" in (with_vpn.home.path / "compose.yaml").read_text()
+    app.draw()
+    assert " ja " in row_of(screen, "Radarr") + " "
+
+
+def test_the_service_menu_takes_a_service_out_of_the_vpn(
+    with_vpn: Context, docker: StubDocker
+) -> None:
+    app, screen = make(with_vpn)
+    app.selected = "qbittorrent"  # running: Neu starten, Stoppen, Logs ansehen, Aus dem VPN nehmen
+    screen.keys = ["4"]
+    app.menu_service()
+    finish(app)
+    assert app.message[0] == "qBittorrent läuft nicht mehr im VPN."
+    assert "qbittorrent" not in with_vpn.home.load_state().tunnelled()
+    assert app.tunnel["qbittorrent"] == "no"
+    text = (with_vpn.home.path / "compose.yaml").read_text()
+    assert '"8081:8081"' in text.split("\n  qbittorrent:\n")[1]  # publishes its own port again
+
+
+def test_the_service_menu_offers_the_vpn_only_where_it_makes_sense(
+    with_vpn: Context, installed: Context
+) -> None:
+    app, screen = make(with_vpn)
+    app.selected = "gluetun"  # the VPN itself cannot go through the VPN
+    app.draw()
+    screen.keys = ["ESC"]
+    app.menu_service()
+    assert "VPN nehmen" not in screen.text()
+    app, screen = make(installed)  # no VPN installed: no item
+    app.selected = "radarr"
+    screen.keys = ["ESC"]
+    app.menu_service()
+    assert "VPN nehmen" not in screen.text()
+
+
+def test_the_vpn_menu_can_send_everything_through_it_after_asking(
+    with_vpn: Context, docker: StubDocker
+) -> None:
+    app, screen = make(with_vpn)
+    app.selected = "radarr"
+    screen.keys = ["2", "1"]  # Alles ins VPN, then "Nein"
+    app.handle("v")
+    assert app.job is None and docker.compose_calls == []
+    assert with_vpn.home.load_state().vpn_all is False
+    screen.keys = ["2", "2"]  # Alles ins VPN, then "Ja"
+    app.handle("v")
+    finish(app)
+    assert with_vpn.home.load_state().vpn_all is True
+    assert app.message[0].startswith("Alles, was es kann, läuft jetzt im VPN")
+    assert app.tunnel["jellyfin"] == "yes" and app.tunnel["audioarr"] == "yes"
+    assert "gluetun" not in app.tunnel and "caddy" not in app.tunnel
+
+
+def test_the_vpn_menu_can_go_back_to_the_downloaders(with_vpn: Context, docker: StubDocker) -> None:
+    state = with_vpn.home.load_state()
+    state.set_tunnel([], everything=True)
+    with_vpn.home.save_state(state)
+    app, screen = make(with_vpn)
+    app.selected = "gluetun"  # no "one" item for the VPN itself: all, downloaders
+    screen.keys = ["2", "2"]
+    app.handle("v")
+    finish(app)
+    state = with_vpn.home.load_state()
+    assert state.vpn_all is False and state.tunnelled() == ["qbittorrent", "prowlarr"]
+    assert app.tunnel["radarr"] == "no" and app.tunnel["qbittorrent"] == "yes"
+
+
+def test_a_vpn_without_its_login_says_what_is_missing_and_changes_nothing(
+    with_vpn: Context, docker: StubDocker
+) -> None:
+    env = with_vpn.home.env()
+    del env["WIREGUARD_PRIVATE_KEY"]
+    with_vpn.home.save_env(env)
+    app, screen = make(with_vpn)
+    app.selected = "radarr"
+    screen.keys = ["ENTER"]
+    app.handle("v")
+    finish(app)
+    assert app.message[1] == "bad" and "WIREGUARD_PRIVATE_KEY" in app.message[0]
+    assert docker.compose_calls == []
+    assert "radarr" not in with_vpn.home.load_state().vpn_services
+
+
+def test_v_without_a_vpn_offers_to_set_it_up(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, screen = make(installed)
+    screen.keys = ["ESC"]
+    app.handle("v")
+    assert app.job is None and screen.outside_runs == 0
+    asked: List[str] = []
+    monkeypatch.setattr(app, "toggle_package", lambda name, have: asked.append(name) or True)
+    screen.keys = ["ENTER"]
+    app.handle("v")
+    assert asked == ["vpn"]
+
+
+def test_the_vpn_key_is_in_the_hints(with_vpn: Context) -> None:
+    app, screen = make(with_vpn)
+    app.draw()
+    assert "v VPN" in screen.text()

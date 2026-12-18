@@ -46,7 +46,7 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `audioarr` | AudioARR (privates Image; braucht `audiobooks`) |
 | `filmarr` | Filmarr (privates Image; braucht `movies` oder `series`) |
 | `usenet` | SABnzbd |
-| `vpn` | gluetun: qBittorrent, Prowlarr und Mousehole laufen im VPN |
+| `vpn` | gluetun: qBittorrent, Prowlarr und Mousehole laufen im VPN; welche Dienste noch (bis hin zu allen), wählst du bei der Installation oder mit `arr vpn` und `v` in der Oberfläche |
 | `mam` | Mousehole: hält die Adresse bei MyAnonamouse aktuell (braucht `audiobooks`) |
 | `websearch` | SearXNG für die KI-Hilfen von AudioARR (braucht `audioarr`) |
 | `proxy` | Caddy: die Apps unter eigenen Namen mit HTTPS (braucht eine Domain, Ports 80 und 443) |
@@ -59,8 +59,9 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 `update`, `add`, `remove`, `config`, `connect`, `credentials`, `backup`, `urls`, `destroy`,
 `self-update`, dazu vier, die etwas verwalten:
 
-- `arr vpn status | check | start | stop | restart | logs | config | set | providers`: das VPN
-  betreiben und die aktuelle Einstellung von gluetun sehen
+- `arr vpn status | check | start | stop | restart | logs | config | set | add | remove | providers`:
+  das VPN betreiben, die aktuelle Einstellung von gluetun sehen und wählen, welche Dienste durch das
+  VPN laufen (`arr vpn add radarr`, `arr vpn set --services all`)
 - `arr proxy status | set | add | remove | snippet | check`: Domain und Reverse Proxy (Caddy von
   `arr` oder dein eigener)
 - `arr config list | get | set | unset | apply`: alle Einstellungen und Geheimnisse an einem Ort

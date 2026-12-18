@@ -14,7 +14,7 @@ import urllib.request
 from typing import Dict, List
 
 from arrcli import install, prepare, providers
-from arrcli.catalog import GLUETUN, SERVICES
+from arrcli.catalog import DEFAULT_TUNNEL, GLUETUN, SERVICES, service_titles
 from arrcli.config import State, is_secret
 from arrcli.context import Context
 from arrcli.ui import UserError
@@ -22,7 +22,10 @@ from arrcli.ui import UserError
 IP_ENDPOINTS = ["https://ipinfo.io/ip", "https://api.ipify.org", "https://checkip.amazonaws.com"]
 IPV4 = re.compile(r"\d+\.\d+\.\d+\.\d+")
 FORWARDED_PORT_FILE = "/tmp/gluetun/forwarded_port"
-ACTIONS = ["status", "check", "start", "stop", "restart", "logs", "config", "set", "providers"]
+ACTIONS = [
+    "status", "check", "start", "stop", "restart", "logs", "config", "set", "add", "remove",
+    "providers",
+]  # fmt: skip
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -106,6 +109,7 @@ def check(ctx: Context, a: argparse.Namespace) -> int:
     mine = host_public_ip()
     c.say(f"Adresse des Servers: {mine or 'nicht zu ermitteln'}")
     problems = 0
+    inside = container_public_ip(ctx, GLUETUN) if state.tunnelled() else ""
     for name in state.tunnelled():
         if (ctx.docker.container_state(name) or ("", ""))[0] != "running":
             c.warn(f"{name} läuft nicht (arr vpn start).")
@@ -113,7 +117,11 @@ def check(ctx: Context, a: argparse.Namespace) -> int:
             continue
         theirs = container_public_ip(ctx, name)
         c.say(f"{SERVICES[name].title}: {theirs or 'nicht zu ermitteln'}")
-        if not theirs:
+        if not theirs and inside:
+            # It shares the network of gluetun, which does reach the internet: the image just has
+            # neither curl nor wget (many apps do not), so there is nothing to ask it.
+            c.dim(f"  {name} hat weder curl noch wget, teilt sich aber das Netz mit gluetun.")
+        elif not theirs:
             c.warn(f"{name} erreicht das Netz nicht (gluetun verbunden? `arr vpn logs`).")
             problems += 1
         elif theirs == mine:
@@ -191,7 +199,7 @@ def show_config(ctx: Context, a: argparse.Namespace) -> int:
         ),
         ("Länder", env.get("SERVER_COUNTRIES") or "alle"),
         ("Port-Weiterleitung", env.get("VPN_PORT_FORWARDING", "off")),
-        ("Im Tunnel", ", ".join(state.tunnelled()) or "nichts"),
+        ("Im Tunnel", install.tunnel_words(state)),
         ("Ports (über gluetun)", ", ".join(ports) or "-"),
         ("HTTP-Proxy im Netz", f"http://{GLUETUN}:8888"),
         ("Netz von arr", env.get("ARR_SUBNET", "-")),
@@ -233,6 +241,7 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
     """Change the tunnel's settings in one place and apply them."""
     c = ctx.console
     state, env = _load(ctx)
+    before = state.tunnelled()
     changed: List[str] = []
     if a.provider:
         changed.append("Anbieter")
@@ -242,12 +251,8 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
     if a.port_forwarding:
         changed.append("Port-Weiterleitung")
     if a.services is not None:
-        names = [n.strip() for n in a.services.split(",") if n.strip()]
-        for name in names:
-            if name not in SERVICES or not SERVICES[name].vpn_capable:
-                able = ", ".join(n for n, s in SERVICES.items() if s.vpn_capable)
-                raise UserError(f"„{name}“ kann nicht im Tunnel laufen. Möglich: {able}.")
-        state.vpn_services = names
+        everything, names = install.parse_tunnel(a.services)
+        state.set_tunnel(names, everything)
         changed.append("Dienste im Tunnel")
     if a.ovpn:
         changed.append("OpenVPN-Datei")
@@ -272,9 +277,88 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
     if a.no_apply:
         c.say("Übernehmen: arr config apply")
         return 0
-    ctx.docker.compose("up", "-d")
+    install.apply_tunnel(ctx, before, state)
     install.reload_proxy(ctx, state, caddyfile_changed)  # who is in the tunnel decides the address
     c.ok("Übernommen. Prüfen: arr vpn status und arr vpn check")
+    return 0
+
+
+def _sentence(state: State, before: List[str]) -> str:
+    """What changed in the tunnel, in one sentence."""
+    after = state.tunnelled()
+    entered = [n for n in after if n not in before]
+    left = [n for n in before if n not in after]
+    parts = []
+    if state.vpn_all and len(entered) > 1:
+        parts.append("Alles, was es kann, läuft jetzt im VPN")
+    elif entered:
+        parts.append(f"{service_titles(entered)} läuft jetzt im VPN")
+    if left:
+        parts.append(f"{service_titles(left)} läuft nicht mehr im VPN")
+    return "; ".join(parts) + "." if parts else "Am VPN hat sich nichts geändert."
+
+
+def change_tunnel(
+    ctx: Context,
+    add: List[str],
+    remove: List[str],
+    everything: bool = False,
+    downloaders: bool = False,
+    apply: bool = True,
+    capture: bool = False,
+) -> str:
+    """Move services into or out of the tunnel, write the files and (with ``apply``) put the
+    containers in line. ``everything`` / ``downloaders`` first set the whole choice. With
+    ``capture`` nothing is printed (the screen calls this from a job); returns a sentence."""
+    state, env = _load(ctx)
+    before = state.tunnelled()
+    for name in [*add, *remove]:
+        install.check_tunnel_name(name)
+    missing = [n for n in add if n not in state.services()]
+    if missing:
+        raise UserError(
+            f"„{missing[0]}“ ist nicht eingerichtet (Dazunehmen: arr add {missing[0]})."
+        )
+    if everything:
+        state.set_tunnel([], True)
+    elif downloaders:
+        state.set_tunnel(list(DEFAULT_TUNNEL))
+    state.tunnel_add(add)
+    state.tunnel_remove(remove)
+    install.check_vpn(state, env)  # say what is missing before gluetun fails on it
+    env = prepare.default_env(
+        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
+    )
+    caddyfile_changed = install.write_all(ctx, state, env)
+    install.check_compose(ctx)
+    sentence = _sentence(state, before)
+    if apply:
+        install.apply_tunnel(ctx, before, state, capture=capture)
+        install.reload_proxy(ctx, state, caddyfile_changed, say=not capture)
+    return sentence
+
+
+def tunnel_add(ctx: Context, a: argparse.Namespace) -> int:
+    """``arr vpn add radarr sonarr``: these services go through the VPN."""
+    if not a.names:
+        raise UserError("Welche Dienste? Zum Beispiel: arr vpn add radarr sonarr")
+    c = ctx.console
+    c.ok(change_tunnel(ctx, a.names, [], apply=not a.no_apply))
+    if a.no_apply:
+        c.say("Übernehmen: arr config apply")
+    else:
+        c.say("Die Dienste sind jetzt unter gluetun:<Port> erreichbar (arr connect nachziehen).")
+    return 0
+
+
+def tunnel_remove(ctx: Context, a: argparse.Namespace) -> int:
+    """``arr vpn remove radarr``: these services leave the VPN."""
+    if not a.names:
+        raise UserError("Welche Dienste? Zum Beispiel: arr vpn remove radarr")
+    c = ctx.console
+    c.ok(change_tunnel(ctx, [], a.names, apply=not a.no_apply))
+    if a.no_apply:
+        c.say("Übernehmen: arr config apply")
     return 0
 
 
@@ -300,6 +384,8 @@ HANDLERS = {
     "logs": logs,
     "config": show_config,
     "set": set_config,
+    "add": tunnel_add,
+    "remove": tunnel_remove,
     "providers": show_providers,
 }
 

@@ -180,3 +180,12 @@ def test_monitor_does_not_ask_for_stats_when_nothing_runs() -> None:
     mon = Monitor(docker)
     mon.poll_once()
     assert docker.stats_asked == 0 and mon.snapshot()[1] == {}
+
+
+def test_rows_know_whether_they_run_in_the_tunnel() -> None:
+    rows = monitor.build_rows(
+        ["radarr", "qbittorrent", "caddy"],
+        {}, {}, {}, {}, {},
+        tunnel={"radarr": "no", "qbittorrent": "yes"},
+    )  # fmt: skip
+    assert [row.tunnel for row in rows] == ["no", "yes", ""]

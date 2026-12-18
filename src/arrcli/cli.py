@@ -22,7 +22,7 @@ Beispiele:
   arr update                          neue Images laden und neu starten
   arr add series                      Serien dazunehmen
   arr connect --config-root /opt/yams/config     vorhandenes YAMS mit AudioARR/Filmarr verbinden
-  arr vpn [status|check|start|stop|logs|config|set]   das VPN (gluetun) betreiben
+  arr vpn [status|check|start|stop|logs|config|set|add|remove]   das VPN (gluetun) betreiben
   arr proxy [status|set|add|remove|snippet|check]     Domain und Reverse Proxy (Caddy oder eigener)
   arr config [list|get|set|unset|apply]    Einstellungen und Geheimnisse (.env) verwalten
   arr custom [list|edit|example]      eigene Dienste in compose.custom.yaml
@@ -68,7 +68,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--puid", type=int)
     p.add_argument("--pgid", type=int)
     p.add_argument("--tz", help="Zeitzone, zum Beispiel Europe/Berlin")
-    p.add_argument("--vpn", action="store_true", help="gluetun für qBittorrent und Prowlarr")
+    p.add_argument("--vpn", action="store_true", help="gluetun: Dienste durchs VPN schicken")
+    p.add_argument(
+        "--vpn-services",
+        metavar="LISTE",
+        help="was durchs VPN geht: all (alles, was es kann) oder eine Liste wie "
+        "qbittorrent,prowlarr (Vorgabe: qBittorrent, Prowlarr, Mousehole; schaltet --vpn ein)",
+    )
     p.add_argument(
         "--vpn-provider",
         metavar="ANBIETER",
@@ -157,8 +163,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="Aktion",
         nargs="?",
         default="status",
-        help="status (Vorgabe) | check | start | stop | restart | logs | config | set | providers",
+        help="status (Vorgabe) | check | start | stop | restart | logs | config | set | "
+        "add DIENST | remove DIENST | providers",
     )
+    p.add_argument("names", nargs="*", metavar="Dienst", help="bei add und remove")
     p.add_argument("-f", "--follow", action="store_true", help="bei logs: mitlesen")
     p.add_argument("--tail", type=int, default=200, help="bei logs: so viele Zeilen")
     p.add_argument("--provider", help="bei set: VPN-Anbieter (siehe gluetun-Wiki)")
@@ -171,9 +179,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--ovpn", metavar="DATEI", help="bei set: eigene OpenVPN-Datei (Anbieter custom)"
     )
     p.add_argument(
-        "--services", help="bei set: Dienste im Tunnel, zum Beispiel qbittorrent,prowlarr"
+        "--services",
+        help="bei set: Dienste im Tunnel, zum Beispiel qbittorrent,prowlarr, oder all für alles",
     )
-    p.add_argument("--no-apply", action="store_true", help="bei set: nur schreiben, nicht starten")
+    p.add_argument(
+        "--no-apply", action="store_true", help="bei set, add, remove: nur schreiben, nicht starten"
+    )
 
     p = add(
         "proxy",

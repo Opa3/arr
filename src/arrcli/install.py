@@ -6,10 +6,19 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from arrcli import compose, prepare, providers, proxy
-from arrcli.catalog import CADDY, PACKAGES, SERVICES, resolve_package_names
+from arrcli.catalog import (
+    CADDY,
+    DEFAULT_TUNNEL,
+    GLUETUN,
+    PACKAGES,
+    SERVICES,
+    resolve_package_names,
+    service_titles,
+    tunnel_capable,
+)
 from arrcli.config import State
 from arrcli.context import Context
 from arrcli.ui import Console, UserError
@@ -29,22 +38,26 @@ def write_all(ctx: Context, state: State, env: Dict[str, str]) -> bool:
     return changed
 
 
-def reload_proxy(ctx: Context, state: State, changed: bool) -> None:
+def reload_proxy(ctx: Context, state: State, changed: bool, say: bool = True) -> None:
     """Caddy reads its Caddyfile when it starts: after a change tell the running one to read it
-    again (without a break), or restart it if that does not work."""
+    again (without a break), or restart it if that does not work. ``say`` False: print nothing
+    (the screen calls this from a job)."""
     if not changed or CADDY not in state.services():
         return
     try:
         ctx.docker.compose(
-            "exec", "-T", CADDY, "caddy", "reload", "--config", "/etc/caddy/Caddyfile"
-        )
+            "exec", "-T", CADDY, "caddy", "reload", "--config", "/etc/caddy/Caddyfile",
+            capture=not say,
+        )  # fmt: skip
     except UserError:
         try:
-            ctx.docker.compose("restart", CADDY)
+            ctx.docker.compose("restart", CADDY, capture=not say)
         except UserError:
-            ctx.console.warn("Caddy ließ sich nicht neu laden. Prüfen: arr logs caddy")
+            if say:
+                ctx.console.warn("Caddy ließ sich nicht neu laden. Prüfen: arr logs caddy")
             return
-    ctx.console.ok("Caddy hat die neuen Namen geladen.")
+    if say:
+        ctx.console.ok("Caddy hat die neuen Namen geladen.")
 
 
 def check_compose(ctx: Context) -> None:
@@ -278,6 +291,111 @@ def check_vpn(state: State, env: Dict[str, str]) -> None:
     problem = prepare.vpn_problem(state, env)
     if problem:
         raise UserError(problem)
+
+
+# --- what goes through the VPN ---------------------------------------------------------------
+
+ALL_WORDS = ("all", "alle", "alles")
+NOT_IN_TUNNEL = {
+    GLUETUN: "er ist der Tunnel selbst",
+    CADDY: "er braucht die Ports 80 und 443 des Servers",
+}
+
+
+def parse_tunnel(text: str) -> Tuple[bool, List[str]]:
+    """The value of ``--vpn-services`` and ``arr vpn set --services``: ``all`` (everything that
+    can) or a list of service names. Returns ``(everything, names)``."""
+    names = [part.strip().lower() for part in text.split(",") if part.strip()]
+    if not names:
+        raise UserError("Welche Dienste? Eine Liste wie qbittorrent,prowlarr, oder `all` für alle.")
+    if any(name in ALL_WORDS for name in names):
+        if len(names) > 1:
+            raise UserError("„all“ steht allein: entweder alle Dienste oder eine Liste.")
+        return True, []
+    for name in names:
+        check_tunnel_name(name)
+    return False, names
+
+
+def check_tunnel_name(name: str) -> None:
+    """Raises ``UserError`` unless the service exists and may run in the tunnel."""
+    able = ", ".join(tunnel_capable())
+    if name not in SERVICES:
+        raise UserError(f"Einen Dienst „{name}“ gibt es nicht. Im Tunnel können: {able}.")
+    if not SERVICES[name].vpn_capable:
+        why = NOT_IN_TUNNEL.get(name, "")
+        raise UserError(
+            f"„{name}“ kann nicht im Tunnel laufen"
+            + (f" ({why})" if why else "")
+            + f". Möglich: {able}."
+        )
+
+
+def tunnel_words(state: State) -> str:
+    """What runs in the tunnel, for a summary line."""
+    inside = state.tunnelled()
+    if state.vpn_all:
+        return f"alles, was es kann ({len(inside)} Dienste: {service_titles(inside)})"
+    return service_titles(inside) or "nichts"
+
+
+def pick_tunnel(ctx: Context, state: State, given: str = "") -> None:
+    """Choose what runs through the VPN: ``given`` (``--vpn-services``) if there is one, else ask
+    (with a terminal), else keep what ``state`` has (the services that download)."""
+    console = ctx.console
+    if given:
+        everything, names = parse_tunnel(given)
+        state.set_tunnel(names, everything)
+        missing = [n for n in names if n not in state.services()]
+        if missing:
+            console.warn(
+                f"Nicht eingerichtet: {', '.join(missing)}. Sie gehen ins VPN, sobald sie "
+                "dazukommen."
+            )
+        return
+    if not console.interactive:
+        return
+    able = [n for n in state.services() if SERVICES[n].vpn_capable]
+    downloaders = [n for n in DEFAULT_TUNNEL if n in able]
+    console.say("")
+    console.say("Was soll durchs VPN? Was drin ist, geht nur über den Tunnel ins Netz.")
+    console.say(f"  1) Die Downloader: {service_titles(downloaders)} (Vorschlag)")
+    console.say(f"  2) Alles: alle {len(able)} Dienste, die es können")
+    console.say("  3) Selbst auswählen")
+    while True:
+        answer = console.ask("Nummer", "1")
+        if answer in ("1", "2", "3"):
+            break
+        console.warn("Bitte 1, 2 oder 3 schreiben.")
+    if answer == "1":
+        state.set_tunnel(list(DEFAULT_TUNNEL))
+    elif answer == "2":
+        state.set_tunnel([], everything=True)
+    else:
+        options = [(n, SERVICES[n].title, SERVICES[n].description) for n in able]
+        picked = console.choose_many("Welche Dienste durchs VPN?", options, downloaders)
+        state.set_tunnel(picked or list(DEFAULT_TUNNEL))
+        if not picked:
+            console.warn("Nichts gewählt: es bleibt bei den Downloadern.")
+
+
+def apply_tunnel(
+    ctx: Context,
+    before: List[str],
+    state: State,
+    capture: bool = False,
+    remove_orphans: bool = False,
+) -> None:
+    """Put the containers into line with ``state`` after services moved into or out of the
+    tunnel (``before`` is who was in). A published port moves between the service and gluetun,
+    and docker refuses a port that the old container still holds: so everything that is or was in
+    the tunnel, and gluetun, stops first, and ``up`` creates them again."""
+    after = state.tunnelled()
+    if sorted(before) != sorted(after):
+        names = list(dict.fromkeys([*before, *after, GLUETUN]))
+        ctx.docker.compose("stop", *names, capture=capture)
+    args = ["up", "-d"] + (["--remove-orphans"] if remove_orphans else [])
+    ctx.docker.compose(*args, capture=capture)
 
 
 def pick_packages(ctx: Context, raw: Optional[str]) -> List[str]:

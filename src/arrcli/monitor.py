@@ -166,6 +166,9 @@ class Row:
     mem: Optional[int]
     url: str
     description: str = ""
+    tunnel: str = ""
+    """``yes`` runs in the VPN tunnel, ``no`` could but does not, empty: not an option (no VPN, or
+    a service that cannot)."""
 
     @property
     def active(self) -> bool:
@@ -181,8 +184,10 @@ def build_rows(
     live: Dict[str, Live],
     usage: Dict[str, Usage],
     known: bool = True,
+    tunnel: Optional[Dict[str, str]] = None,
 ) -> List[Row]:
-    """``known`` is False before docker has answered once: nothing is claimed about the state."""
+    """``known`` is False before docker has answered once: nothing is claimed about the state.
+    ``tunnel`` maps a name to ``yes`` or ``no`` (see ``Row.tunnel``)."""
     rows: List[Row] = []
     for name in names:
         kind, label = describe(live.get(name)) if known else ("off", "…")
@@ -197,6 +202,7 @@ def build_rows(
                 used.mem if used else None,
                 urls.get(name, ""),
                 descriptions.get(name, ""),
+                (tunnel or {}).get(name, ""),
             )
         )
     return rows

@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import os
+import re
 import stat
 import tarfile
 from pathlib import Path
@@ -640,6 +641,35 @@ def test_connect_managed_install_uses_container_names(
         assert audioarr.settings["qbittorrent"]["url"] == "http://qbittorrent:8081"
 
 
+def test_connect_with_everything_in_the_vpn_uses_gluetun_for_every_address(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    code = install(
+        home, tmp_path, "audiobooks,movies,audioarr,filmarr", "--vpn-provider", "protonvpn",
+        "--vpn-services", "all",
+    )  # fmt: skip
+    assert code == 0
+    for name, port in (("radarr", 7878), ("prowlarr", 9696)):
+        (home / "config" / name / "config.xml").write_text(
+            f"<Config><ApiKey>{name}-key</ApiKey><Port>{port}</Port></Config>", encoding="utf-8"
+        )
+    calls.logs_text = "setup code: SETUP-1234\n"
+    with FakeApp("audioarr") as audioarr, FakeApp("filmarr") as filmarr:
+        code = run(
+            home, "connect", "--audioarr-url", audioarr.url, "--filmarr-url", filmarr.url,
+            "--qbittorrent-user", "arr", "--qbittorrent-password", "pw",
+        )  # fmt: skip
+        assert code == 0, capsys.readouterr()
+        kinds = {c["kind"]: c["base_url"] for c in filmarr.connections}
+        assert kinds["radarr"] == "http://gluetun:7878"
+        assert kinds["qbittorrent"] == "http://gluetun:8081"
+        # The apps are in the tunnel too: they reach each other as gluetun:<port>.
+        assert audioarr.settings["filmarr"]["url"] == "http://gluetun:8586"
+        assert filmarr.settings["audioarr"]["url"] == "http://gluetun:8585"
+
+
 def _names(items: Iterator[Any]) -> List[str]:  # keeps typing imports used
     return [str(i) for i in items]
 
@@ -1061,9 +1091,282 @@ def test_vpn_set_refuses_what_cannot_work(
 ) -> None:
     assert run(vpn_installed, "vpn", "set") == 1  # nothing to change
     assert "Nichts zu ändern" in capsys.readouterr().err
-    assert run(vpn_installed, "vpn", "set", "--services", "radarr") == 1
+    assert run(vpn_installed, "vpn", "set", "--services", "gluetun") == 1
+    assert "kann nicht im Tunnel laufen" in capsys.readouterr().err
+    assert run(vpn_installed, "vpn", "set", "--services", "qbittorrent,caddy") == 1
+    assert "Ports 80 und 443" in capsys.readouterr().err
+    assert run(vpn_installed, "vpn", "set", "--services", "nonsense") == 1
+    assert "gibt es nicht" in capsys.readouterr().err
+    assert run(vpn_installed, "vpn", "set", "--services", "all,qbittorrent") == 1
+    assert "steht allein" in capsys.readouterr().err
+    assert run(vpn_installed, "vpn", "set", "--services", "") == 1
+    assert calls.compose == []
+
+
+# --- what goes through the VPN ------------------------------------------------------------------
+
+
+def composed(home: Path) -> str:
+    return (home / "compose.yaml").read_text(encoding="utf-8")
+
+
+def tunnelled_in(text: str) -> List[str]:
+    """The services whose block in compose.yaml says network_mode service:gluetun."""
+    found = []
+    for block in text.split("\n\n"):
+        if 'network_mode: "service:gluetun"' in block:
+            found.append(re.search(r"^  ([a-z0-9]+):$", block, re.MULTILINE).group(1))  # type: ignore[union-attr]
+    return found
+
+
+def test_install_can_put_everything_through_the_vpn(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    code = install(
+        home, tmp_path, "audiobooks,movies,audioarr,filmarr", "--vpn-provider", "protonvpn",
+        "--vpn-services", "all",
+    )  # fmt: skip
+    assert code == 0
+    assert state(home)["vpn_all"] is True and "vpn" in state(home)["packages"]
+    text = composed(home)
+    assert {"radarr", "jellyfin", "audioarr", "filmarr", "qbittorrent"} <= set(tunnelled_in(text))
+    assert "gluetun" not in tunnelled_in(text)
+
+
+def test_install_takes_a_list_for_the_vpn_and_switches_the_vpn_on(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    code = install(
+        home, tmp_path, "audiobooks,movies", "--vpn-provider", "protonvpn",
+        "--vpn-services", "radarr, qbittorrent",
+    )  # fmt: skip
+    assert code == 0
+    assert state(home)["vpn_all"] is False
+    assert state(home)["vpn_services"] == ["radarr", "qbittorrent"]
+    assert sorted(tunnelled_in(composed(home))) == ["qbittorrent", "radarr"]
+
+
+def test_vpn_services_alone_asks_for_the_vpn(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # No provider and no terminal: arr cannot finish, but it has understood that the VPN is on.
+    assert install(home, tmp_path, "audiobooks", "--vpn-services", "qbittorrent") == 1
+    assert "VPN-Anbieter" in capsys.readouterr().err
+
+
+def test_install_refuses_a_vpn_list_that_cannot_work(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert install(home, tmp_path, "audiobooks", "--vpn", "--vpn-services", "gluetun") == 1
+    assert "kann nicht im Tunnel laufen" in capsys.readouterr().err
+    assert not (home / "arr.json").exists()
+
+
+def test_the_vpn_default_is_still_the_downloaders(vpn_installed: Path) -> None:
+    assert state(vpn_installed)["vpn_all"] is False
+    assert sorted(tunnelled_in(composed(vpn_installed))) == ["mousehole", "prowlarr", "qbittorrent"]
+
+
+def test_install_asks_what_goes_through_the_vpn(
+    home: Path, tmp_path: Path, calls: Calls, interactive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    monkeypatch.setenv("ARR_VPN_WIREGUARD_ADDRESSES", "10.2.0.2/32")
+    asked = interactive(
+        # VPN? yes. What goes through it? 2 = everything. Domain? none. Confirm. Provider.
+        ["j", "2", "", "j", "mullvad", "wireguard"]
+    )  # fmt: skip
+    code = run(
+        home, "install", "--packages", "audiobooks,movies", "--no-start",
+        "--media-dir", str(tmp_path / "media"), *COMMON,
+    )  # fmt: skip
+    assert code == 0
+    assert any("Was soll durchs VPN" in p or p.startswith("Nummer") for p in asked.prompts)
+    assert state(home)["vpn_all"] is True
+    assert {"radarr", "audiobookshelf"} <= set(tunnelled_in(composed(home)))
+
+
+def test_install_offers_the_downloaders_first_and_a_pick_of_your_own(
+    home: Path, tmp_path: Path, calls: Calls, interactive, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    monkeypatch.setenv("ARR_VPN_WIREGUARD_ADDRESSES", "10.2.0.2/32")
+    interactive(
+        # VPN? yes. 3 = choose myself, Enter = keep the preselection. Domain? none. Confirm.
+        ["j", "3", "", "", "j", "mullvad", "wireguard"]
+    )  # fmt: skip
+    code = run(
+        home, "install", "--packages", "audiobooks", "--no-start",
+        "--media-dir", str(tmp_path / "media"), *COMMON,
+    )  # fmt: skip
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Die Downloader: qBittorrent, Prowlarr" in out and "(Vorschlag)" in out
+    assert "[x] qBittorrent" in out and "[ ] Audiobookshelf" in out
+    assert state(home)["vpn_all"] is False
+    assert sorted(tunnelled_in(composed(home))) == ["prowlarr", "qbittorrent"]  # the preselection
+
+
+def test_vpn_set_everything_and_back(vpn_installed: Path, calls: Calls) -> None:
+    assert run(vpn_installed, "vpn", "set", "--services", "all") == 0
+    assert state(vpn_installed)["vpn_all"] is True
+    assert {"audiobookshelf", "prowlarr", "qbittorrent", "mousehole"} <= set(
+        tunnelled_in(composed(vpn_installed))
+    )
+    assert run(vpn_installed, "vpn", "set", "--services", "qbittorrent") == 0
+    assert state(vpn_installed)["vpn_all"] is False
+    assert tunnelled_in(composed(vpn_installed)) == ["qbittorrent"]
+
+
+def test_moving_services_stops_them_and_gluetun_before_the_new_start(
+    vpn_installed: Path, calls: Calls
+) -> None:
+    """A published port moves between the service and gluetun: the old holder must be gone."""
+    assert run(vpn_installed, "vpn", "set", "--services", "all") == 0
+    stop, up = calls.compose[-2], calls.compose[-1]
+    # Audiobookshelf moves in: it, the ones already in, and gluetun let go of their ports first.
+    assert stop[0] == "stop"
+    assert set(stop[1:]) == {"audiobookshelf", "qbittorrent", "prowlarr", "mousehole", "gluetun"}
+    assert up == ("up", "-d")
+    calls.compose.clear()
+    assert run(vpn_installed, "vpn", "set", "--countries", "Germany") == 0
+    assert [c[0] for c in calls.compose] == ["up"]  # nobody moved: no stop
+
+
+def test_vpn_add_and_remove_one_service(vpn_installed: Path, calls: Calls) -> None:
+    run(vpn_installed, "-y", "add", "movies")
+    calls.compose.clear()
+    assert run(vpn_installed, "vpn", "add", "radarr") == 0
+    assert "radarr" in state(vpn_installed)["vpn_services"]
+    assert "radarr" in tunnelled_in(composed(vpn_installed))
+    assert '"7878:7878"' in composed(vpn_installed).split("\n  gluetun:\n")[1]
+    stops = [c for c in calls.compose if c[0] == "stop"]
+    assert stops and "radarr" in stops[0] and "qbittorrent" in stops[0] and "gluetun" in stops[0]
+    assert run(vpn_installed, "vpn", "remove", "radarr", "prowlarr") == 0
+    assert state(vpn_installed)["vpn_services"] == ["qbittorrent", "mousehole"]
+    assert "radarr" not in tunnelled_in(composed(vpn_installed))
+
+
+def test_vpn_remove_from_everything_leaves_the_rest_in(vpn_installed: Path, calls: Calls) -> None:
+    run(vpn_installed, "vpn", "set", "--services", "all")
+    assert run(vpn_installed, "vpn", "remove", "audiobookshelf") == 0
+    data = state(vpn_installed)
+    assert data["vpn_all"] is False and "audiobookshelf" not in data["vpn_services"]
+    assert "qbittorrent" in data["vpn_services"] and "prowlarr" in data["vpn_services"]
+    assert "audiobookshelf" not in tunnelled_in(composed(vpn_installed))
+
+
+def test_adding_one_service_when_everything_is_in_keeps_everything_in(
+    vpn_installed: Path, calls: Calls
+) -> None:
+    run(vpn_installed, "vpn", "set", "--services", "all")
+    assert run(vpn_installed, "vpn", "add", "audiobookshelf") == 0
+    assert state(vpn_installed)["vpn_all"] is True
+
+
+def test_vpn_add_says_what_is_wrong(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(vpn_installed, "vpn", "add") == 1
+    assert "Welche Dienste" in capsys.readouterr().err
+    assert run(vpn_installed, "vpn", "add", "radarr") == 1  # not installed
+    assert "arr add radarr" in capsys.readouterr().err
+    assert run(vpn_installed, "vpn", "add", "gluetun") == 1
     assert "kann nicht im Tunnel laufen" in capsys.readouterr().err
     assert calls.compose == []
+
+
+def test_vpn_add_without_apply_only_writes(vpn_installed: Path, calls: Calls) -> None:
+    assert run(vpn_installed, "vpn", "add", "audiobookshelf", "--no-apply") == 0
+    assert "audiobookshelf" in tunnelled_in(composed(vpn_installed))
+    assert calls.compose == []
+
+
+def test_vpn_add_before_the_login_is_complete_says_what_is_missing(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(vpn_installed, "config", "unset", "WIREGUARD_PRIVATE_KEY") == 0
+    capsys.readouterr()
+    assert run(vpn_installed, "vpn", "add", "audiobookshelf") == 1
+    assert "WIREGUARD_PRIVATE_KEY" in capsys.readouterr().err
+    assert calls.compose == []
+    assert "audiobookshelf" not in state(vpn_installed)["vpn_services"]
+
+
+def test_a_new_service_joins_the_tunnel_when_everything_is_in(
+    vpn_installed: Path, calls: Calls
+) -> None:
+    run(vpn_installed, "vpn", "set", "--services", "all")
+    calls.compose.clear()
+    assert run(vpn_installed, "-y", "add", "movies") == 0
+    assert {"radarr", "jellyfin", "bazarr"} <= set(tunnelled_in(composed(vpn_installed)))
+
+
+def test_removing_the_vpn_takes_the_services_out_and_forgets_everything(
+    vpn_installed: Path, calls: Calls
+) -> None:
+    run(vpn_installed, "vpn", "set", "--services", "all")
+    calls.compose.clear()
+    assert run(vpn_installed, "-y", "remove", "vpn", "mam") == 0
+    assert state(vpn_installed)["vpn_all"] is False
+    assert "network_mode" not in composed(vpn_installed)
+    assert calls.compose[0][0] == "stop" and "gluetun" in calls.compose[0]
+    assert calls.compose[-1] == ("up", "-d", "--remove-orphans")
+
+
+def test_adding_the_vpn_asks_what_goes_through_it(
+    home: Path, tmp_path: Path, calls: Calls, interactive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    monkeypatch.setenv("ARR_VPN_PROVIDER", "mullvad")
+    monkeypatch.setenv("ARR_VPN_WIREGUARD_ADDRESSES", "10.2.0.2/32")
+    install(home, tmp_path, "audiobooks")
+    asked = interactive(["2", "wireguard"])
+    assert run(home, "add", "vpn") == 0
+    assert any(prompt.startswith("Nummer") for prompt in asked.prompts)
+    assert state(home)["vpn_all"] is True
+    assert "audiobookshelf" in tunnelled_in(composed(home))
+
+
+def test_caddy_reaches_a_service_in_the_tunnel_on_the_tunnel_port(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    monkeypatch.setenv("ARR_VPN_WIREGUARD_ADDRESSES", "10.2.0.2/32")
+    install(
+        home, tmp_path, "movies,movies4k,audiobooks", "--domain", "media.example.com",
+        "--vpn-provider", "mullvad", "--vpn-services", "all",
+    )  # fmt: skip
+    assert run(home, "-y", "proxy", "add", "radarr4k") == 0
+    text = (home / "config" / "caddy" / "etc" / "Caddyfile").read_text(encoding="utf-8")
+    assert "reverse_proxy gluetun:7879" in text  # not gluetun:7878, that is Radarr
+    assert "reverse_proxy gluetun:8096" in text  # Jellyfin
+
+
+def test_vpn_config_names_everything_when_everything_is_in(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run(vpn_installed, "vpn", "set", "--services", "all")
+    capsys.readouterr()
+    assert run(vpn_installed, "config") == 0
+    assert "alles, was es kann" in capsys.readouterr().out
+    assert run(vpn_installed, "vpn", "config") == 0
+    assert "alles, was es kann" in capsys.readouterr().out
+
+
+def test_vpn_check_does_not_blame_an_image_without_curl_or_wget(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("gluetun", "qbittorrent", "prowlarr", "mousehole"):
+        calls.states[name] = ("running", "")
+    calls.ips.update({"gluetun": "198.51.100.7", "qbittorrent": "198.51.100.7"})
+    assert run(vpn_installed, "vpn", "check") == 0  # Prowlarr and Mousehole cannot be asked
+    assert "weder curl noch wget" in capsys.readouterr().out
+    calls.ips["gluetun"] = ""  # but if gluetun itself has no way out, that is a problem
+    assert run(vpn_installed, "vpn", "check") == 1
 
 
 # --- mousehole ---------------------------------------------------------------------------------
