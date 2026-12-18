@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from arrcli.catalog import SERVICES
 from arrcli.connect.apps import App, new_admin_password, wait_for_setup_code
@@ -51,6 +51,30 @@ class Options:
     force: bool = False
     dry_run: bool = False
     rotate_keys: bool = False
+    reach: Dict[str, str] = field(default_factory=dict)
+    """How arr itself reaches a service, where that is not its published port on this server
+    (the tests point it at stand-ins)."""
+    names: List[str] = field(default_factory=list)
+    """Only links of these services: one name = every link it is part of; several = only the
+    links between them."""
+    into: List[str] = field(default_factory=list)
+    """Only links that enter something *into* these services (with ``names``: only those
+    names, entered into these)."""
+
+    def wants(self, source: str, target: str) -> bool:
+        """Is the link "``source`` is entered into ``target``" chosen? ``source`` is empty for
+        a step that only concerns the target (a root folder)."""
+        if self.into:
+            return target in self.into and (not self.names or source in self.names)
+        if not self.names:
+            return True
+        if len(self.names) == 1:
+            return self.names[0] in (source, target)
+        return source in self.names and target in self.names
+
+    @property
+    def filtered(self) -> bool:
+        return bool(self.names or self.into)
 
 
 @dataclass
@@ -58,14 +82,25 @@ class Line:
     level: str
     """``ok``, ``skip``, ``warn`` or ``fail``."""
     text: str
+    link: Optional[Tuple[str, str, str]] = None
+    """``(source, target, what)`` if the line is about one link (see ``links.py``)."""
+    state: str = ""
+    """``done``, ``already``, ``todo`` (would be done), ``blocked`` (cannot, with the reason in
+    the text), ``fail`` or ``manual``."""
 
 
 @dataclass
 class Report:
     lines: List[Line] = field(default_factory=list)
 
-    def add(self, level: str, text: str) -> None:
-        self.lines.append(Line(level, text))
+    def add(
+        self,
+        level: str,
+        text: str,
+        link: Optional[Tuple[str, str, str]] = None,
+        state: str = "",
+    ) -> None:
+        self.lines.append(Line(level, text, link, state))
 
     @property
     def failed(self) -> bool:
@@ -98,8 +133,11 @@ def service_url(name: str, found: Found, options: Options) -> str:
     if options.address_mode == "host":
         port = svc.published_port if svc else found.port
         return f"http://{options.host_ip}:{port}{found.url_base}"
-    host = "gluetun" if name in options.tunnelled else name
-    return f"http://{host}:{found.port}{found.url_base}"
+    tunnel = name in options.tunnelled
+    # In the tunnel a service that shares its port with another listens on another one.
+    port = svc.tunnel_port if tunnel and svc and svc.tunnel_port else (found.port or 0)
+    host = "gluetun" if tunnel else name
+    return f"http://{host}:{port}{found.url_base}"
 
 
 # --- access to the two apps ----------------------------------------------------------------
@@ -171,15 +209,18 @@ def wire_filmarr(http: Http, found: Dict[str, Found], options: Options, report: 
     plan: List[Dict[str, Any]] = []
     for kind in FILMARR_KINDS:
         item = found.get(kind)
-        if item is None or kind not in options.installed:
+        if item is None or kind not in options.installed or not options.wants(kind, "filmarr"):
             continue
         if not item.ok:
-            report.add("skip", f"Filmarr ← {SERVICES[kind].title}: {item.problem}.")
+            report.add(
+                "skip", f"Filmarr ← {SERVICES[kind].title}: {item.problem}.",
+                (kind, "filmarr", "Verbindung"), "blocked",
+            )  # fmt: skip
             continue
         plan.append(
             {"kind": kind, "base_url": service_url(kind, item, options), "api_key": item.api_key}
         )
-    if "qbittorrent" in options.installed:
+    if "qbittorrent" in options.installed and options.wants("qbittorrent", "filmarr"):
         if options.qbittorrent_user and options.qbittorrent_password:
             qb = Found("qbittorrent", port=SERVICES["qbittorrent"].port)
             plan.append(
@@ -191,7 +232,10 @@ def wire_filmarr(http: Http, found: Dict[str, Found], options: Options, report: 
                 }
             )
         else:
-            report.add("skip", "Filmarr ← qBittorrent: Benutzer und Passwort fehlen.")
+            report.add(
+                "skip", "Filmarr ← qBittorrent: Benutzer und Passwort fehlen.",
+                ("qbittorrent", "filmarr", "Verbindung"), "blocked",
+            )  # fmt: skip
 
     for entry in plan:
         _apply_connection(http, existing.get(entry["kind"]), entry, options, report)
@@ -206,11 +250,16 @@ def _apply_connection(
 ) -> None:
     title = SERVICES[entry["kind"]].title
     label = f"Filmarr ← {title}"
+    link = (entry["kind"], "filmarr", "Verbindung")
     if current and not options.force:
-        report.add("skip", f"{label}: schon eingetragen (mit --force überschreiben).")
+        report.add(
+            "skip", f"{label}: schon eingetragen (mit --force überschreiben).", link, "already"
+        )
         return
     if options.dry_run:
-        report.add("skip", f"{label}: würde {entry['base_url']} eintragen (Trockenlauf).")
+        report.add(
+            "skip", f"{label}: würde {entry['base_url']} eintragen (Trockenlauf).", link, "todo"
+        )
         return
     try:
         if current:
@@ -220,14 +269,17 @@ def _apply_connection(
             row = http.post("/api/v1/connections", entry)
         result = http.post(f"/api/v1/connections/{row['id']}/test") or {}
     except HttpError as error:
-        report.add("fail", f"{label}: {error.message}")
+        report.add("fail", f"{label}: {error.message}", link, "fail")
         return
     verb = "aktualisiert" if current else "eingetragen"
     if result.get("ok"):
         version = f" (Version {result['version']})" if result.get("version") else ""
-        report.add("ok", f"{label}: {verb}, Verbindung geht{version}.")
+        report.add("ok", f"{label}: {verb}, Verbindung geht{version}.", link, "done")
     else:
-        report.add("warn", f"{label}: {verb}, aber der Test sagt: {result.get('message', '?')}")
+        report.add(
+            "warn", f"{label}: {verb}, aber der Test sagt: {result.get('message', '?')}",
+            link, "done",
+        )  # fmt: skip
 
 
 # --- AudioARR ------------------------------------------------------------------------------
@@ -236,15 +288,18 @@ def _apply_connection(
 def wire_audioarr(http: Http, found: Dict[str, Found], options: Options, report: Report) -> None:
     for name in AUDIOARR_KEYED:
         item = found.get(name)
-        if item is None or name not in options.installed:
+        if item is None or name not in options.installed or not options.wants(name, "audioarr"):
             continue
         if not item.ok:
-            report.add("skip", f"AudioARR ← {SERVICES[name].title}: {item.problem}.")
+            report.add(
+                "skip", f"AudioARR ← {SERVICES[name].title}: {item.problem}.",
+                (name, "audioarr", "Verbindung"), "blocked",
+            )  # fmt: skip
             continue
         values = {"url": service_url(name, item, options), "api_key": item.api_key}
         _apply_section(http, name, values, "api_key_set", options, report)
 
-    if "qbittorrent" in options.installed:
+    if "qbittorrent" in options.installed and options.wants("qbittorrent", "audioarr"):
         if options.qbittorrent_user and options.qbittorrent_password:
             qb = Found("qbittorrent", port=SERVICES["qbittorrent"].port)
             values = {
@@ -254,9 +309,12 @@ def wire_audioarr(http: Http, found: Dict[str, Found], options: Options, report:
             }
             _apply_section(http, "qbittorrent", values, "password_set", options, report)
         else:
-            report.add("skip", "AudioARR ← qBittorrent: Benutzer und Passwort fehlen.")
+            report.add(
+                "skip", "AudioARR ← qBittorrent: Benutzer und Passwort fehlen.",
+                ("qbittorrent", "audioarr", "Verbindung"), "blocked",
+            )  # fmt: skip
 
-    if "audiobookshelf" in options.installed:
+    if "audiobookshelf" in options.installed and options.wants("audiobookshelf", "audioarr"):
         if options.abs_token:
             abs_host = "gluetun" if "audiobookshelf" in options.tunnelled else "audiobookshelf"
             url = options.abs_url or (
@@ -274,6 +332,8 @@ def wire_audioarr(http: Http, found: Dict[str, Found], options: Options, report:
                 "skip",
                 "AudioARR ← Audiobookshelf: Token fehlt (Audiobookshelf → Einstellungen → "
                 "Benutzer → Konto → API-Token, dann --abs-token).",
+                ("audiobookshelf", "audioarr", "Verbindung"),
+                "blocked",
             )
 
 
@@ -287,25 +347,31 @@ def _apply_section(
 ) -> None:
     title = section if section not in SERVICES else SERVICES[section].title
     label = f"AudioARR ← {title}"
+    link = (section, "audioarr", "Verbindung")
     try:
         current = http.get(f"/api/v1/settings/{section}") or {}
         if current.get("url") and current.get(secret_flag) and not options.force:
-            report.add("skip", f"{label}: schon eingetragen (mit --force überschreiben).")
+            report.add(
+                "skip", f"{label}: schon eingetragen (mit --force überschreiben).", link, "already"
+            )
             return
         if options.dry_run:
-            report.add("skip", f"{label}: würde {values['url']} eintragen (Trockenlauf).")
+            report.add(
+                "skip", f"{label}: würde {values['url']} eintragen (Trockenlauf).", link, "todo"
+            )
             return
         http.patch(f"/api/v1/settings/{section}", values)
         result = http.post(f"/api/v1/settings/{section}/test", {}) or {}
     except HttpError as error:
-        report.add("fail", f"{label}: {error.message}")
+        report.add("fail", f"{label}: {error.message}", link, "fail")
         return
     if result.get("ok"):
-        report.add("ok", f"{label}: eingetragen, Verbindung geht.")
+        report.add("ok", f"{label}: eingetragen, Verbindung geht.", link, "done")
     else:
         report.add(
-            "warn", f"{label}: eingetragen, aber der Test sagt: {result.get('message', '?')}"
-        )
+            "warn", f"{label}: eingetragen, aber der Test sagt: {result.get('message', '?')}",
+            link, "done",
+        )  # fmt: skip
 
 
 def _choose_library(http: Http, options: Options, report: Report) -> None:
@@ -348,30 +414,36 @@ def link_apps(
         return
     pairs = (
         ("AudioARR ← Filmarr", audioarr, "filmarr", options.filmarr_inner, keys["filmarr"],
-         "/api/v1/settings/filmarr/test"),
+         "/api/v1/settings/filmarr/test", ("filmarr", "audioarr", "Verbindung")),
         ("Filmarr ← AudioARR", filmarr, "audioarr", options.audioarr_inner, keys["audioarr"],
-         "/api/v1/companions/audioarr/test"),
+         "/api/v1/companions/audioarr/test", ("audioarr", "filmarr", "Verbindung")),
     )  # fmt: skip
-    for label, http, section, url, key, test in pairs:
+    for label, http, section, url, key, test, link in pairs:
+        if not options.wants(link[0], link[1]):
+            continue
         try:
             current = http.get(f"/api/v1/settings/{section}") or {}
             if current.get("url") and current.get("api_key_set") and not options.force:
-                report.add("skip", f"{label}: schon eingetragen (mit --force überschreiben).")
+                report.add(
+                    "skip", f"{label}: schon eingetragen (mit --force überschreiben).",
+                    link, "already",
+                )  # fmt: skip
                 continue
             if options.dry_run:
-                report.add("skip", f"{label}: würde {url} eintragen (Trockenlauf).")
+                report.add("skip", f"{label}: würde {url} eintragen (Trockenlauf).", link, "todo")
                 continue
             http.patch(f"/api/v1/settings/{section}", {"url": url, "api_key": key})
             result = http.post(test, {}) or {}
         except HttpError as error:
-            report.add("fail", f"{label}: {error.message}")
+            report.add("fail", f"{label}: {error.message}", link, "fail")
             continue
         if result.get("ok"):
-            report.add("ok", f"{label}: verbunden.")
+            report.add("ok", f"{label}: verbunden.", link, "done")
         else:
             report.add(
-                "warn", f"{label}: eingetragen, aber der Test sagt: {result.get('message', '?')}"
-            )
+                "warn", f"{label}: eingetragen, aber der Test sagt: {result.get('message', '?')}",
+                link, "done",
+            )  # fmt: skip
 
 
 # --- the whole run -------------------------------------------------------------------------
@@ -390,11 +462,15 @@ def run(
         if item.ok:
             report.add("ok", f"{SERVICES[name].title}: API-Key gefunden ({item.path}).")
 
+    from arrcli.connect import links  # links.py needs this module: import it late
+
+    links.run(options, found, report)
+
     apps: Dict[str, App] = {}
     https: Dict[str, Http] = {}
     keys: Dict[str, str] = {}
     urls = {"audioarr": options.audioarr_url, "filmarr": options.filmarr_url}
-    for name in wanted_apps:
+    for name in links.apps_needed(options, wanted_apps):
         app = App(name, urls[name])
         if not app.reachable():
             report.add("warn", f"{app.title} antwortet unter {app.base_url} nicht, übersprungen.")

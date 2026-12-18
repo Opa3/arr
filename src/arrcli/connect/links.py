@@ -1,0 +1,484 @@
+"""The links between the services themselves: which service is entered into which other one.
+
+A link reads "``source`` is entered into ``target``": qBittorrent into Radarr (as a download
+client), Radarr into Prowlarr (as an application), Radarr into Seerr and Bazarr. Every link
+has a handler that checks first whether it is there already, then makes it through the API of
+the target (``servarr.py`` for Radarr, Sonarr and Prowlarr). What arr cannot do (a login that
+only a person can make) is a *manual* link: it shows the address and where to enter it, so
+``arr connect --list`` and the screen can tell a person what to type, such as ``sonarr:8989`` or
+``gluetun:8081`` for a service in the VPN.
+
+The same rules as everywhere in ``connect``: nothing that exists is overwritten, a service
+without a key is skipped with the reason, ``dry_run`` only reads.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Tuple
+
+from arrcli.catalog import SERVICES
+from arrcli.connect.keys import Found
+from arrcli.connect.servarr import Servarr, explain, fields_of, fill, norm_url, tag_id
+from arrcli.connect.wire import Options, Report, service_url
+from arrcli.http import Http, HttpError
+
+MOVIES = ("radarr", "radarr4k")
+SERIES = ("sonarr", "sonarr4k")
+ARRS = MOVIES + SERIES
+
+ROOT_FOLDERS = {
+    "radarr": "/data/movies",
+    "radarr4k": "/data/movies-4k",
+    "sonarr": "/data/tv",
+    "sonarr4k": "/data/tv-4k",
+}
+CATEGORIES = {
+    "radarr": "radarr",
+    "radarr4k": "radarr4k",
+    "sonarr": "tv-sonarr",
+    "sonarr4k": "sonarr4k",
+}
+CLIENTS = {"qbittorrent": "QBittorrent", "sabnzbd": "Sabnzbd"}
+FLARESOLVERR_TAG = "flaresolverr"
+
+
+@dataclass(frozen=True)
+class Link:
+    source: str
+    """What is entered; empty for a step that only concerns the target (a root folder)."""
+    target: str
+    """Where it is entered."""
+    what: str
+    """In words: ``Download-Client``, ``Anwendung`` …"""
+    kind: str
+    """Which handler does it; ``app`` for AudioARR and Filmarr (``wire.py``), ``manual``."""
+
+    @property
+    def ident(self) -> Tuple[str, str, str]:
+        return (self.source, self.target, self.what)
+
+
+def _service_links() -> List[Link]:
+    links: List[Link] = [Link("", a, "Stammordner", "root_folder") for a in ARRS]
+    links += [
+        Link(client, a, "Download-Client", "download_client") for a in ARRS for client in CLIENTS
+    ]
+    links += [Link(a, "prowlarr", "Anwendung", "prowlarr_app") for a in ARRS]
+    links += [Link("flaresolverr", "prowlarr", "Indexer-Proxy", "indexer_proxy")]
+    links += [Link(a, "bazarr", "Anbindung", "bazarr") for a in ("radarr", "sonarr")]
+    links += [Link(a, "seerr", "Server", "seerr") for a in ARRS]
+    return links
+
+
+APP_SOURCES = {
+    "audioarr": ["prowlarr", "sabnzbd", "qbittorrent", "audiobookshelf", "filmarr"],
+    "filmarr": [
+        "seerr", "radarr", "sonarr", "jellyfin", "bazarr", "prowlarr", "sabnzbd", "qbittorrent",
+        "audioarr",
+    ],
+}  # fmt: skip
+
+MANUAL = [
+    Link("qbittorrent", "qui", "Instanz", "manual"),
+    Link("jellyfin", "seerr", "Anmeldung", "manual"),
+    Link("*", "homarr", "Integrationen", "manual"),
+]
+
+
+def app_links() -> List[Link]:
+    return [
+        Link(s, app, "Verbindung", "app") for app, sources in APP_SOURCES.items() for s in sources
+    ]
+
+
+def all_links() -> List[Link]:
+    """Every link arr knows, in the order it makes them."""
+    return _service_links() + app_links() + MANUAL
+
+
+def selected(options: Options) -> List[Link]:
+    """The links that are chosen and whose services are installed."""
+    out = []
+    for link in all_links():
+        if link.source == "*":
+            if link.target in options.installed and options.wants(link.target, link.target):
+                out.append(link)
+            continue
+        if not options.wants(link.source, link.target):
+            continue
+        if link.target not in options.installed:
+            continue
+        if link.source and link.source not in options.installed:
+            continue
+        out.append(link)
+    return out
+
+
+def apps_needed(options: Options, wanted: List[str]) -> List[str]:
+    """Of the apps asked for, those that some chosen link enters something into (or from)."""
+    if not options.filtered:
+        return list(wanted)
+    chosen = {(link.source, link.target) for link in selected(options) if link.kind == "app"}
+    return [a for a in wanted if any(a in pair for pair in chosen)]
+
+
+# --- what a handler works with ---------------------------------------------------------------
+
+
+class Net:
+    """The addresses, keys and the report for one run."""
+
+    def __init__(self, options: Options, found: Dict[str, Found], report: Report) -> None:
+        self.options, self.found, self.report = options, found, report
+
+    def title(self, name: str) -> str:
+        return SERVICES[name].title if name in SERVICES else name
+
+    def item(self, name: str) -> Found:
+        """What was found of a service; a service without a reader has no key, only a port."""
+        return self.found.get(name) or Found(name, port=SERVICES[name].port)
+
+    def inner(self, name: str) -> str:
+        """How the other services reach it (``http://radarr:7878``, in the VPN
+        ``http://gluetun:8081``)."""
+        return service_url(name, self.item(name), self.options)
+
+    def hostport(self, name: str) -> Tuple[str, int, str]:
+        """``(host, port, url base)`` of ``inner``."""
+        rest = self.inner(name).split("://", 1)[1]
+        host_port, _, base = rest.partition("/")
+        host, _, port = host_port.rpartition(":")
+        return host, int(port or 0), f"/{base}" if base else ""
+
+    def control(self, name: str) -> str:
+        """How arr itself reaches it: the port the server publishes."""
+        if name in self.options.reach:
+            return self.options.reach[name].rstrip("/")
+        svc = SERVICES[name]
+        host = self.options.host_ip if self.options.address_mode == "host" else "127.0.0.1"
+        return f"http://{host}:{svc.published_port}{self.item(name).url_base}"
+
+    def server(self, name: str) -> str:
+        """Where a browser reaches it."""
+        return f"http://{self.options.host_ip or '<Server>'}:{SERVICES[name].published_port}"
+
+    def servarr(self, name: str, version: str) -> Optional[Servarr]:
+        item = self.item(name)
+        if not item.ok:
+            return None
+        http = Http(self.control(name), {"X-Api-Key": item.api_key}, secrets=[item.api_key])
+        return Servarr(http, version)
+
+    def say(self, link: Link, state: str, text: str, level: str = "") -> None:
+        """Report one link. ``state``: done, already, todo, blocked, fail, manual."""
+        label = (
+            f"{self.title(link.source)} → {self.title(link.target)}"
+            if link.source
+            else (f"{self.title(link.target)}")
+        )
+        default = {"done": "ok", "fail": "fail"}.get(state, "skip")
+        self.report.add(level or default, f"{label} ({link.what}): {text}", link.ident, state)
+
+    def error(self, link: Link, error: HttpError) -> None:
+        """A refused request is a failure; a service that does not answer at all is not (it
+        may not have started yet): the link stays open for the next run."""
+        if error.status == 0:
+            self.say(link, "blocked", f"{error.message}. Läuft der Dienst? (`arr status`)")
+        else:
+            self.say(link, "fail", explain(error))
+
+    def blocked(self, link: Link, name: str) -> None:
+        item = self.item(name)
+        self.say(link, "blocked", f"{self.title(name)}: {item.problem or 'kein API-Key'}.")
+
+
+Handler = Callable[[Net, Link], None]
+
+
+# --- Radarr, Sonarr: root folder, download client -------------------------------------------
+
+
+def root_folder(net: Net, link: Link) -> None:
+    arr = net.servarr(link.target, "v3")
+    if arr is None:
+        return net.blocked(link, link.target)
+    wanted = ROOT_FOLDERS[link.target]
+    try:
+        folders = [str(f.get("path", "")).rstrip("/") for f in arr.list("rootfolder")]
+        if wanted in folders:
+            return net.say(link, "already", f"{wanted} ist schon eingetragen.")
+        if folders and not net.options.force:
+            return net.say(
+                link, "already", f"hat schon {', '.join(folders)}; {wanted} bleibt dir überlassen."
+            )
+        if net.options.dry_run:
+            return net.say(link, "todo", f"würde {wanted} eintragen (Trockenlauf).")
+        arr.create("rootfolder", {"path": wanted})
+    except HttpError as error:
+        return net.error(link, error)
+    net.say(link, "done", f"{wanted} eingetragen.")
+
+
+def download_client(net: Net, link: Link) -> None:
+    client, target = link.source, link.target
+    arr = net.servarr(target, "v3")
+    if arr is None:
+        return net.blocked(link, target)
+    implementation = CLIENTS[client]
+    host, port, base = net.hostport(client)
+    values: Dict[str, object] = {"host": host, "port": port, "useSsl": False, "urlBase": base}
+    category = "movieCategory" if target in MOVIES else "tvCategory"
+    values[category] = CATEGORIES[target]
+    if client == "qbittorrent":
+        if not (net.options.qbittorrent_user and net.options.qbittorrent_password):
+            return net.say(link, "blocked", "Benutzer und Passwort von qBittorrent fehlen.")
+        values["username"] = net.options.qbittorrent_user
+        values["password"] = net.options.qbittorrent_password
+    else:
+        item = net.item(client)
+        if not item.ok:
+            return net.blocked(link, client)
+        values["apiKey"] = item.api_key
+    try:
+        if any(c.get("implementation") == implementation for c in arr.list("downloadclient")):
+            return net.say(link, "already", f"{net.title(client)} ist schon eingetragen.")
+        if net.options.dry_run:
+            return net.say(link, "todo", f"würde {host}:{port} eintragen (Trockenlauf).")
+        template = arr.template("downloadclient", implementation)
+        unknown = fill(template, values)
+        template.update(name=net.title(client), enable=True)
+        arr.create("downloadclient", template)
+    except LookupError:
+        return net.say(link, "fail", f"{target} kennt „{implementation}“ nicht (Version?).")
+    except HttpError as error:
+        return net.error(link, error)
+    note = f" (Felder, die es nicht gibt: {', '.join(unknown)})" if unknown else ""
+    net.say(link, "done", f"{host}:{port} eingetragen, Kategorie {CATEGORIES[target]}{note}.")
+
+
+# --- Prowlarr: applications and the FlareSolverr proxy --------------------------------------
+
+
+def prowlarr_app(net: Net, link: Link) -> None:
+    source, target = link.source, link.target
+    prowlarr = net.servarr(target, "v1")
+    if prowlarr is None:
+        return net.blocked(link, target)
+    item = net.item(source)
+    if not item.ok:
+        return net.blocked(link, source)
+    implementation = "Radarr" if source in MOVIES else "Sonarr"
+    url = net.inner(source)
+    try:
+        for entry in prowlarr.list("applications"):
+            if entry.get("implementation") == implementation and norm_url(
+                fields_of(entry).get("baseUrl")
+            ) == norm_url(url):
+                return net.say(link, "already", f"{url} ist schon eingetragen.")
+        if net.options.dry_run:
+            return net.say(link, "todo", f"würde {url} eintragen (Trockenlauf).")
+        template = prowlarr.template("applications", implementation)
+        unknown = fill(
+            template,
+            {"prowlarrUrl": net.inner(target), "baseUrl": url, "apiKey": item.api_key},
+        )
+        template.update(name=net.title(source), syncLevel="fullSync")
+        prowlarr.create("applications", template)
+    except LookupError:
+        return net.say(link, "fail", f"Prowlarr kennt „{implementation}“ nicht (Version?).")
+    except HttpError as error:
+        return net.error(link, error)
+    note = f" (Felder, die es nicht gibt: {', '.join(unknown)})" if unknown else ""
+    net.say(link, "done", f"{url} eingetragen; Prowlarr gibt seine Indexer weiter{note}.")
+
+
+def indexer_proxy(net: Net, link: Link) -> None:
+    prowlarr = net.servarr(link.target, "v1")
+    if prowlarr is None:
+        return net.blocked(link, link.target)
+    host, port, _ = net.hostport(link.source)
+    url = f"http://{host}:{port}/"
+    try:
+        if any(p.get("implementation") == "FlareSolverr" for p in prowlarr.list("indexerproxy")):
+            return net.say(link, "already", "FlareSolverr ist schon eingetragen.")
+        if net.options.dry_run:
+            return net.say(link, "todo", f"würde {url} eintragen (Trockenlauf).")
+        template = prowlarr.template("indexerproxy", "FlareSolverr")
+        unknown = fill(template, {"host": url})
+        tag = tag_id(prowlarr, FLARESOLVERR_TAG, create=True)
+        template.update(name="FlareSolverr", tags=[tag])
+        prowlarr.create("indexerproxy", template)
+    except LookupError:
+        return net.say(link, "fail", "Prowlarr kennt „FlareSolverr“ nicht (Version?).")
+    except HttpError as error:
+        return net.error(link, error)
+    note = f" (Felder, die es nicht gibt: {', '.join(unknown)})" if unknown else ""
+    net.say(
+        link,
+        "done",
+        f"{url} eingetragen. Nur Indexer mit dem Tag „{FLARESOLVERR_TAG}“ gehen darüber: "
+        f"den Tag den Indexern geben, die Cloudflare davor haben{note}.",
+    )
+
+
+# --- Bazarr and Seerr ------------------------------------------------------------------------
+
+
+def bazarr(net: Net, link: Link) -> None:
+    source, target = link.source, link.target
+    item, mine = net.item(source), net.item(target)
+    if not item.ok:
+        return net.blocked(link, source)
+    if not mine.ok:
+        return net.blocked(link, target)
+    section = "radarr" if source in MOVIES else "sonarr"
+    host, port, base = net.hostport(source)
+    http = Http(
+        net.control(target), {"X-API-KEY": mine.api_key}, secrets=[mine.api_key, item.api_key]
+    )
+    try:
+        current = http.get("/api/system/settings") or {}
+        have = current.get(section) or {}
+        used = (current.get("general") or {}).get(f"use_{section}")
+        if used and have.get("apikey") and have.get("ip") not in ("", "127.0.0.1", None):
+            return net.say(
+                link, "already", f"{have.get('ip')}:{have.get('port')} ist schon eingetragen."
+            )
+        if net.options.dry_run:
+            return net.say(link, "todo", f"würde {host}:{port} eintragen (Trockenlauf).")
+        http.post_form(
+            "/api/system/settings",
+            {
+                f"settings-general-use_{section}": "true",
+                f"settings-{section}-ip": host,
+                f"settings-{section}-port": str(port),
+                f"settings-{section}-base_url": base or "/",
+                f"settings-{section}-ssl": "false",
+                f"settings-{section}-apikey": item.api_key,
+            },
+        )
+    except HttpError as error:
+        return net.error(link, error)
+    net.say(link, "done", f"{host}:{port} eingetragen und eingeschaltet.")
+
+
+def _pick_profile(profiles: List[Dict[str, object]], four_k: bool) -> Optional[Dict[str, object]]:
+    """A quality profile for Seerr's default: by name (2160/4K or 1080), else the first."""
+    words = ("2160", "4k", "uhd", "ultra") if four_k else ("1080",)
+    for profile in profiles:
+        if any(w in str(profile.get("name", "")).lower() for w in words):
+            return profile
+    return profiles[0] if profiles else None
+
+
+def seerr(net: Net, link: Link) -> None:
+    source, target = link.source, link.target
+    item, mine = net.item(source), net.item(target)
+    if not item.ok:
+        return net.blocked(link, source)
+    if not mine.ok:
+        return net.blocked(link, target)
+    kind = "radarr" if source in MOVIES else "sonarr"
+    four_k = source.endswith("4k")
+    host, port, base = net.hostport(source)
+    http = Http(
+        net.control(target), {"X-Api-Key": mine.api_key}, secrets=[mine.api_key, item.api_key]
+    )
+    try:
+        for entry in http.get(f"/api/v1/settings/{kind}") or []:
+            if entry.get("hostname") == host and int(entry.get("port") or 0) == port:
+                return net.say(link, "already", f"{host}:{port} ist schon eingetragen.")
+        if net.options.dry_run:
+            return net.say(link, "todo", f"würde {host}:{port} eintragen (Trockenlauf).")
+        probe = {"hostname": host, "port": port, "apiKey": item.api_key, "useSsl": False,
+                 "baseUrl": base}  # fmt: skip
+        found = http.post(f"/api/v1/settings/{kind}/test", probe) or {}
+        profile = _pick_profile(found.get("profiles") or [], four_k)
+        folders = [f.get("path") for f in found.get("rootFolders") or []]
+        if profile is None or not folders:
+            return net.say(
+                link,
+                "blocked",
+                f"{net.title(source)} hat noch kein Qualitätsprofil oder keinen Stammordner.",
+            )
+        wanted = ROOT_FOLDERS[source]
+        body: Dict[str, object] = {
+            **probe,
+            "name": net.title(source),
+            "activeProfileId": profile.get("id"),
+            "activeProfileName": profile.get("name"),
+            "activeDirectory": wanted if wanted in folders else folders[0],
+            "is4k": four_k,
+            "isDefault": True,
+            "tags": [],
+            "overrideRule": [],
+            "syncEnabled": False,
+            "preventSearch": False,
+            "tagRequests": False,
+        }
+        if kind == "radarr":
+            body["minimumAvailability"] = "announced"
+        else:
+            body.update(seriesType="standard", animeSeriesType="standard",
+                        enableSeasonFolders=True, monitorNewItems="all")  # fmt: skip
+        http.post(f"/api/v1/settings/{kind}", body)
+    except HttpError as error:
+        return net.error(link, error)
+    kind_note = " als 4K-Server" if four_k else ""
+    net.say(link, "done", f"{host}:{port} eingetragen{kind_note}, Profil „{profile.get('name')}“.")
+
+
+# --- what only a person can do ---------------------------------------------------------------
+
+
+def manual_lines(net: Net, link: Link) -> List[str]:
+    """What to type by hand, with the address as the target sees the source."""
+    if link.target == "qui":
+        user = net.options.qbittorrent_user or "arr"
+        return [
+            f"qui ({net.server('qui')}): beim ersten Öffnen ein Konto anlegen, dann „Instanz "
+            f"hinzufügen“.",
+            f"  Host: {net.inner('qbittorrent')}   Benutzer: {user}   Passwort: `arr credentials`",
+        ]
+    if link.target == "seerr":
+        return [
+            f"Seerr ({net.server('seerr')}): in der Einrichtung Jellyfin wählen.",
+            f"  Jellyfin-Adresse: {net.inner('jellyfin')}   danach: arr connect seerr",
+        ]
+    names = [n for n in net.options.installed if n in SERVICES and SERVICES[n].port]
+    lines = [
+        f"Homarr ({net.server('homarr')}): unter Verwaltung → Integrationen die Dienste mit "
+        "Adresse und API-Key eintragen:"
+    ]
+    for name in names:
+        if name != "homarr":
+            lines.append(f"  {net.title(name):<15} {net.inner(name)}")
+    return lines
+
+
+def manual(net: Net, link: Link) -> None:
+    lines = manual_lines(net, link)
+    net.report.add("skip", "\n".join(lines), link.ident, "manual")
+
+
+HANDLERS: Dict[str, Handler] = {
+    "root_folder": root_folder,
+    "download_client": download_client,
+    "prowlarr_app": prowlarr_app,
+    "indexer_proxy": indexer_proxy,
+    "bazarr": bazarr,
+    "seerr": seerr,
+    "manual": manual,
+}
+
+
+def run(options: Options, found: Dict[str, Found], report: Report) -> None:
+    """Make the chosen service links. The apps (``kind == "app"``) are done by ``wire.run``."""
+    net = Net(options, found, report)
+    for link in selected(options):
+        handler = HANDLERS.get(link.kind)
+        if handler is None:
+            continue
+        # Manual steps are shown when asked for (--list) or when nothing narrower was chosen.
+        handler(net, link)

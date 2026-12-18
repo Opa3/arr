@@ -22,7 +22,8 @@ Beispiele:
   arr start | stop | restart [Dienst]    alle oder einzelne Dienste
   arr update                          neue Images laden und neu starten
   arr add series                      Serien dazunehmen
-  arr connect --config-root /opt/yams/config     vorhandenes YAMS mit AudioARR/Filmarr verbinden
+  arr connect [--list] [Dienst …] [--in Dienst]   Dienste verbinden (alle, ein Dienst, X in Y)
+  arr connect --config-root /opt/yams/config     vorhandenes YAMS verbinden
   arr vpn [status|check|start|stop|logs|config|set|add|remove]   das VPN (gluetun) betreiben
   arr proxy [status|set|add|remove|snippet|check]     Domain und Reverse Proxy (Caddy oder eigener)
   arr newt [status|allow|deny]        Pangolin: was Newt erreichen darf
@@ -254,7 +255,27 @@ def build_parser() -> argparse.ArgumentParser:
                    help="list | edit | example [NAME]")  # fmt: skip
     p.add_argument("name", nargs="?", metavar="NAME")
 
-    p = add("connect", cmd.cmd_connect, "API-Keys der Dienste in AudioARR und Filmarr eintragen")
+    p = add(
+        "connect",
+        cmd.cmd_connect,
+        "Dienste miteinander verbinden: Radarr, Sonarr, Prowlarr, Download-Clients, Seerr, "
+        "Bazarr, AudioARR, Filmarr",
+    )
+    p.add_argument(
+        "services", nargs="*", metavar="Dienst",
+        help="nur Verbindungen dieser Dienste: einer = alles, was ihn betrifft, mehrere = nur "
+             "die zwischen ihnen (arr connect qbittorrent radarr)",
+    )  # fmt: skip
+    p.add_argument(
+        "--in", dest="into", action="append", metavar="DIENST",
+        help="nur in diesen Dienst eintragen: arr connect qbittorrent --in radarr "
+             "trägt qBittorrent nur in Radarr ein",
+    )  # fmt: skip
+    p.add_argument(
+        "--list", action="store_true",
+        help="alle Verbindungen mit Stand zeigen (nichts ändern), dazu die Adressen "
+             "zum Eintragen von Hand",
+    )  # fmt: skip
     p.add_argument(
         "--config-root",
         metavar="ORDNER",

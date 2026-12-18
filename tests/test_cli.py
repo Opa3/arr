@@ -1653,10 +1653,10 @@ def test_the_free_packages_need_no_login_and_no_private_image(
     assert "AUDIOARR_VERSION" not in text
 
 
-def test_connect_without_the_apps_says_there_is_nothing_to_do(
+def test_connect_with_nothing_that_belongs_together_says_there_is_nothing_to_do(
     home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert install(home, tmp_path, "audiobooks,movies") == 0
+    assert install(home, tmp_path, "audiobooks") == 0
     capsys.readouterr()
     assert run(home, "connect") == 0
     assert "nichts zu verbinden" in capsys.readouterr().out

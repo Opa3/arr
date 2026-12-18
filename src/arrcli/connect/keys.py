@@ -197,6 +197,8 @@ def read_jellyfin(name: str, path: Path) -> Found:
 READERS: Dict[str, tuple[str, Callable[[str, Path], Found]]] = {
     "radarr": ("config.xml", read_arr_xml),
     "sonarr": ("config.xml", read_arr_xml),
+    "radarr4k": ("config.xml", read_arr_xml),
+    "sonarr4k": ("config.xml", read_arr_xml),
     "prowlarr": ("config.xml", read_arr_xml),
     "sabnzbd": ("sabnzbd.ini", read_sabnzbd),
     "bazarr": ("config/config.yaml", read_bazarr),
