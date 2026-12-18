@@ -21,9 +21,30 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
     Docker einen Port nicht an zwei Container vergibt.
   - Dienste im Tunnel teilen sich eine Adresse: Radarr 4K (7879), Sonarr 4K (8990) und SearXNG
     (8082) weichen deshalb auf eigene Ports aus. Für Apps und Caddy ist ein Dienst im Tunnel unter
-    `gluetun:<Port>` zu erreichen; nach einem Wechsel `arr connect --force`.
+    `gluetun:<Port>` zu erreichen; nach einem Wechsel `arr connect --force` (für die Apps; in
+    Radarr, Sonarr und Prowlarr bleibt der Eintrag, wie er ist: dort die Adresse ändern).
   - `arr vpn check` fragt auch gluetuns eigene Adresse und meldet einen Dienst ohne `curl` und
     `wget` nur noch als Hinweis, wenn gluetun eine Adresse hat.
+
+- **`arr connect` verbindet jetzt auch die Dienste untereinander**, nicht nur die beiden Apps:
+  - Stammordner in Radarr und Sonarr (auch 4K), qBittorrent und SABnzbd als Download-Client in
+    Radarr und Sonarr (mit Kategorie), Radarr und Sonarr als Anwendung in Prowlarr, FlareSolverr als
+    Indexer-Proxy in Prowlarr (mit Tag), Radarr und Sonarr in Bazarr und in Seerr (die zweiten
+    Instanzen als 4K-Server). Ohne dass du einen Schlüssel abtippst; Vorhandenes bleibt, Doppeltes
+    entsteht nicht, auch nicht, wenn ein Dienst inzwischen im VPN läuft.
+  - Alle oder einzelne: `arr connect` (alles), `arr connect radarr` (alles, woran Radarr beteiligt
+    ist), `arr connect qbittorrent radarr` (nur zwischen diesen), `arr connect qbittorrent --in
+    radarr` (X nur in Y), `arr connect --list` (nur zeigen: jede Verbindung mit Stand, und die
+    Adressen).
+  - Was `arr` nicht kann (qBittorrent in qui, Jellyfin in Seerr, die Dienste in Homarr), steht in
+    `arr connect --list` mit der Adresse, die du von Hand einträgst: `radarr:7878`, im VPN
+    `gluetun:8081`. Dasselbe in der Oberfläche unter der Taste `c`, mit den Zielen für Pangolin.
+  - Die Adresse hängt davon ab, wer ruft: von außen in den Tunnel `gluetun:<Port>`, zwischen zwei
+    Diensten im Tunnel `localhost:<Port>`, aus dem Tunnel nach außen der Server im Docker-Netz
+    (die erste Adresse von `ARR_SUBNET`), weil ein Dienst im Tunnel andere nicht beim Namen findet.
+  - `arr install` verbindet am Ende selbst, sobald es zwei Dienste gibt, die zusammengehören.
+    Dienste, die noch nicht antworten oder noch keinen Schlüssel haben, bleiben „offen“ (kein
+    Fehler); ein späterer Lauf holt sie nach.
 
 - **Newt für Pangolin** (Paket `newt`): verbindet den Server mit deinem Pangolin, ohne offene
   Ports, und erreicht **nur, was du freigibst**.
@@ -54,7 +75,9 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 Noch nicht an einem echten Docker probiert: geprüft sind die erzeugten Dateien
 (`docker compose config`) und die Reihenfolge der Befehle, nicht der Wechsel eines Dienstes in
 den Tunnel und zurück an einem laufenden gluetun (`docs/entwicklung.md`). Ebenso nicht probiert:
-Newt gegen ein echtes Pangolin und die neuen Dienste als echte Container (`docs/entwicklung.md`).
+Newt gegen ein echtes Pangolin und die neuen Dienste als echte Container, und die Verbindungen der
+Dienste untereinander: gebaut gegen die veröffentlichte Schnittstelle von Radarr, Sonarr, Prowlarr,
+Bazarr und Seerr und mit Attrappen getestet, nicht gegen echte Dienste (`docs/entwicklung.md`).
 
 ## [0.2.0] - 2026-12-17
 

@@ -229,19 +229,20 @@ arr add series4k       # Sonarr 4K: :8990, Ordner /data/tv-4k, Einstellungen in 
 
 Es ist dasselbe Image wie beim normalen Radarr beziehungsweise Sonarr, im selben Netz, unter dem
 Namen `radarr4k` (`http://radarr4k:7878`) und `sonarr4k` (`http://sonarr4k:8989`). Beides bleibt
-ausgeschaltet, bis du es dazunimmst. Was dann in den Diensten zu tun ist (`arr` sagt es nach dem
-Dazunehmen noch einmal):
+ausgeschaltet, bis du es dazunimmst. `arr connect` trägt dann ein, was sich eintragen lässt (siehe
+[verbinden.md](verbinden.md)): den Stammordner `/data/movies-4k` (in Sonarr 4K `/data/tv-4k`), die
+Download-Clients mit einer eigenen Kategorie (`radarr4k`, `sonarr4k`, damit die Downloads der
+beiden nicht durcheinandergeraten), die Anwendung in Prowlarr und den Server in Seerr, dort als
+**4K-Server** mit einem Qualitätsprofil, dessen Name nach 4K aussieht. Von Hand bleibt:
 
-- In Radarr 4K den Stammordner `/data/movies-4k` (in Sonarr 4K `/data/tv-4k`) und das
-  Qualitätsprofil für 4K einstellen; dasselbe in Jellyfin als eigene Bibliothek.
-- In qBittorrent eine eigene Download-Kategorie benutzen (zum Beispiel `radarr4k`), damit die
-  Downloads der beiden nicht durcheinandergeraten.
-- In Prowlarr unter Settings → Apps als weitere App eintragen (`http://radarr4k:7878`).
-- In Seerr als weiteren Server eintragen und dort **„4K Server“** ankreuzen; Seerr schickt dann
-  4K-Anfragen dorthin.
+- In Radarr 4K und Sonarr 4K das **Qualitätsprofil** für 4K einstellen, und in Jellyfin den
+  Ordner als eigene Bibliothek anlegen.
+- Prüfen, was `arr` in Seerr eingetragen hat (Profil und Ordner), bevor die ersten 4K-Anfragen
+  kommen.
 
-`arr connect` trägt die 4K-Instanzen **nicht** in AudioARR und Filmarr ein, und Bazarr hat in seinen
-Einstellungen nur Platz für ein Radarr und ein Sonarr: sie kennen jeweils nur das normale.
+`arr connect` trägt die 4K-Instanzen **nicht** in AudioARR, Filmarr und Bazarr ein: Bazarr hat in
+seinen Einstellungen nur Platz für ein Radarr und ein Sonarr, und die Apps kennen jeweils nur das
+normale.
 
 ### Zusatzdienste
 
@@ -304,7 +305,7 @@ Dazunehmen und fragt nach; mit `-y` entfällt die Frage. Hinter eine Anmeldung g
 | `arr proxy …` | Domain und Reverse Proxy: `status`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
 | `arr newt …` | Pangolin-Verbindung: `status`, `allow DIENST`, `deny DIENST`, siehe [Pangolin (Newt)](#pangolin-newt) |
 | `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#8-eigene-dienste) |
-| `arr connect …` | API-Keys in AudioARR und Filmarr eintragen, siehe [verbinden.md](verbinden.md) |
+| `arr connect [Dienst …] [--in Dienst] [--list]` | die Dienste ineinander und in AudioARR und Filmarr eintragen: alles, einzelne oder X nur in Y; `--list` zeigt Stand und Adressen, siehe [verbinden.md](verbinden.md) |
 | `arr credentials [--show-keys]` | die Zugänge, die `arr` angelegt hat |
 | `arr urls`, `arr services`, `arr packages` | Listen |
 | `arr backup ORDNER` | alles unter `/opt/arr` als `.tar.gz` sichern |
@@ -331,7 +332,7 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
  ○ SABnzbd         gestoppt              –          –            http://192.168.1.20:8080
 
  Jellyfin: Filme und Serien ansehen
- ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   p Pakete und 4K   a Alle   q Ende
+ ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   a Alle   q Ende
 ```
 
 - **CPU** ist, wie bei `docker stats`, Prozent **eines** Kerns: ein Container, der vier Kerne
@@ -356,6 +357,11 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
   schickt alles durchs VPN, oder wieder nur die Downloader. Das startet gluetun und die Dienste im
   Tunnel neu, bei „alles“ fragt die Oberfläche vorher nach. Ist noch kein VPN da, bietet `v` an, es
   einzurichten (`arr add vpn`).
+- `c` zeigt die **Verbindungen**: jede Verbindung zwischen den Diensten mit ihrem Stand (✓ eingetragen,
+  · offen, ! geht noch nicht, ✎ von Hand), bei den offenen, was zu tun ist, darunter für jeden Dienst
+  die Adresse, die du von Hand eintragen würdest (`radarr:7878`, im VPN `gluetun:8081`), und bei
+  Newt die Ziele für Pangolin. Pfeile blättern, `r` liest neu, `Enter` verbindet alles, was offen
+  ist (`arr connect` mitten in der Oberfläche), `q` geht zurück.
 - `p` zeigt die **Pakete**: `Enter` nimmt eins dazu oder weg, auch Filme und Serien in 4K. Das ist
   `arr add` und `arr remove` mitten in der Oberfläche: sie gibt das Terminal für die Ausgabe (und
   Fragen wie zum VPN) frei und kommt danach mit Enter zurück.
@@ -404,7 +410,9 @@ Was dabei anders wird, und was du wissen solltest:
   erreichen ihn als `gluetun:<Port>` (Radarr als `gluetun:7878`). Hast du Radarr, Sonarr, Seerr,
   Prowlarr und andere schon untereinander verbunden, **stimmen deren Adressen danach nicht mehr**:
   `arr connect --force` trägt sie für AudioARR und Filmarr neu ein, in den anderen Diensten
-  (Radarr → qBittorrent, Prowlarr → Radarr, Seerr → Radarr …) änderst du sie selbst. Von außen
+  (Radarr → qBittorrent, Prowlarr → Radarr, Seerr → Radarr …) änderst du sie selbst; `arr connect`
+  fasst dort nichts an, legt aber auch nichts doppelt an und sagt, was dort jetzt stehen müsste.
+  Welche Adresse ein Dienst vom anderen aus braucht, zeigt `arr connect --list`. Von außen
   ändert sich nichts: gluetun veröffentlicht dieselben Ports, auch Caddy kennt die neuen Adressen
   (`arr proxy` schreibt sie selbst).
 - **Zwei Dienste im Tunnel, ein Netz**: sie teilen sich eine Adresse und können deshalb nicht
@@ -737,37 +745,44 @@ Nicht probiert gegen ein echtes Pangolin: die Verbindung selbst, `cap_drop: ALL`
 
 ## 7. Nach der Installation: was von Hand bleibt
 
-`arr` richtet die Dienste ein (und verbindet **AudioARR und Filmarr** mit ihnen, wenn sie dabei
-sind). Was in den Diensten selbst zu entscheiden ist (Benutzer, Indexer, Bibliotheken), macht es
-nicht für dich. In dieser Reihenfolge geht es am glattesten (die Schritte zu AudioARR und Filmarr
-sind nur für die, die sie installiert haben):
+`arr` richtet die Dienste ein und **verbindet sie**: `arr connect` trägt Download-Clients,
+Prowlarr, Bazarr, Seerr und FlareSolverr in Radarr, Sonarr und einander ein und, wenn sie dabei
+sind, alle in AudioARR und Filmarr (siehe [verbinden.md](verbinden.md)). Was in den Diensten selbst
+zu entscheiden ist (Benutzer, Indexer, Bibliotheken, Qualitätsprofile), macht es nicht für dich. In
+dieser Reihenfolge geht es am glattesten (die Schritte zu AudioARR und Filmarr sind nur für die, die
+sie installiert haben):
 
 1. **Audiobookshelf** (`:13378`): beim ersten Öffnen das Root-Konto anlegen, eine Bibliothek vom Typ
    „Hörbücher“ mit dem Ordner `/data/books` erstellen, dann einen API-Schlüssel des Admin-Kontos holen
    (Einstellungen → API-Schlüssel, in älteren Versionen das Token beim Benutzer). Danach:
    `arr connect --abs-token <Token>` (oder `ARR_ABS_TOKEN`); es trägt Adresse, Token und die
    Bibliothek in AudioARR ein.
-2. **Prowlarr** (`:9696`): Indexer eintragen. Radarr und Sonarr unter Settings → Apps hinzufügen
-   (Adressen `http://radarr:7878`, `http://sonarr:8989`, Prowlarr selbst als `http://prowlarr:9696`;
-   bei VPN heißt Prowlarr `http://gluetun:9696`). Danach `arr connect`, damit Prowlarr auch in
-   AudioARR und Filmarr steht.
+2. **Prowlarr** (`:9696`): **Indexer eintragen.** Das ist deine Sache. Radarr und Sonarr trägt
+   `arr connect` als Apps ein (Prowlarr gibt die Indexer dann weiter); hast du FlareSolverr, bekommt
+   jeder Indexer, der hinter Cloudflare sitzt, in Prowlarr den Tag `flaresolverr`.
 3. **qBittorrent**: `arr` legt beim ersten Start den Zugang „arr“ mit zufälligem Passwort an und
    setzt den Download-Ordner auf `/data/downloads/torrents` (`arr credentials` zeigt das Passwort).
-   In Radarr und Sonarr unter Settings → Download Clients qBittorrent eintragen
-   (`http://qbittorrent:8081`, bei VPN `http://gluetun:8081`), Kategorien `radarr` und `tv-sonarr`.
-   AudioARR nimmt die Kategorie `audioarr`; die Kategorien nicht mischen.
-4. **Radarr, Sonarr**: Stammordner `/data/movies` und `/data/tv`. Bei Radarr 4K und Sonarr 4K
-   `/data/movies-4k` und `/data/tv-4k`, siehe [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k).
+   In Radarr und Sonarr trägt `arr connect` es als Download-Client ein, mit den Kategorien `radarr`
+   und `tv-sonarr` (4K: `radarr4k`, `sonarr4k`). AudioARR nimmt die Kategorie `audioarr`; die
+   Kategorien nicht mischen.
+4. **Radarr, Sonarr**: die Stammordner `/data/movies` und `/data/tv` (4K: `/data/movies-4k`,
+   `/data/tv-4k`) trägt `arr connect` ein, wenn noch keiner da ist. Das **Qualitätsprofil** stellst
+   du selbst ein, siehe auch [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k).
 5. **Jellyfin** (`:8096`): Einrichtungsassistent, Bibliotheken auf `/data/movies` und `/data/tv`.
    Für Filmarr unter Dashboard → API-Schlüssel einen Schlüssel „Filmarr“ anlegen; `arr connect`
    liest ihn aus Jellyfins Datenbank.
-6. **Seerr** (`:5055`): mit Jellyfin verbinden, dann Radarr und Sonarr eintragen. Seerr schreibt
-   seinen API-Key erst nach dieser Einrichtung; `arr connect` holt ihn dann nach.
-7. **Anmeldung** in AudioARR und Filmarr (zum Beispiel Keycloak) stellst du in deren Einstellungen
+6. **Seerr** (`:5055`): mit Jellyfin verbinden (Adresse `http://jellyfin:8096`); das ist der eine
+   Schritt, den `arr` nicht kann. Seerr schreibt seinen API-Key erst danach; ein weiterer
+   `arr connect` trägt dann Radarr und Sonarr ein (4K als 4K-Server).
+7. **qui, Homarr**: beim ersten Öffnen ein Konto anlegen und qBittorrent beziehungsweise die
+   Dienste eintragen. Die Adressen dafür zeigt `arr connect --list` (und in der Oberfläche `c`),
+   zum Beispiel `qbittorrent:8081` oder, im VPN, `gluetun:8081`.
+8. **Anmeldung** in AudioARR und Filmarr (zum Beispiel Keycloak) stellst du in deren Einstellungen
    ein. Das ist nicht Sache von `arr`.
 
-Immer wenn ein Dienst einen neuen Schlüssel bekommen hat, `arr connect` noch einmal laufen lassen:
-es ergänzt, was fehlt, und ändert nichts, was schon eingetragen ist.
+Immer wenn ein Dienst einen neuen Schlüssel bekommen hat oder neu dazugekommen ist, `arr connect`
+noch einmal laufen lassen (oder nur für einen Dienst: `arr connect seerr`): es ergänzt, was fehlt,
+und ändert nichts, was schon eingetragen ist.
 
 Die neuen Funktionen von AudioARR und Filmarr (Gesamtübersicht, KI, Qualitätsregeln …) sind dort
 ab Werk aus. `arr` schaltet keine davon ein.
@@ -889,7 +904,10 @@ YAMS und sichert vorher beides.
 | Verbindung eingetragen, aber der Test meldet „Hostname verification failed“ (SABnzbd) | SABnzbd kennt den Namen `sabnzbd` nicht. `arr connect` trägt ihn in `host_whitelist` ein; sonst von Hand: SABnzbd → Config → Special → `host_whitelist`. |
 | qBittorrent: „kein vorläufiges Passwort im Log“ | qBittorrent ist schon eingerichtet. Benutzer und Passwort mit `--qbittorrent-user` und `--qbittorrent-password` (oder `ARR_QBITTORRENT_PASSWORD`) übergeben. |
 | Ein Dienst fehlt bei `arr connect` mit „kein ApiKey“ | der Dienst hat seine Datei noch nicht geschrieben (erster Start nicht fertig) oder, bei Seerr, die Einrichtung fehlt. Warten oder einrichten, dann `arr connect`. |
-| `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`. |
+| `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`, und das nur in AudioARR und Filmarr. |
+| `arr connect` meldet eine Verbindung als „offen“ (`!`) | der eine Dienst läuft noch nicht oder hat noch keinen API-Key (nie gestartet, Seerr nicht eingerichtet). `arr connect --list` sagt bei jeder, warum; wenn der Dienst soweit ist, `arr connect` noch einmal. |
+| `arr connect` meldet Prowlarr → Radarr als Fehler, obwohl Prowlarr im VPN läuft | ein Dienst im VPN findet keinen außerhalb beim Namen. `arr` nimmt die Adresse des Servers im Docker-Netz (`172.29.60.1:7878`); geht die bei dir nicht, eine andere mit `arr connect radarr --in prowlarr --url radarr=http://…` vorgeben. |
+| Ich will wissen, welche Adresse ich von Hand eintragen muss | `arr connect --list` (in der Oberfläche `c`): für jeden Dienst `Name:Port`, im VPN `gluetun:Port`. |
 | compose.yaml sieht falsch aus | sie wird bei jedem Lauf neu geschrieben, Änderungen darin gehen verloren. Werte gehören in `.env`, eigene Container in `compose.custom.yaml`, danach `arr config regenerate`. |
 | `arr` sagt, in `/opt/arr` sei nichts eingerichtet, obwohl es läuft | du hast bei der Installation einen anderen Ordner gewählt und `/etc/arr/home` fehlt oder ist nicht lesbar (zum Beispiel anderer Benutzer). `arr --home /dein/ordner status`, oder `export ARR_HOME=/dein/ordner`. |
 | `arr vpn check` meldet „geht mit der echten Adresse des Servers ins Netz“ | der Dienst läuft nicht im Tunnel: `arr vpn config` zeigt unter „Im Tunnel“, wer drin ist; `arr vpn add <Dienst>` nimmt ihn hinein. Danach `arr vpn check` noch einmal. |

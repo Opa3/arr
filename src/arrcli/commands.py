@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ipaddress
 import os
 import re
 import shutil
@@ -14,7 +15,7 @@ import tarfile
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from arrcli import __version__, install, newt, prepare, proxy, vpn
 from arrcli.catalog import (
@@ -28,7 +29,7 @@ from arrcli.catalog import (
     service_titles,
 )
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
-from arrcli.connect import wire
+from arrcli.connect import links, overview, wire
 from arrcli.connect.managed import qbittorrent_bootstrap, sabnzbd_allow_hosts
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -297,12 +298,18 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     late = install.wait_for_containers(ctx, state.services())
     if late:
         c.warn(f"Noch nicht gestartet: {', '.join(late)}. `arr status` und `arr logs <Dienst>`.")
-    if not a.no_connect and {"audioarr", "filmarr"} & set(state.services()):
+    if not a.no_connect and _connectable(state):
         c.head("Dienste verbinden")
         time.sleep(15)  # the services write their config files and keys right after the start
         _connect_managed(ctx, state, env, argparse.Namespace(**_connect_defaults()))
     _final(ctx, state, env)
     return 0
+
+
+def _connectable(state: State) -> bool:
+    """Are there two services that ``arr connect`` can enter into one another?"""
+    options = wire.Options(config_root=Path("."), installed=state.services())
+    return any(link.kind != "manual" for link in links.selected(options))
 
 
 def notes_4k(services: List[str]) -> List[str]:
@@ -316,10 +323,10 @@ def notes_4k(services: List[str]) -> List[str]:
             continue
         title = SERVICES[name].title
         notes.append(
-            f"{title} (Port {SERVICES[name].published_port}): dort den Root-Ordner {folder} und "
-            f"eine eigene Download-Kategorie ({name}) einstellen, in Prowlarr als App eintragen, "
-            f"in Seerr als „4K-Server“ anlegen. `arr connect`, Filmarr und Bazarr kennen nur das "
-            f"normale {other}."
+            f"{title} (Port {SERVICES[name].published_port}): dort das Qualitätsprofil für 4K "
+            f"einstellen, in Jellyfin eine eigene Bibliothek für {folder} anlegen. `arr connect` "
+            f"trägt den Stammordner, den Download-Client (Kategorie {name}), Prowlarr und Seerr "
+            f"(als 4K-Server) ein; Filmarr und Bazarr kennen nur das normale {other}."
         )
     return notes
 
@@ -347,9 +354,8 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
     if "flaresolverr" in names and "prowlarr" in services:
         url = peer_url(state, "prowlarr", "flaresolverr")
         notes.append(
-            f"FlareSolverr: in Prowlarr unter Einstellungen > Indexer einen Proxy vom Typ "
-            f"FlareSolverr anlegen (Adresse {url}, ein Tag wie „flaresolverr“) und den Tag den "
-            "Indexern geben, die ihn brauchen."
+            f"FlareSolverr: `arr connect` legt in Prowlarr den Proxy an (Adresse {url}, Tag "
+            "„flaresolverr“); den Tag gibst du in Prowlarr den Indexern, die ihn brauchen."
             if url
             else "FlareSolverr läuft nicht im selben Netz wie Prowlarr (das eine im VPN, das "
             "andere nicht). Beide zusammen: `arr vpn add flaresolverr` oder "
@@ -365,7 +371,8 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
     if "homarr" in names:
         notes.append(
             f"Homarr (http://{ip}:{SERVICES['homarr'].published_port}): Konto anlegen und die "
-            "Dienste als Kacheln eintragen (die Adressen: arr urls)."
+            "Dienste als Kacheln eintragen (die Adressen: `arr urls`, und `arr connect --list` "
+            "für die im Docker-Netz)."
         )
     if "dockhand" in names:
         notes.append(
@@ -416,16 +423,9 @@ def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
         todo.append(
             f"{' und '.join(first_open)} beim ersten Öffnen einrichten (Benutzer, Bibliotheken)"
         )
-    todo.append(
-        "Indexer in Prowlarr eintragen"
-        + (
-            ", Radarr und Sonarr mit Prowlarr und qBittorrent verbinden"
-            if "radarr" in services or "sonarr" in services
-            else ""
-        )
-    )
+    todo.append("Indexer in Prowlarr eintragen")
     if "seerr" in services:
-        todo.append("Seerr mit Jellyfin verbinden")
+        todo.append("Seerr mit Jellyfin verbinden, danach `arr connect seerr` (Radarr, Sonarr)")
     todo += notes_4k(services)
     todo += notes_extras(state, ip)
     apps = [SERVICES[n].title for n in ("audioarr", "filmarr") if n in services]
@@ -742,7 +742,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     in_tunnel = [n for n in added if n in state.tunnelled()]
     if in_tunnel:
         c.say(f"Läuft im VPN: {service_titles(in_tunnel)} (erreichbar als gluetun:<Port>)")
-    c.ok("Eingerichtet und gestartet. `arr connect` trägt die Schlüssel in die Apps ein.")
+    c.ok("Eingerichtet und gestartet. `arr connect` verbindet die Dienste miteinander.")
     for note in notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
         c.say(f"  - {note}")
     return 0
@@ -944,7 +944,7 @@ def _connect_defaults() -> Dict[str, object]:
         "filmarr_url": None, "audioarr_key": None, "filmarr_key": None,
         "qbittorrent_user": None, "qbittorrent_password": None, "abs_token": None,
         "abs_url": None, "url": [], "dir": [], "only": None, "force": False,
-        "dry_run": False, "rotate_keys": False,
+        "dry_run": False, "rotate_keys": False, "services": [], "into": [], "list": False,
     }  # fmt: skip
 
 
@@ -971,6 +971,19 @@ def cmd_connect(ctx: Context, a: argparse.Namespace) -> int:
     return _connect_adopt(ctx, a)
 
 
+def _service_names(names: Optional[List[str]], what: str) -> List[str]:
+    out: List[str] = []
+    for name in names or []:
+        name = name.strip().lower()
+        if name not in SERVICES:
+            raise UserError(
+                f"{what}: einen Dienst „{name}“ gibt es nicht. Dienste: {', '.join(SERVICES)}"
+            )
+        if name not in out:
+            out.append(name)
+    return out
+
+
 def _options(a: argparse.Namespace, base: wire.Options) -> wire.Options:
     base.keys = {
         "audioarr": a.audioarr_key or os.environ.get("ARR_AUDIOARR_KEY", ""),
@@ -984,7 +997,10 @@ def _options(a: argparse.Namespace, base: wire.Options) -> wire.Options:
     base.abs_url = a.abs_url or ""
     base.urls = _pairs(a.url, "--url")
     base.dirs = {k: Path(v) for k, v in _pairs(a.dir, "--dir").items()}
-    base.force, base.dry_run, base.rotate_keys = a.force, a.dry_run, a.rotate_keys
+    base.force, base.rotate_keys = a.force, a.rotate_keys
+    base.dry_run = a.dry_run or a.list  # --list only looks
+    base.names = _service_names(a.services, "Dienst")
+    base.into = _service_names(a.into, "--in")
     if a.audioarr_url:
         base.audioarr_url = a.audioarr_url
     if a.filmarr_url:
@@ -995,14 +1011,26 @@ def _options(a: argparse.Namespace, base: wire.Options) -> wire.Options:
     return base
 
 
-def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
-    if not _wanted_apps(state.services(), a):
-        ctx.console.say(
-            "AudioARR und Filmarr sind nicht eingerichtet, es gibt nichts zu verbinden. "
-            "Dazunehmen: arr add audioarr filmarr (die Images sind privat)."
-        )
-        return 0
-    store = wire.SecretStore(ctx.home.secrets, ctx.home.save_secrets)
+NOTHING_TO_CONNECT = (
+    "Hier gibt es nichts zu verbinden: dazu braucht es zwei Dienste, die zusammengehören "
+    "(zum Beispiel Radarr und Prowlarr). `arr connect --list` zeigt, was möglich ist."
+)
+
+
+def _gateway(subnet: str) -> str:
+    """The first address of arr's Docker network, where Docker puts the server."""
+    try:
+        return str(next(ipaddress.ip_network(subnet, strict=False).hosts()))
+    except (ValueError, StopIteration):
+        return ""
+
+
+def _managed_setup(
+    ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace, save: bool = True
+) -> Tuple[wire.Options, wire.SecretStore]:
+    """The options for an installation by arr, and the file it keeps its own secrets in (with
+    ``save=False`` nothing is written to it: the screen only looks)."""
+    store = wire.SecretStore(ctx.home.secrets, ctx.home.save_secrets if save else lambda _d: None)
     config_root = Path(a.config_root or env.get("CONFIG_ROOT") or ctx.home.path / "config")
     options = _options(
         a,
@@ -1015,17 +1043,75 @@ def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argpars
     for app in ("audioarr", "filmarr"):  # how the other app reaches it
         if app in state.tunnelled():
             setattr(options, f"{app}_inner", f"http://{GLUETUN}:{SERVICES[app].port}")
+    options.gateway = _gateway(env.get("ARR_SUBNET", ""))
     saved_qb = store.get("qbittorrent")
     if not options.qbittorrent_password and saved_qb:
         options.qbittorrent_user = saved_qb.get("user", "")
         options.qbittorrent_password = saved_qb.get("password", "")
-    if "qbittorrent" in state.services() and not options.qbittorrent_password and not a.dry_run:
+    return options, store
+
+
+def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
+    options, store = _managed_setup(ctx, state, env, a)
+    config_root = options.config_root
+    chosen = links.selected(options)
+    if not chosen:
+        ctx.console.say(NOTHING_TO_CONNECT if not options.filtered else NOTHING_CHOSEN)
+        return 0
+    sources = {link.source for link in chosen}
+    if "qbittorrent" in sources and not options.qbittorrent_password and not options.dry_run:
         _bootstrap_qbittorrent(ctx, state, options, store)
-    if "sabnzbd" in state.services() and not a.dry_run:
+    if "sabnzbd" in sources and not options.dry_run:
         _allow_sabnzbd_hosts(ctx, state, config_root, options)
-    return _report(
-        ctx, wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
-    )
+    report = wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
+    return _finish(ctx, options, report, a)
+
+
+def connection_screen(ctx: Context, marks: Dict[str, str]) -> List[Tuple[str, str]]:
+    """What the screen shows for ``arr connect --list``: ``(line, style)`` pairs. It only looks
+    (nothing is entered, nothing saved), and it may take a while: services are asked."""
+    state, env = ctx.home.load_state(), ctx.home.env()
+    a = argparse.Namespace(**{**_connect_defaults(), "list": True})
+    options, store = _managed_setup(ctx, state, env, a, save=False)
+    report = wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
+    rows = overview.address_rows(options, _found(options))
+    pangolin = [f"{t.title:<16} {t.url}" for t in newt.targets(state)] if state.newt else None
+    return overview.screen_lines(report, rows, pangolin, marks, overview.address_notes(options))
+
+
+NOTHING_CHOSEN = (
+    "Zu dieser Auswahl gibt es keine Verbindung. `arr connect --list` zeigt alle, die es gibt "
+    "(`arr connect radarr`: alles, was Radarr betrifft; `arr connect qbittorrent radarr`: nur "
+    "diese zwei; `arr connect qbittorrent --in radarr`: qBittorrent nur in Radarr)."
+)
+
+
+def _finish(ctx: Context, options: wire.Options, report: wire.Report, a: argparse.Namespace) -> int:
+    """Print the result: the lines of the run, or with ``--list`` the table and the addresses."""
+    if not a.list:
+        return _report(ctx, report)
+    c = ctx.console
+    c.head("Verbindungen")
+    for line in overview.table(report):
+        c.say(line)
+    c.say("")
+    c.dim(overview.LEGEND)
+    for line in report.lines:
+        if line.level in ("warn", "fail") and not line.link:
+            c.warn(line.text)
+    c.head("Adressen, wenn du etwas von Hand eintragen willst")
+    for line in overview.address_table(overview.address_rows(options, _found(options))):
+        c.say(line)
+    for note in overview.address_notes(options):
+        c.dim(note)
+    return 1 if report.failed else 0
+
+
+def _found(options: wire.Options) -> Dict[str, Any]:
+    from arrcli.connect.keys import discover
+
+    names = [n for n in options.installed if n not in ("audioarr", "filmarr")]
+    return discover(options.config_root, names, options.dirs)
 
 
 def _connect_adopt(ctx: Context, a: argparse.Namespace) -> int:
@@ -1039,16 +1125,18 @@ def _connect_adopt(ctx: Context, a: argparse.Namespace) -> int:
                      address_mode="host"),
     )  # fmt: skip
     store = wire.SecretStore(ctx.home.secrets, _save_adopt_secrets(ctx))
-    if "qbittorrent" in names and not options.qbittorrent_password:
+    if "qbittorrent" in names and not options.qbittorrent_password and not a.list:
         user = ctx.console.ask("qBittorrent-Benutzer (leer: überspringen)")
         if user:
             options.qbittorrent_user = user
             options.qbittorrent_password = ctx.console.ask("qBittorrent-Passwort", secret=True)
-    ctx.console.say(
-        f"Gefunden in {root}: {', '.join(names) or 'nichts'}. Adressen für die Apps: "
-        f"http://{options.host_ip}:<Port>"
-    )
-    return _report(ctx, wire.run(options, store, ctx.docker.logs, _wanted_apps(names, a, True)))
+    if not a.list:
+        ctx.console.say(
+            f"Gefunden in {root}: {', '.join(names) or 'nichts'}. Adressen für die Apps: "
+            f"http://{options.host_ip}:<Port>"
+        )
+    report = wire.run(options, store, ctx.docker.logs, _wanted_apps(names, a, True))
+    return _finish(ctx, options, report, a)
 
 
 def wire_service_names() -> List[str]:
