@@ -297,12 +297,18 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     late = install.wait_for_containers(ctx, state.services())
     if late:
         c.warn(f"Noch nicht gestartet: {', '.join(late)}. `arr status` und `arr logs <Dienst>`.")
-    if not a.no_connect and {"audioarr", "filmarr"} & set(state.services()):
+    if not a.no_connect and _connectable(state):
         c.head("Dienste verbinden")
         time.sleep(15)  # the services write their config files and keys right after the start
         _connect_managed(ctx, state, env, argparse.Namespace(**_connect_defaults()))
     _final(ctx, state, env)
     return 0
+
+
+def _connectable(state: State) -> bool:
+    """Are there two services that ``arr connect`` can enter into one another?"""
+    options = wire.Options(config_root=Path("."), installed=state.services())
+    return any(link.kind != "manual" for link in links.selected(options))
 
 
 def notes_4k(services: List[str]) -> List[str]:
@@ -316,10 +322,10 @@ def notes_4k(services: List[str]) -> List[str]:
             continue
         title = SERVICES[name].title
         notes.append(
-            f"{title} (Port {SERVICES[name].published_port}): dort den Root-Ordner {folder} und "
-            f"eine eigene Download-Kategorie ({name}) einstellen, in Prowlarr als App eintragen, "
-            f"in Seerr als „4K-Server“ anlegen. `arr connect`, Filmarr und Bazarr kennen nur das "
-            f"normale {other}."
+            f"{title} (Port {SERVICES[name].published_port}): dort das Qualitätsprofil für 4K "
+            f"einstellen, in Jellyfin eine eigene Bibliothek für {folder} anlegen. `arr connect` "
+            f"trägt den Stammordner, den Download-Client (Kategorie {name}), Prowlarr und Seerr "
+            f"(als 4K-Server) ein; Filmarr und Bazarr kennen nur das normale {other}."
         )
     return notes
 
@@ -416,16 +422,9 @@ def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
         todo.append(
             f"{' und '.join(first_open)} beim ersten Öffnen einrichten (Benutzer, Bibliotheken)"
         )
-    todo.append(
-        "Indexer in Prowlarr eintragen"
-        + (
-            ", Radarr und Sonarr mit Prowlarr und qBittorrent verbinden"
-            if "radarr" in services or "sonarr" in services
-            else ""
-        )
-    )
+    todo.append("Indexer in Prowlarr eintragen")
     if "seerr" in services:
-        todo.append("Seerr mit Jellyfin verbinden")
+        todo.append("Seerr mit Jellyfin verbinden, danach `arr connect seerr` (Radarr, Sonarr)")
     todo += notes_4k(services)
     todo += notes_extras(state, ip)
     apps = [SERVICES[n].title for n in ("audioarr", "filmarr") if n in services]
@@ -742,7 +741,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     in_tunnel = [n for n in added if n in state.tunnelled()]
     if in_tunnel:
         c.say(f"Läuft im VPN: {service_titles(in_tunnel)} (erreichbar als gluetun:<Port>)")
-    c.ok("Eingerichtet und gestartet. `arr connect` trägt die Schlüssel in die Apps ein.")
+    c.ok("Eingerichtet und gestartet. `arr connect` verbindet die Dienste miteinander.")
     for note in notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
         c.say(f"  - {note}")
     return 0

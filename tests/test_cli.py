@@ -367,7 +367,7 @@ def test_add_a_second_radarr_for_4k_and_say_what_is_left_to_do(
 ) -> None:
     assert run(installed, "-y", "add", "movies4k") == 0
     out = capsys.readouterr().out
-    assert "Radarr 4K" in out and "/data/movies-4k" in out and "„4K-Server“" in out
+    assert "Radarr 4K" in out and "/data/movies-4k" in out and "4K-Server" in out
     assert "Sonarr 4K" not in out
     assert 'container_name: "radarr4k"' in (installed / "compose.yaml").read_text()
     assert (installed / "config" / "radarr4k").is_dir()
