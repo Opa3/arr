@@ -100,10 +100,14 @@ def test_without_write_access_it_says_to_use_sudo(tmp_path: Path) -> None:
     assert "sudo" in result.stderr
 
 
-def test_an_unreachable_repository_points_to_the_token(tmp_path: Path) -> None:
-    result = run_get(repo=f"file://{tmp_path / 'missing'}", dest=tmp_path / "dest")
+def test_an_unreachable_repository_shows_why_and_asks_for_nothing(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+    result = run_get(repo=f"file://{missing}", dest=tmp_path / "dest")
     assert result.returncode == 1
-    assert "GITHUB_TOKEN" in result.stderr
+    assert "fatal:" in result.stderr  # git's own message is not hidden
+    assert f"git clone file://{missing}" in result.stderr
+    assert "private Kopie" in result.stderr
+    assert "GitHub-Token:" not in result.stdout + result.stderr
 
 
 def fake_git(tmp_path: Path) -> Path:
