@@ -172,7 +172,8 @@ Server einbindet, zum Beispiel unter `/srv/media`:
 
 - bei `arr install`: auf die Frage „Liegen die Medien auf einem NAS?“ mit `j` antworten (sie kommt
   nur, wenn du den Medienordner nicht schon mit `--media-dir` genannt hast);
-- später, oder mit einem schon eingerichteten `arr`: `sudo arr nas`.
+- später, oder mit einem schon eingerichteten `arr`: `sudo arr nas`, oder in der
+  [Oberfläche](#die-oberfläche) die Taste `n` (zum Einrichten mit `sudo arr` starten).
 
 **Vorher am NAS** (das kann `arr` nicht für dich):
 
@@ -451,7 +452,7 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
  ○ SABnzbd         gestoppt              –          –            http://192.168.1.20:8080
 
  Jellyfin: Filme und Serien ansehen
- ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   a Alle   q Ende
+ ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   n NAS   a Alle   q Ende
 ```
 
 - **CPU** ist, wie bei `docker stats`, Prozent **eines** Kerns: ein Container, der vier Kerne
@@ -481,6 +482,10 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
   die Adresse, die du von Hand eintragen würdest (`radarr:7878`, im VPN `gluetun:8081`), und bei
   Newt die Ziele für Pangolin. Pfeile blättern, `r` liest neu, `Enter` verbindet alles, was offen
   ist (`arr connect` mitten in der Oberfläche), `q` geht zurück.
+- `n` ist das **NAS**: einrichten, Zustand ansehen und prüfen, neu einbinden, ändern oder
+  entfernen, also [`arr nas`](#die-medien-liegen-auf-einem-nas) aus der Oberfläche heraus. Dafür
+  wechselt sie kurz ins normale Terminal; Enter bringt dich zurück. Einrichten, Einbinden und
+  Entfernen brauchen root (`sudo arr`).
 - `p` zeigt die **Pakete**, auch Filme und Serien in 4K. Mit der **Leertaste** wählst du ein Paket
   an oder ab (`[x]` heißt: soll installiert sein; was sich ändert, steht dahinter: *kommt dazu*,
   *wird entfernt*), mit **Enter** übernimmst du alles auf einmal, `q` verwirft die Auswahl. Ein
