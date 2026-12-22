@@ -1,19 +1,105 @@
-# Die Dienste mit AudioARR und Filmarr verbinden
+# Die Dienste miteinander und mit AudioARR und Filmarr verbinden
 
-Dieser Teil gilt nur, wenn die Pakete `audioarr` und `filmarr` installiert sind (oder wenn die beiden
-Apps schon anderswo laufen, siehe unten). Ohne sie gibt es nichts zu verbinden: `arr connect` sagt
-das und tut nichts.
+`arr connect` verbindet zweierlei, und zwar ohne dass du einen Schlüssel abtippst oder in einer
+Weboberfläche suchst:
 
-`arr connect` liest die API-Keys der Dienste dort, wo sie sie selbst hinschreiben, und trägt sie in
-AudioARR und Filmarr ein. Du tippst keinen Schlüssel ab und musst keinen in einer Weboberfläche
-suchen. `arr install` ruft es am Ende selbst auf; später laufen lassen kannst du es jederzeit, zum
-Beispiel wenn du einen Dienst neu eingerichtet hast.
+1. **Die Dienste untereinander**: Download-Clients und Prowlarr in Radarr und Sonarr, Radarr und
+   Sonarr in Prowlarr, Bazarr und Seerr, FlareSolverr als Indexer-Proxy in Prowlarr.
+2. **Die Dienste in AudioARR und Filmarr**, wenn diese installiert sind (oder woanders laufen,
+   siehe unten).
+
+`arr install` ruft es am Ende selbst auf, sobald es etwas zu verbinden gibt. Später laufen lassen
+kannst du es jederzeit, zum Beispiel wenn du einen Dienst neu eingerichtet oder hinzugefügt hast;
+was schon eingetragen ist, bleibt, wie es ist.
+
+## Aufruf: alles, ein Dienst, oder X nur in Y
 
 ```bash
-arr connect                    # eine Installation von arr: alles, was da ist
-arr connect --dry-run          # nur zeigen, was es täte
-arr connect --only filmarr     # nur eine der beiden Apps
+arr connect                          # alles, was es gibt
+arr connect radarr                   # jede Verbindung, an der Radarr beteiligt ist
+arr connect qbittorrent radarr       # nur die Verbindung zwischen diesen beiden
+arr connect qbittorrent --in radarr  # qBittorrent nur in Radarr eintragen, nirgends sonst
+arr connect --in prowlarr            # alles, was in Prowlarr eingetragen wird
+arr connect --list                   # nur zeigen: jede Verbindung mit Stand und die Adressen
+arr connect --dry-run                # nur zeigen, was es täte (Trockenlauf)
+arr connect --only filmarr           # von den Apps nur Filmarr
 ```
+
+Die Regel für die Namen: **kein Name** heißt alles; **ein Name** heißt jede Verbindung, an der der
+Dienst beteiligt ist; **mehrere Namen** heißen nur die Verbindungen zwischen ihnen. `--in Y` heißt
+„nur in Y eintragen“, und zusammen mit Namen: nur diese Dienste, nur in Y. Die Namen sind die der
+Dienste (`arr services`), also `radarr`, `radarr4k`, `qbittorrent`, `sabnzbd`, `prowlarr`,
+`bazarr`, `seerr`, `flaresolverr`, `audioarr`, `filmarr` …; einen, den es nicht gibt, lehnt `arr`
+ab. Gibt es zu einer Auswahl keine Verbindung, sagt es das.
+
+## Was verbunden wird
+
+| Verbindung | Was `arr` einträgt |
+|---|---|
+| Stammordner in Radarr, Sonarr (auch 4K) | `/data/movies`, `/data/tv`, `/data/movies-4k`, `/data/tv-4k` – nur, wenn der Dienst noch keinen Stammordner hat |
+| qBittorrent, SABnzbd in Radarr, Sonarr | Download-Client mit Adresse und Zugang, Kategorie `radarr`, `tv-sonarr`, `radarr4k`, `sonarr4k` |
+| Radarr, Sonarr in Prowlarr | als Anwendung mit Adresse und Schlüssel, Indexer werden vollständig weitergegeben |
+| FlareSolverr in Prowlarr | als Indexer-Proxy mit dem Tag `flaresolverr`; nur Indexer mit diesem Tag gehen darüber |
+| Radarr, Sonarr in Bazarr | Anbindung eingeschaltet, mit Adresse und Schlüssel |
+| Radarr, Sonarr in Seerr | Server mit Qualitätsprofil und Stammordner; das zweite Radarr oder Sonarr als 4K-Server |
+| Dienste in AudioARR, Filmarr | siehe unten |
+
+Wie jede Verbindung entsteht: `arr` sieht zuerst nach, ob sie schon da ist, und lässt sie dann in
+Ruhe. Radarr, Sonarr und Prowlarr fragt es nach ihrem eigenen Formular für den jeweiligen Typ und
+füllt es aus; die Dienste prüfen die Verbindung dabei selbst, und ihre Fehlermeldung steht in der
+Ausgabe, wenn etwas nicht geht. Zwei Zustände sind keine Fehler: **offen** („!“), wenn ein Dienst
+noch nicht erreichbar ist oder noch keinen Schlüssel hat (er lief noch nie, Seerr ist noch nicht
+eingerichtet); dann reicht ein weiterer Lauf von `arr connect`, wenn er soweit ist.
+
+Radarr 4K und Sonarr 4K kommen in den Stammordner, die Download-Clients (eigene Kategorie), Prowlarr
+und Seerr (als 4K-Server). Filmarr, Bazarr und AudioARR kennen nur je ein Radarr und ein Sonarr.
+
+## Was von Hand bleibt, und welche Adresse du dafür brauchst
+
+Manches kann `arr` nicht für dich tun, weil es eine Anmeldung ist: qBittorrent in qui eintragen,
+Jellyfin in Seerr wählen, die Dienste in Homarr. Wo du etwas von Hand eintragen willst, brauchst du die Adresse, unter der **der eine Dienst den
+anderen** erreicht. Nicht `localhost`, nicht die Adresse des Servers im Heimnetz: Docker-Container
+sprechen sich mit dem Namen des Containers und dem Port im Container an, und mit dem VPN (gluetun)
+ändert sich das:
+
+| Wer ruft | Wen | Adresse |
+|---|---|---|
+| ein Dienst außerhalb des VPN | einen außerhalb | `radarr:7878` (Name und Port im Container) |
+| ein Dienst außerhalb | einen im VPN | `gluetun:8081` (gluetun veröffentlicht die Ports des Tunnels) |
+| ein Dienst im VPN | einen im VPN | `localhost:8191` (beide teilen sich das Netz von gluetun) |
+| ein Dienst im VPN | einen außerhalb | der Server im Docker-Netz, `172.29.60.1:7878` (die erste Adresse von `ARR_SUBNET`, dazu der Port, den der Server veröffentlicht): ein Dienst im Tunnel findet andere nicht beim Namen |
+
+Die letzte Zeile ist die unsichere: gebaut nach den Regeln von Docker und gluetun, aber nicht an
+einem echten Server probiert. Geht die Adresse bei dir nicht, steht im Ergebnis, welche `arr`
+genommen hat; eine andere gibst du mit `--url radarr=http://…` vor.
+
+```bash
+arr connect --list
+```
+
+zeigt jede Verbindung mit ihrem Stand (✓ eingetragen, · offen, ! geht noch nicht, ✎ von Hand), bei
+den offenen und den von Hand zu machenden auch, was zu tun ist, und darunter für jeden Dienst mit
+Weboberfläche die Adresse:
+
+```
+Dienst        Von anderen Containern   Vom Server aus
+Radarr        radarr:7878              http://192.168.1.10:7878
+Sonarr        sonarr:8989              http://192.168.1.10:8989
+qBittorrent   gluetun:8081  (im VPN)   http://192.168.1.10:8081
+```
+
+Dasselbe steht in der Oberfläche (`arr` ohne Befehl) unter der Taste **c**: oben die Verbindungen,
+darunter die Adressen, bei Newt auch die Ziele für Pangolin. Mit Enter verbindet die Ansicht alles,
+was noch offen ist, mit `r` liest sie neu. Sie fragt die Dienste dafür im Hintergrund; das kann ein
+paar Sekunden dauern, wenn einer nicht antwortet.
+
+Ein Dienst, der in den VPN-Tunnel wandert (oder wieder heraus), ändert seine Adresse
+(`radarr:7878` wird zu `gluetun:7878`, in der Sicht eines Dienstes im Tunnel zu `localhost:7878`). Was schon in einem anderen Dienst eingetragen ist, ändert
+`arr` nicht: `arr connect` sagt dann „schon eingetragen (dort steht radarr:7878, jetzt wäre es
+gluetun:7878)“ und legt nichts doppelt an. Die Adresse änderst du dann im Dienst selbst (in
+Prowlarr unter Einstellungen → Apps, in Radarr unter Einstellungen → Download-Clients). Liegen zwei
+Dienste mit gleichem Port im Tunnel (Radarr und Radarr 4K), hört der zweite auf einem anderen
+(`gluetun:7879`); die Tabelle zeigt es.
 
 ## Wo die Schlüssel stehen
 
@@ -108,8 +194,9 @@ Ist qBittorrent in einem VPN-Container, gib die Adresse vor, unter der die Apps 
 - Schlüssel und Passwörter erscheinen **nie** in der Ausgabe, in Fehlermeldungen oder in Logs von
   `arr`. Was `arr` selbst erzeugt, liegt in `.arr-secrets.json` (`0600`).
 - Schon Eingetragenes bleibt: war eine Verbindung oder ein Abschnitt in den Apps schon gesetzt,
-  überspringt `arr` ihn. Nur `--force` überschreibt, `--rotate-keys` erzeugt einen neuen API-Key
-  für eine App, deren Admin `arr` angelegt hat (der alte gilt dann nicht mehr).
+  überspringt `arr` ihn. Nur `--force` überschreibt, und nur Einträge in AudioARR und Filmarr; was
+  in Radarr, Sonarr, Prowlarr, Bazarr und Seerr steht, ändert `arr` nie. `--rotate-keys` erzeugt
+  einen neuen API-Key für eine App, deren Admin `arr` angelegt hat (der alte gilt dann nicht mehr).
 - `--dry-run` liest und plant, legt aber keinen Zugang an und ändert nichts.
 - Die Apps verraten gespeicherte Geheimnisse nie zurück; ob eine Verbindung „schon eingetragen“ ist,
   erkennt `arr` am Haken „gesetzt“ in deren Einstellungen, nicht am Wert.
@@ -118,9 +205,15 @@ Ist qBittorrent in einem VPN-Container, gib die Adresse vor, unter der die Apps 
 
 ## Was nicht dazugehört
 
-Radarr 4K und Sonarr 4K (die Pakete `movies4k` und `series4k`) trägt `arr connect` nirgends ein:
-Filmarr kennt je ein Radarr und ein Sonarr, und das ist das normale.
+`arr connect` trägt nichts in Dienste ein, deren Anmeldung nur ein Mensch machen kann, und es
+legt keine Indexer in Prowlarr an: welche du nutzt, und mit welchem Konto, ist deine Sache. Die
+Reihenfolge für das, was bleibt, steht in der
+[Anleitung](anleitung.md#7-nach-der-installation-was-von-hand-bleibt).
 
-`arr connect` verbindet **die Apps mit den Diensten**. Die Dienste untereinander (Radarr und Sonarr
-mit Prowlarr und qBittorrent, Seerr mit Jellyfin, Stammordner, Indexer) bleiben deine Sache; die
-Reihenfolge steht in der [Anleitung](anleitung.md#7-nach-der-installation-was-von-hand-bleibt).
+## Noch nicht an echten Diensten geprüft
+
+Die Verbindungen der Dienste untereinander sind gegen die veröffentlichte Schnittstelle von Radarr,
+Sonarr, Prowlarr, Bazarr und Seerr gebaut und mit Attrappen getestet, die deren Antworten
+nachsprechen, nicht gegen die echten Dienste in jeder Version. Fehlt ein Feld in einer neueren
+Version, steht es als „Felder, die es nicht gibt“ in der Ausgabe, und was sich nicht eintragen
+lässt, zeigt `arr connect --list` als offen. Meld dich, wenn ein Typ in deiner Version abweicht.

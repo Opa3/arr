@@ -298,6 +298,14 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `mam` | Mousehole | hält die Adresse bei MyAnonamouse aktuell; braucht `audiobooks` |
 | `websearch` | SearXNG | Websuche für die KI-Hilfen von AudioARR; braucht `audioarr` |
 | `proxy` | Caddy | Reverse Proxy: die Apps unter eigenen Namen mit HTTPS; braucht eine Domain und die Ports 80 und 443, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
+| `newt` | Newt | verbindet den Server mit deinem Pangolin, ohne offene Ports; erreicht nur, was du freigibst, siehe [Pangolin (Newt)](#pangolin-newt) |
+| `flaresolverr` | FlareSolverr | löst Cloudflare-Prüfungen für Indexer in Prowlarr; läuft im VPN, wenn Prowlarr dort läuft; braucht `audiobooks`, `movies` oder `series` |
+| `qui` | qui | eine zweite Oberfläche für qBittorrent; braucht `audiobooks`, `movies` oder `series` |
+| `homarr` | Homarr | Startseite mit Kacheln für alle Dienste |
+| `dockhand` | Dockhand | Container, Images und Stacks im Browser verwalten; **bekommt den Docker-Zugang**, siehe [Zusatzdienste](#zusatzdienste) |
+| `beszel` | Beszel-Agent | meldet CPU, RAM, Platten und Container dieses Servers an einen Beszel-Hub, der woanders läuft |
+| `autoheal` | Autoheal | startet Container neu, deren Healthcheck fehlschlägt; **bekommt den Docker-Zugang** |
+| `watchtower` | Watchtower | lädt nachts neue Images und startet die Container damit neu, außer AudioARR, Filmarr und gluetun; **bekommt den Docker-Zugang** |
 
 Einzelne Dienste weglassen: `--without filmarr` beim Installieren, später `arr remove filmarr`.
 Einen einzelnen Dienst dazunehmen geht auch: `arr add sabnzbd`. `arr packages` und `arr services`
@@ -314,7 +322,10 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 | Sonarr | 8989 | Seerr | 5055 |
 | Bazarr | 6767 | Mousehole | 5010 |
 | Radarr 4K | 7879 | Sonarr 4K | 8990 |
-| SearXNG | (nur intern) | | |
+| SearXNG | (nur intern) | FlareSolverr | 8191 |
+| qui | 7476 | Homarr | 7575 |
+| Dockhand | 3000 | Beszel-Agent | 45876 |
+| Newt, Autoheal, Watchtower | (keiner) | | |
 
 Mit einer Domain kommen die Namen dazu (`jellyfin.media.example.com`, siehe
 [Domain und Reverse Proxy](#6-domain-und-reverse-proxy)); `arr urls` zeigt beides.
@@ -337,19 +348,61 @@ arr add series4k       # Sonarr 4K: :8990, Ordner /data/tv-4k, Einstellungen in 
 
 Es ist dasselbe Image wie beim normalen Radarr beziehungsweise Sonarr, im selben Netz, unter dem
 Namen `radarr4k` (`http://radarr4k:7878`) und `sonarr4k` (`http://sonarr4k:8989`). Beides bleibt
-ausgeschaltet, bis du es dazunimmst. Was dann in den Diensten zu tun ist (`arr` sagt es nach dem
-Dazunehmen noch einmal):
+ausgeschaltet, bis du es dazunimmst. `arr connect` trägt dann ein, was sich eintragen lässt (siehe
+[verbinden.md](verbinden.md)): den Stammordner `/data/movies-4k` (in Sonarr 4K `/data/tv-4k`), die
+Download-Clients mit einer eigenen Kategorie (`radarr4k`, `sonarr4k`, damit die Downloads der
+beiden nicht durcheinandergeraten), die Anwendung in Prowlarr und den Server in Seerr, dort als
+**4K-Server** mit einem Qualitätsprofil, dessen Name nach 4K aussieht. Von Hand bleibt:
 
-- In Radarr 4K den Stammordner `/data/movies-4k` (in Sonarr 4K `/data/tv-4k`) und das
-  Qualitätsprofil für 4K einstellen; dasselbe in Jellyfin als eigene Bibliothek.
-- In qBittorrent eine eigene Download-Kategorie benutzen (zum Beispiel `radarr4k`), damit die
-  Downloads der beiden nicht durcheinandergeraten.
-- In Prowlarr unter Settings → Apps als weitere App eintragen (`http://radarr4k:7878`).
-- In Seerr als weiteren Server eintragen und dort **„4K Server“** ankreuzen; Seerr schickt dann
-  4K-Anfragen dorthin.
+- In Radarr 4K und Sonarr 4K das **Qualitätsprofil** für 4K einstellen, und in Jellyfin den
+  Ordner als eigene Bibliothek anlegen.
+- Prüfen, was `arr` in Seerr eingetragen hat (Profil und Ordner), bevor die ersten 4K-Anfragen
+  kommen.
 
-`arr connect` trägt die 4K-Instanzen **nicht** in AudioARR und Filmarr ein, und Bazarr hat in seinen
-Einstellungen nur Platz für ein Radarr und ein Sonarr: sie kennen jeweils nur das normale.
+`arr connect` trägt die 4K-Instanzen **nicht** in AudioARR, Filmarr und Bazarr ein: Bazarr hat in
+seinen Einstellungen nur Platz für ein Radarr und ein Sonarr, und die Apps kennen jeweils nur das
+normale.
+
+### Zusatzdienste
+
+Alles hier gibt es nur, wenn du es dazunimmst (`arr add NAME`, `--packages …` bei der Installation
+oder die Taste `p` in der Oberfläche). Bazarr für Untertitel gehört schon zu `movies` und `series`.
+
+- **FlareSolverr** (`:8191`) löst Cloudflare-Prüfungen für Indexer. Es läuft im VPN, wenn Prowlarr
+  dort läuft (das Cookie gilt nur für die Adresse, von der es geholt wurde). In Prowlarr unter
+  Settings → Indexers einen Tag und einen Proxy vom Typ FlareSolverr mit `http://flaresolverr:8191`
+  (im VPN: `http://gluetun:8191`) anlegen und den Tag an die Indexer hängen; das macht `arr` nicht.
+  `arr add flaresolverr` sagt es noch einmal.
+- **qui** (`:7476`) ist eine zweite Oberfläche für qBittorrent; qBittorrent selbst bleibt, wie es
+  ist. Beim ersten Öffnen legt man sofort das Konto an. Als qBittorrent-Adresse `http://qbittorrent:8081`
+  (im VPN `http://gluetun:8081`) und den Zugang aus `arr credentials`.
+- **Homarr** (`:7575`) ist die Startseite mit Kacheln. Beim ersten Öffnen das Konto anlegen; die
+  Kacheln trägt man dort selbst ein (`arr urls` zeigt die Adressen). Der Schlüssel zum Verschlüsseln
+  (`HOMARR_SECRET_KEY`) steht in `.env`; `arr` erzeugt ihn. Homarr bekommt keinen Docker-Zugang.
+- **Beszel-Agent** meldet den Server an einen Beszel-Hub, **der Hub läuft woanders** (oder neben
+  `arr` als eigener Dienst in `compose.custom.yaml`). Der Agent hört auf Port 45876 im
+  Host-Netz. Beim Installieren fragt `arr` nach dem öffentlichen Schlüssel des Hubs
+  (`BESZEL_KEY`, Hub → Add System); `BESZEL_HUB_URL` und `BESZEL_TOKEN` sind nur nötig, wenn der
+  Agent sich beim Hub melden soll statt umgekehrt. Ohne Schlüssel startet er nicht.
+- **Dockhand** (`:3000`) verwaltet Container, Images und Stacks im Browser. **Beim ersten Öffnen ist
+  die Anmeldung aus**, bis das erste Konto angelegt ist: sofort tun, und den Port nicht ins Netz
+  stellen.
+- **Autoheal** startet Container neu, deren Healthcheck fehlschlägt. Es beobachtet nur Container
+  mit dem Etikett `autoheal=true` (das setzt `arr`) und nur solche, die einen Healthcheck haben:
+  AudioARR, Filmarr, Seerr und SearXNG haben einen, bei den anderen Images hängt es vom Image ab.
+  gluetun lässt `arr` aus, es heilt sich selbst und ein Neustart würde die Dienste im Tunnel
+  verwaisen.
+- **Watchtower** lädt nachts (Vorgabe 4:17 Uhr, `WATCHTOWER_SCHEDULE` in `.env`) neue Images und
+  startet die Container damit neu. `arr` benutzt die gepflegte Abspaltung
+  `ghcr.io/nicholas-fedor/watchtower` (das Original läuft mit neuen Docker-Versionen nicht mehr
+  zuverlässig) und setzt bei jedem Dienst ein Etikett: **ausgenommen sind AudioARR und Filmarr**
+  (ihre Version steht fest in `.env`, `arr update --audioarr X.Y.Z`) **und gluetun** (die Dienste
+  im Tunnel hängen an seinem Netz). Eigene Dienste in `compose.custom.yaml` bleiben unberührt.
+
+**Docker-Zugang.** Dockhand, Autoheal, Watchtower und der Beszel-Agent bekommen den Docker-Socket
+(`/var/run/docker.sock`, der Beszel-Agent nur lesend). Wer ihn hat, kann Container starten und über
+einen neuen Container den ganzen Server übernehmen. `arr` sagt das bei der Installation und beim
+Dazunehmen und fragt nach; mit `-y` entfällt die Frage. Hinter eine Anmeldung gehören sie alle.
 
 ## 4. Befehle
 
@@ -369,8 +422,9 @@ Einstellungen nur Platz für ein Radarr und ein Sonarr: sie kennen jeweils nur d
 | `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#9-einstellungen-und-geheimnisse) |
 | `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, `add`, `remove`, `providers`, siehe [VPN](#5-vpn-und-myanonamouse) |
 | `arr proxy …` | Domain und Reverse Proxy: `status`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
+| `arr newt …` | Pangolin-Verbindung: `status`, `allow DIENST`, `deny DIENST`, siehe [Pangolin (Newt)](#pangolin-newt) |
 | `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#8-eigene-dienste) |
-| `arr connect …` | API-Keys in AudioARR und Filmarr eintragen, siehe [verbinden.md](verbinden.md) |
+| `arr connect [Dienst …] [--in Dienst] [--list]` | die Dienste ineinander und in AudioARR und Filmarr eintragen: alles, einzelne oder X nur in Y; `--list` zeigt Stand und Adressen, siehe [verbinden.md](verbinden.md) |
 | `arr credentials [--show-keys]` | die Zugänge, die `arr` angelegt hat |
 | `arr urls`, `arr services`, `arr packages` | Listen |
 | `arr backup ORDNER` | alles unter `/opt/arr` als `.tar.gz` sichern |
@@ -397,7 +451,7 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
  ○ SABnzbd         gestoppt              –          –            http://192.168.1.20:8080
 
  Jellyfin: Filme und Serien ansehen
- ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   p Pakete und 4K   a Alle   q Ende
+ ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   a Alle   q Ende
 ```
 
 - **CPU** ist, wie bei `docker stats`, Prozent **eines** Kerns: ein Container, der vier Kerne
@@ -422,6 +476,11 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
   schickt alles durchs VPN, oder wieder nur die Downloader. Das startet gluetun und die Dienste im
   Tunnel neu, bei „alles“ fragt die Oberfläche vorher nach. Ist noch kein VPN da, bietet `v` an, es
   einzurichten (`arr add vpn`).
+- `c` zeigt die **Verbindungen**: jede Verbindung zwischen den Diensten mit ihrem Stand (✓ eingetragen,
+  · offen, ! geht noch nicht, ✎ von Hand), bei den offenen, was zu tun ist, darunter für jeden Dienst
+  die Adresse, die du von Hand eintragen würdest (`radarr:7878`, im VPN `gluetun:8081`), und bei
+  Newt die Ziele für Pangolin. Pfeile blättern, `r` liest neu, `Enter` verbindet alles, was offen
+  ist (`arr connect` mitten in der Oberfläche), `q` geht zurück.
 - `p` zeigt die **Pakete**: `Enter` nimmt eins dazu oder weg, auch Filme und Serien in 4K. Das ist
   `arr add` und `arr remove` mitten in der Oberfläche: sie gibt das Terminal für die Ausgabe (und
   Fragen wie zum VPN) frei und kommt danach mit Enter zurück.
@@ -470,7 +529,9 @@ Was dabei anders wird, und was du wissen solltest:
   erreichen ihn als `gluetun:<Port>` (Radarr als `gluetun:7878`). Hast du Radarr, Sonarr, Seerr,
   Prowlarr und andere schon untereinander verbunden, **stimmen deren Adressen danach nicht mehr**:
   `arr connect --force` trägt sie für AudioARR und Filmarr neu ein, in den anderen Diensten
-  (Radarr → qBittorrent, Prowlarr → Radarr, Seerr → Radarr …) änderst du sie selbst. Von außen
+  (Radarr → qBittorrent, Prowlarr → Radarr, Seerr → Radarr …) änderst du sie selbst; `arr connect`
+  fasst dort nichts an, legt aber auch nichts doppelt an und sagt, was dort jetzt stehen müsste.
+  Welche Adresse ein Dienst vom anderen aus braucht, zeigt `arr connect --list`. Von außen
   ändert sich nichts: gluetun veröffentlicht dieselben Ports, auch Caddy kennt die neuen Adressen
   (`arr proxy` schreibt sie selbst).
 - **Zwei Dienste im Tunnel, ein Netz**: sie teilen sich eine Adresse und können deshalb nicht
@@ -746,39 +807,101 @@ Alles hier ist nur gegen die erzeugten Dateien getestet (die Caddyfile mit dem e
 geprüft, `docker compose config` für jede Kombination), **noch nicht mit einem echten Zertifikat
 und einem echten Namen**.
 
+### Pangolin (Newt)
+
+[Pangolin](https://github.com/fosrl/pangolin) macht Dienste von außen erreichbar, **ohne dass auf
+dem Server Ports offen sind**: Pangolin läuft auf einem Server im Netz (eigener oder
+Pangolin Cloud), und **Newt** auf deinem Server baut die Verbindung dorthin auf. Pangolin sagt Newt
+dann „öffne eine Verbindung zu `jellyfin:8096`“, und Newt tut es. Was Newt erreichen kann, kann also
+auch jeder erreichen, der dein Pangolin-Konto oder das Newt-Secret hat. Darum hält `arr` es klein:
+
+- Newt läuft in einem **eigenen Docker-Netz `arr_edge`** und in keinem anderen.
+- In dieses Netz kommen **nur die Dienste, die du freigibst**. Vorgabe: die Dienste für Leute
+  (Jellyfin, Seerr, Audiobookshelf, AudioARR, Filmarr, soweit installiert). Radarr, Sonarr,
+  Prowlarr, qBittorrent, Dockhand und Co. sind für Newt nicht erreichbar, bis du sie freigibst.
+- Newt bekommt **keinen Docker-Zugang, kein Host-Netz, keine Rechte und keine Ports**
+  (`cap_drop: ALL`, `no-new-privileges`).
+
+```bash
+sudo ./install.sh -y --packages movies,requests,newt \
+     --newt-endpoint https://pangolin.example.com --newt-id ABC123 \
+     --newt-services jellyfin,seerr            # das Secret: ARR_NEWT_SECRET in der Umgebung
+```
+
+`arr install` fragt nach der Adresse von Pangolin (Vorgabe `https://app.pangolin.net`), der **ID**
+und dem **Secret** der Site (in Pangolin: Sites → Site anlegen → Newt) und danach, was Newt
+erreichen darf. Das Secret kommt nie in die Befehlszeile: Eingabe ohne Anzeige oder `ARR_NEWT_SECRET` in
+der Umgebung; `arr` schreibt es in `.env` (`0600`), dort ändert es `arr config set NEWT_SECRET`.
+Nachträglich:
+
+| Befehl | Was er tut |
+|---|---|
+| `arr newt` oder `arr newt status` | Adresse von Pangolin, ID, ob Newt läuft, die Dienste mit der Adresse für Pangolin (`http://jellyfin:8096`), was nicht erreichbar ist, Warnungen |
+| `arr newt allow DIENST …` | einen Dienst freigeben (Verwaltungswerkzeuge nur nach Rückfrage, mit `-y` ohne) |
+| `arr newt deny DIENST …` | die Freigabe zurücknehmen |
+
+`allow` und `deny` schreiben die Dateien neu und übernehmen es sofort; `--no-apply` schreibt nur.
+Dienste, die später mit `arr add` kommen und für Leute gedacht sind, werden mit freigegeben.
+
+In Pangolin legst du dann pro Dienst eine **Ressource** an: Ziel ist die Site mit diesem Newt,
+Methode `http`, als Adresse und Port die Zeile aus `arr newt status`. Der Port ist der im
+Container, nicht der auf dem Server veröffentlichte. **Anmeldung für die Ressource einschalten**
+(Pangolin hat eine eigene), vor allem bei Verwaltungswerkzeugen: viele Dienste lassen Zugriffe aus
+dem „lokalen Netz“ ohne Anmeldung zu, und für sie kommt Newt aus dem lokalen Netz.
+
+**Dienste im VPN-Tunnel:** gibst du einen Dienst frei, der im VPN läuft, tritt gluetun dem Netz
+`arr_edge` bei, und Newt erreicht ihn unter `gluetun:<Port>`. Weil sich alle Dienste im Tunnel eine
+Adresse teilen, erreicht Newt dann **alles**, was im Tunnel läuft. `arr newt status` warnt davor;
+besser den Dienst aus dem Tunnel nehmen (`arr vpn remove NAME`).
+
+**Was `arr_edge` nicht verhindert:** Newt darf ins Internet, ins Heimnetz und an die Ports, die der
+Server selbst veröffentlicht (über die Adresse des Docker-Hosts). Das zu sperren ist eine Regel
+in der Firewall des Servers; `arr` schreibt keine.
+
+Nicht probiert gegen ein echtes Pangolin: die Verbindung selbst, `cap_drop: ALL` beim Image
+`fosrl/newt`, und dass Newt `gluetun:<Port>` durch gluetuns Firewall erreicht
+([Entwicklung](entwicklung.md)).
+
 ## 7. Nach der Installation: was von Hand bleibt
 
-`arr` richtet die Dienste ein (und verbindet **AudioARR und Filmarr** mit ihnen, wenn sie dabei
-sind). Was in den Diensten selbst zu entscheiden ist (Benutzer, Indexer, Bibliotheken), macht es
-nicht für dich. In dieser Reihenfolge geht es am glattesten (die Schritte zu AudioARR und Filmarr
-sind nur für die, die sie installiert haben):
+`arr` richtet die Dienste ein und **verbindet sie**: `arr connect` trägt Download-Clients,
+Prowlarr, Bazarr, Seerr und FlareSolverr in Radarr, Sonarr und einander ein und, wenn sie dabei
+sind, alle in AudioARR und Filmarr (siehe [verbinden.md](verbinden.md)). Was in den Diensten selbst
+zu entscheiden ist (Benutzer, Indexer, Bibliotheken, Qualitätsprofile), macht es nicht für dich. In
+dieser Reihenfolge geht es am glattesten (die Schritte zu AudioARR und Filmarr sind nur für die, die
+sie installiert haben):
 
 1. **Audiobookshelf** (`:13378`): beim ersten Öffnen das Root-Konto anlegen, eine Bibliothek vom Typ
    „Hörbücher“ mit dem Ordner `/data/books` erstellen, dann einen API-Schlüssel des Admin-Kontos holen
    (Einstellungen → API-Schlüssel, in älteren Versionen das Token beim Benutzer). Danach:
    `arr connect --abs-token <Token>` (oder `ARR_ABS_TOKEN`); es trägt Adresse, Token und die
    Bibliothek in AudioARR ein.
-2. **Prowlarr** (`:9696`): Indexer eintragen. Radarr und Sonarr unter Settings → Apps hinzufügen
-   (Adressen `http://radarr:7878`, `http://sonarr:8989`, Prowlarr selbst als `http://prowlarr:9696`;
-   bei VPN heißt Prowlarr `http://gluetun:9696`). Danach `arr connect`, damit Prowlarr auch in
-   AudioARR und Filmarr steht.
+2. **Prowlarr** (`:9696`): **Indexer eintragen.** Das ist deine Sache. Radarr und Sonarr trägt
+   `arr connect` als Apps ein (Prowlarr gibt die Indexer dann weiter); hast du FlareSolverr, bekommt
+   jeder Indexer, der hinter Cloudflare sitzt, in Prowlarr den Tag `flaresolverr`.
 3. **qBittorrent**: `arr` legt beim ersten Start den Zugang „arr“ mit zufälligem Passwort an und
    setzt den Download-Ordner auf `/data/downloads/torrents` (`arr credentials` zeigt das Passwort).
-   In Radarr und Sonarr unter Settings → Download Clients qBittorrent eintragen
-   (`http://qbittorrent:8081`, bei VPN `http://gluetun:8081`), Kategorien `radarr` und `tv-sonarr`.
-   AudioARR nimmt die Kategorie `audioarr`; die Kategorien nicht mischen.
-4. **Radarr, Sonarr**: Stammordner `/data/movies` und `/data/tv`. Bei Radarr 4K und Sonarr 4K
-   `/data/movies-4k` und `/data/tv-4k`, siehe [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k).
+   In Radarr und Sonarr trägt `arr connect` es als Download-Client ein, mit den Kategorien `radarr`
+   und `tv-sonarr` (4K: `radarr4k`, `sonarr4k`). AudioARR nimmt die Kategorie `audioarr`; die
+   Kategorien nicht mischen.
+4. **Radarr, Sonarr**: die Stammordner `/data/movies` und `/data/tv` (4K: `/data/movies-4k`,
+   `/data/tv-4k`) trägt `arr connect` ein, wenn noch keiner da ist. Das **Qualitätsprofil** stellst
+   du selbst ein, siehe auch [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k).
 5. **Jellyfin** (`:8096`): Einrichtungsassistent, Bibliotheken auf `/data/movies` und `/data/tv`.
    Für Filmarr unter Dashboard → API-Schlüssel einen Schlüssel „Filmarr“ anlegen; `arr connect`
    liest ihn aus Jellyfins Datenbank.
-6. **Seerr** (`:5055`): mit Jellyfin verbinden, dann Radarr und Sonarr eintragen. Seerr schreibt
-   seinen API-Key erst nach dieser Einrichtung; `arr connect` holt ihn dann nach.
-7. **Anmeldung** in AudioARR und Filmarr (zum Beispiel Keycloak) stellst du in deren Einstellungen
+6. **Seerr** (`:5055`): mit Jellyfin verbinden (Adresse `http://jellyfin:8096`); das ist der eine
+   Schritt, den `arr` nicht kann. Seerr schreibt seinen API-Key erst danach; ein weiterer
+   `arr connect` trägt dann Radarr und Sonarr ein (4K als 4K-Server).
+7. **qui, Homarr**: beim ersten Öffnen ein Konto anlegen und qBittorrent beziehungsweise die
+   Dienste eintragen. Die Adressen dafür zeigt `arr connect --list` (und in der Oberfläche `c`),
+   zum Beispiel `qbittorrent:8081` oder, im VPN, `gluetun:8081`.
+8. **Anmeldung** in AudioARR und Filmarr (zum Beispiel Keycloak) stellst du in deren Einstellungen
    ein. Das ist nicht Sache von `arr`.
 
-Immer wenn ein Dienst einen neuen Schlüssel bekommen hat, `arr connect` noch einmal laufen lassen:
-es ergänzt, was fehlt, und ändert nichts, was schon eingetragen ist.
+Immer wenn ein Dienst einen neuen Schlüssel bekommen hat oder neu dazugekommen ist, `arr connect`
+noch einmal laufen lassen (oder nur für einen Dienst: `arr connect seerr`): es ergänzt, was fehlt,
+und ändert nichts, was schon eingetragen ist.
 
 Die neuen Funktionen von AudioARR und Filmarr (Gesamtübersicht, KI, Qualitätsregeln …) sind dort
 ab Werk aus. `arr` schaltet keine davon ein.
@@ -900,7 +1023,10 @@ YAMS und sichert vorher beides.
 | Verbindung eingetragen, aber der Test meldet „Hostname verification failed“ (SABnzbd) | SABnzbd kennt den Namen `sabnzbd` nicht. `arr connect` trägt ihn in `host_whitelist` ein; sonst von Hand: SABnzbd → Config → Special → `host_whitelist`. |
 | qBittorrent: „kein vorläufiges Passwort im Log“ | qBittorrent ist schon eingerichtet. Benutzer und Passwort mit `--qbittorrent-user` und `--qbittorrent-password` (oder `ARR_QBITTORRENT_PASSWORD`) übergeben. |
 | Ein Dienst fehlt bei `arr connect` mit „kein ApiKey“ | der Dienst hat seine Datei noch nicht geschrieben (erster Start nicht fertig) oder, bei Seerr, die Einrichtung fehlt. Warten oder einrichten, dann `arr connect`. |
-| `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`. |
+| `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`, und das nur in AudioARR und Filmarr. |
+| `arr connect` meldet eine Verbindung als „offen“ (`!`) | der eine Dienst läuft noch nicht oder hat noch keinen API-Key (nie gestartet, Seerr nicht eingerichtet). `arr connect --list` sagt bei jeder, warum; wenn der Dienst soweit ist, `arr connect` noch einmal. |
+| `arr connect` meldet Prowlarr → Radarr als Fehler, obwohl Prowlarr im VPN läuft | ein Dienst im VPN findet keinen außerhalb beim Namen. `arr` nimmt die Adresse des Servers im Docker-Netz (`172.29.60.1:7878`); geht die bei dir nicht, eine andere mit `arr connect radarr --in prowlarr --url radarr=http://…` vorgeben. |
+| Ich will wissen, welche Adresse ich von Hand eintragen muss | `arr connect --list` (in der Oberfläche `c`): für jeden Dienst `Name:Port`, im VPN `gluetun:Port`. |
 | compose.yaml sieht falsch aus | sie wird bei jedem Lauf neu geschrieben, Änderungen darin gehen verloren. Werte gehören in `.env`, eigene Container in `compose.custom.yaml`, danach `arr config regenerate`. |
 | `arr` sagt, in `/opt/arr` sei nichts eingerichtet, obwohl es läuft | du hast bei der Installation einen anderen Ordner gewählt und `/etc/arr/home` fehlt oder ist nicht lesbar (zum Beispiel anderer Benutzer). `arr --home /dein/ordner status`, oder `export ARR_HOME=/dein/ordner`. |
 | `arr vpn check` meldet „geht mit der echten Adresse des Servers ins Netz“ | der Dienst läuft nicht im Tunnel: `arr vpn config` zeigt unter „Im Tunnel“, wer drin ist; `arr vpn add <Dienst>` nimmt ihn hinein. Danach `arr vpn check` noch einmal. |
@@ -909,6 +1035,10 @@ YAMS und sichert vorher beides.
 | gluetun kommt nicht hoch (`unhealthy`) | `arr vpn logs`: meistens stimmen Anbieter, Schlüssel oder Adresse nicht. `arr config set WIREGUARD_PRIVATE_KEY`, `arr vpn set --provider …`, dann `arr config apply`. |
 | Mousehole lässt sich im Browser nicht öffnen oder sagt, der Host sei nicht erlaubt | der Name oder die IP, mit der du es aufrufst, steht nicht in `MOUSEHOLE_ALLOWED_HOSTS`: `arr config set MOUSEHOLE_ALLOWED_HOSTS "localhost,…"`, `arr config apply`. Das Passwort zeigt `arr credentials`. |
 | Mousehole meldet, MAM kenne die Sitzung nicht | der MAM-Cookie fehlt oder gehört zu einer anderen Adresse: bei MAM eine neue Sitzung für die Adresse im Tunnel anlegen (`arr vpn status` zeigt sie) und den Cookie in Mousehole eintragen. |
+| Newt meldet sich nicht bei Pangolin (`arr logs newt`) | ID oder Secret stimmen nicht (`arr config set NEWT_SECRET`, dann `arr config apply`), oder die Adresse von Pangolin (`PANGOLIN_ENDPOINT`) ist falsch. Newt braucht nur ausgehende Verbindungen. |
+| Pangolin zeigt eine Ressource, aber die Seite lädt nicht | der Dienst ist für Newt nicht freigegeben (`arr newt status` zeigt, was Newt erreicht), oder in Pangolin steht der Port von der Serverseite statt des Ports im Container (Zeile aus `arr newt status` nehmen). |
+| Autoheal startet nichts neu, obwohl ein Dienst hängt | Autoheal sieht nur Container mit Healthcheck. `docker inspect --format '{{.State.Health.Status}}' NAME` zeigt, ob der Container einen hat; ohne Healthcheck bleibt er unberührt. |
+| Dockhand, qui oder Homarr lassen jeden herein | beim ersten Öffnen ist die Anmeldung aus, bis das erste Konto angelegt ist. Sofort anlegen und den Port nicht ins Netz stellen. |
 | `arr self-update` scheitert beim Holen | ist `arr` bei dir ein privater Fork: `GITHUB_TOKEN` (Leserecht) in der Umgebung, oder `get.sh` noch einmal ausführen. Sonst: Netz und lokale Änderungen im Ordner von `arr` prüfen. |
 | „Das NAS ließ sich nicht einbinden“ | die Meldung darunter nennt die wahrscheinliche Ursache. Bei NFS meist: die Adresse des Servers ist am NAS nicht zugelassen („access denied by server“) oder der Pfad stimmt nicht (`showmount -e <NAS>` zeigt die Pfade); bei SMB: Benutzer oder Passwort, oder die SMB-Version (`--nas-options vers=3.0`, bei alten Geräten `vers=2.1`). |
 | „Das NAS ist nicht eingebunden … Die Dienste würden sonst in einen leeren Ordner schreiben“ | der Medienordner fehlt (NAS aus beim Hochfahren, Netz weg). `sudo arr nas mount`, danach `arr restart`. `arr nas status` zeigt, was fehlt. |

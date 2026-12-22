@@ -7,7 +7,8 @@ import sys
 from typing import List, Optional
 
 from arrcli import commands as cmd
-from arrcli import custom, nascli, proxycli, tui, vpn
+from arrcli import custom, nascli, newtcli, proxycli, tui, vpn
+from arrcli.catalog import all_settings
 from arrcli.config import Home
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -21,10 +22,12 @@ Beispiele:
   arr start | stop | restart [Dienst]    alle oder einzelne Dienste
   arr update                          neue Images laden und neu starten
   arr add series                      Serien dazunehmen
-  arr connect --config-root /opt/yams/config     vorhandenes YAMS mit AudioARR/Filmarr verbinden
+  arr connect [--list] [Dienst …] [--in Dienst]   Dienste verbinden (alle, ein Dienst, X in Y)
+  arr connect --config-root /opt/yams/config     vorhandenes YAMS verbinden
   arr vpn [status|check|start|stop|logs|config|set|add|remove]   das VPN (gluetun) betreiben
   arr proxy [status|set|add|remove|snippet|check]     Domain und Reverse Proxy (Caddy oder eigener)
   arr nas [setup|status|check|mount|remove]    ein NAS (NFS oder SMB) als Medienordner einbinden
+  arr newt [status|allow|deny]        Pangolin: was Newt erreichen darf
   arr config [list|get|set|unset|apply]    Einstellungen und Geheimnisse (.env) verwalten
   arr custom [list|edit|example]      eigene Dienste in compose.custom.yaml
 Anleitung: docs/anleitung.md"""
@@ -61,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("tui", tui.cmd_tui, "die Oberfläche im Terminal (auch: arr ohne Befehl)")
     p = add("install", cmd.cmd_install, "einrichten: Pakete wählen, Dateien schreiben, starten")
-    p.add_argument("--packages", help="audiobooks,movies,series,requests,usenet,vpn,proxy,…")
+    p.add_argument("--packages", help="audiobooks,movies,series,requests,usenet,vpn,proxy,newt,…")
     p.add_argument("--without", action="append", metavar="DIENST",
                    help="einen Dienst eines Pakets weglassen (zum Beispiel filmarr)")  # fmt: skip
     p.add_argument("--media-dir", metavar="ORDNER", help="Medienordner (Vorgabe: /srv/media)")
@@ -110,6 +113,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--proxy-email", metavar="ADRESSE", help="E-Mail für Let's Encrypt")
     nascli.add_arguments(p)  # --nas …: the media on a NAS (the media folder is then the mount)
+    p.add_argument(
+        "--newt-services",
+        metavar="LISTE",
+        help="was Newt (Pangolin) erreichen darf, zum Beispiel jellyfin,seerr (Vorgabe: die "
+        "Dienste für Leute; Newt kommt mit --packages …,newt)",
+    )
+    for setting in all_settings().values():  # what a service cannot start without (not secrets)
+        if setting.option:
+            p.add_argument(
+                "--" + setting.option,
+                dest="opt_" + setting.option.replace("-", "_"),
+                metavar="WERT",
+                help=f"{setting.label} ({setting.env})",
+            )
     p.add_argument("--no-start", action="store_true", help="nur Dateien schreiben")
     p.add_argument("--no-connect", action="store_true", help="die Dienste nicht verbinden")
 
@@ -242,12 +259,44 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--puid", type=int, help="bei setup und check: Benutzer-ID der Dienste")
     p.add_argument("--pgid", type=int, help="bei setup und check: Gruppen-ID der Dienste")
 
+    p = add("newt", newtcli.cmd_newt, "Pangolin (Newt): was Newt erreichen darf")
+    p.add_argument(
+        "action",
+        choices=newtcli.ACTIONS,
+        metavar="Aktion",
+        nargs="?",
+        default="status",
+        help="status (Vorgabe) | allow DIENST | deny DIENST",
+    )
+    p.add_argument("names", nargs="*", metavar="Dienst")
+    p.add_argument("--no-apply", action="store_true", help="bei allow und deny: nur schreiben")
+
     p = add("custom", custom.cmd_custom, "eigene Dienste in compose.custom.yaml")
     p.add_argument("action", choices=custom.ACTIONS, nargs="?", default="list",
                    help="list | edit | example [NAME]")  # fmt: skip
     p.add_argument("name", nargs="?", metavar="NAME")
 
-    p = add("connect", cmd.cmd_connect, "API-Keys der Dienste in AudioARR und Filmarr eintragen")
+    p = add(
+        "connect",
+        cmd.cmd_connect,
+        "Dienste miteinander verbinden: Radarr, Sonarr, Prowlarr, Download-Clients, Seerr, "
+        "Bazarr, AudioARR, Filmarr",
+    )
+    p.add_argument(
+        "services", nargs="*", metavar="Dienst",
+        help="nur Verbindungen dieser Dienste: einer = alles, was ihn betrifft, mehrere = nur "
+             "die zwischen ihnen (arr connect qbittorrent radarr)",
+    )  # fmt: skip
+    p.add_argument(
+        "--in", dest="into", action="append", metavar="DIENST",
+        help="nur in diesen Dienst eintragen: arr connect qbittorrent --in radarr "
+             "trägt qBittorrent nur in Radarr ein",
+    )  # fmt: skip
+    p.add_argument(
+        "--list", action="store_true",
+        help="alle Verbindungen mit Stand zeigen (nichts ändern), dazu die Adressen "
+             "zum Eintragen von Hand",
+    )  # fmt: skip
     p.add_argument(
         "--config-root",
         metavar="ORDNER",

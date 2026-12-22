@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from arrcli import providers, proxy
-from arrcli.catalog import CADDY, GLUETUN, SERVICES
+from arrcli.catalog import CADDY, GLUETUN, SERVICES, settings_of
 from arrcli.config import DEFAULT_SUBNET, Home, State
 from arrcli.ui import UserError
 from arrcli.versions import AUDIOARR_VERSION, FILMARR_VERSION
@@ -111,6 +111,10 @@ def default_env(
         values.setdefault("SEARXNG_SECRET", secrets.token_hex(32))
     if GLUETUN in state.services():
         values.setdefault("VPN_PORT_FORWARDING", "on" if state.vpn_port_forwarding else "off")
+    if "homarr" in state.services():
+        values.setdefault("HOMARR_SECRET_KEY", secrets.token_hex(32))  # 64 hex characters
+    if "watchtower" in state.services():
+        values.setdefault("WATCHTOWER_SCHEDULE", "0 17 4 * * *")  # every night at 04:17
     if "mousehole" in state.services():
         # Its web page only answers to the names listed here: the server's own address must be in.
         values.setdefault("MOUSEHOLE_ALLOWED_HOSTS", f"localhost,127.0.0.1,[::1],{host_ip()}")
@@ -120,6 +124,12 @@ def default_env(
             state, values, values["MOUSEHOLE_ALLOWED_HOSTS"]
         )
     return values
+
+
+def settings_missing(state: State, env: Dict[str, str]) -> List[str]:
+    """Settings of the installed services that they cannot start without and that are still
+    empty (the Pangolin secret, the key of a Beszel hub)."""
+    return [s.env for s in settings_of(state.services()) if s.required and not env.get(s.env)]
 
 
 def vpn_missing(state: State, env: Dict[str, str]) -> List[str]:

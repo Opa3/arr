@@ -190,3 +190,152 @@ class RouteServer(FakeServer):
         if handler is None:
             return 404, {"detail": "not found"}, {}
         return handler(body)
+
+
+# --- Radarr, Sonarr, Prowlarr, Bazarr, Seerr ---------------------------------------------------
+
+
+def _fields(*pairs: Tuple[str, Any]) -> List[Dict[str, Any]]:
+    return [{"name": name, "value": value} for name, value in pairs]
+
+
+def servarr_schemas(kind: str) -> Dict[str, List[Dict[str, Any]]]:
+    """The ``/schema`` answers of Radarr or Sonarr (``kind``) and of Prowlarr (``prowlarr``)."""
+    if kind == "prowlarr":
+        return {
+            "applications": [
+                {
+                    "implementation": "Radarr",
+                    "fields": _fields(
+                        ("prowlarrUrl", ""), ("baseUrl", ""), ("apiKey", ""),
+                        ("syncCategories", [2000, 2010]),
+                    ),
+                },
+                {
+                    "implementation": "Sonarr",
+                    "fields": _fields(
+                        ("prowlarrUrl", ""), ("baseUrl", ""), ("apiKey", ""),
+                        ("syncCategories", [5000]),
+                    ),
+                },
+            ],
+            "indexerproxy": [
+                {
+                    "implementation": "FlareSolverr",
+                    "fields": _fields(("host", "http://localhost:8191/"), ("requestTimeout", 60)),
+                },
+            ],
+        }  # fmt: skip
+    category = "movieCategory" if kind == "radarr" else "tvCategory"
+    return {
+        "downloadclient": [
+            {
+                "implementation": "QBittorrent",
+                "fields": _fields(
+                    ("host", "localhost"), ("port", 8080), ("useSsl", False), ("urlBase", ""),
+                    ("username", ""), ("password", ""), (category, kind),
+                ),
+            },
+            {
+                "implementation": "Sabnzbd",
+                "fields": _fields(
+                    ("host", "localhost"), ("port", 8080), ("useSsl", False), ("urlBase", ""),
+                    ("apiKey", ""), (category, kind),
+                ),
+            },
+        ]
+    }  # fmt: skip
+
+
+class FakeServarr(FakeServer):
+    """Radarr, Sonarr or Prowlarr: the lists behind ``/api/v3`` (``/api/v1``), their schema, the
+    connection test that makes a ``POST`` fail when ``reachable`` is off."""
+
+    def __init__(self, kind: str, api_key: str) -> None:
+        super().__init__()
+        self.kind, self.api_key = kind, api_key
+        self.version = "v1" if kind == "prowlarr" else "v3"
+        self.schemas = servarr_schemas(kind)
+        self.items: Dict[str, List[Dict[str, Any]]] = {
+            "downloadclient": [], "rootfolder": [], "applications": [], "indexerproxy": [],
+            "tag": [],
+        }  # fmt: skip
+        self.reachable = True
+
+    def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
+        if headers.get("X-Api-Key") != self.api_key:
+            return 401, {"error": "Unauthorized"}, {}
+        parts = urlparse(path).path.strip("/").split("/")  # api <version> <resource> [schema]
+        if len(parts) < 3 or parts[:2] != ["api", self.version]:
+            return 404, {"detail": "not found"}, {}
+        resource = parts[2]
+        if resource not in self.items:
+            return 404, {"detail": "not found"}, {}
+        if len(parts) == 4 and parts[3] == "schema":
+            return 200, self.schemas.get(resource, []), {}
+        if method == "GET":
+            return 200, self.items[resource], {}
+        if resource != "tag" and resource != "rootfolder" and not self.reachable:
+            return (
+                400,
+                [{"propertyName": "Host", "errorMessage": "Unable to connect to the service",
+                  "severity": "error"}],
+                {},
+            )  # fmt: skip
+        row = {"id": len(self.items[resource]) + 1, **body}
+        self.items[resource].append(row)
+        return 201, row, {}
+
+
+class FakeBazarr(FakeServer):
+    """Bazarr's settings: ``GET`` gives JSON, ``POST`` takes ``settings-<section>-<key>`` form
+    fields (as its web page sends them)."""
+
+    def __init__(self, api_key: str) -> None:
+        super().__init__()
+        self.api_key = api_key
+        self.settings: Dict[str, Dict[str, Any]] = {
+            "general": {"use_radarr": False, "use_sonarr": False},
+            "radarr": {"ip": "127.0.0.1", "port": 7878, "apikey": ""},
+            "sonarr": {"ip": "127.0.0.1", "port": 8989, "apikey": ""},
+        }
+
+    def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
+        if headers.get("X-API-KEY") != self.api_key:
+            return 401, "Unauthorized", {}
+        if urlparse(path).path != "/api/system/settings":
+            return 404, {"detail": "not found"}, {}
+        if method == "GET":
+            return 200, self.settings, {}
+        for key, value in (body or {}).items():
+            _, section, name = key.split("-", 2)
+            self.settings.setdefault(section, {})[name] = {"true": True, "false": False}.get(
+                value, value
+            )
+        return 204, None, {}
+
+
+class FakeSeerr(FakeServer):
+    """Seerr: the radarr and sonarr server lists, and the test that lists profiles and folders."""
+
+    def __init__(self, api_key: str) -> None:
+        super().__init__()
+        self.api_key = api_key
+        self.servers: Dict[str, List[Dict[str, Any]]] = {"radarr": [], "sonarr": []}
+        self.profiles = [{"id": 4, "name": "HD - 1080p"}, {"id": 5, "name": "Ultra-HD"}]
+        self.folders = [{"id": 1, "path": "/data/movies"}, {"id": 2, "path": "/data/tv"}]
+
+    def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
+        if headers.get("X-Api-Key") != self.api_key:
+            return 403, {"message": "forbidden"}, {}
+        parts = urlparse(path).path.strip("/").split("/")  # api v1 settings <kind> [test]
+        if parts[:3] != ["api", "v1", "settings"] or len(parts) < 4 or parts[3] not in self.servers:
+            return 404, {"detail": "not found"}, {}
+        kind = parts[3]
+        if len(parts) == 5 and parts[4] == "test":
+            return 200, {"profiles": self.profiles, "rootFolders": self.folders, "tags": []}, {}
+        if method == "GET":
+            return 200, self.servers[kind], {}
+        row = {"id": len(self.servers[kind]), **body}
+        self.servers[kind].append(row)
+        return 201, row, {}
