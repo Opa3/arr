@@ -7,12 +7,17 @@ from arrcli.catalog import (
     DEFAULT_TUNNEL,
     GLUETUN,
     GLUETUN_PORTS,
+    NEWT,
     PACKAGES,
     SERVICES,
     Selection,
+    all_settings,
+    docker_access,
     resolve_package_names,
     tunnel_capable,
 )
+from arrcli.config import is_secret
+from arrcli.install import NOT_IN_TUNNEL
 
 
 def test_every_package_service_exists() -> None:
@@ -99,11 +104,20 @@ def test_resolve_unknown_package() -> None:
         resolve_package_names(["audiobooks", "nonsense"])
 
 
-def test_every_service_but_the_tunnel_and_the_proxy_may_be_tunnelled() -> None:
+NEVER_IN_THE_TUNNEL = {
+    GLUETUN, CADDY, NEWT, "autoheal", "watchtower", "dockhand", "beszel-agent",
+}  # fmt: skip
+
+
+def test_every_service_but_the_tunnel_the_proxy_and_the_server_tools_may_be_tunnelled() -> None:
     capable = {n for n, s in SERVICES.items() if s.vpn_capable}
-    assert capable == set(SERVICES) - {GLUETUN, CADDY}
+    assert capable == set(SERVICES) - NEVER_IN_THE_TUNNEL
     assert set(tunnel_capable()) == capable
     assert set(DEFAULT_TUNNEL) <= capable
+
+
+def test_the_person_is_told_why_a_service_cannot_go_into_the_tunnel() -> None:
+    assert set(NOT_IN_TUNNEL) == NEVER_IN_THE_TUNNEL
 
 
 def test_services_in_one_tunnel_never_share_a_port() -> None:
@@ -157,3 +171,84 @@ def test_a_4k_instance_is_the_same_image_on_its_own_port_and_folders() -> None:
         assert a.image == b.image and a.port == b.port  # the same program, inside
         assert b.published_port != a.published_port  # but another port on the host
         assert b.media and not b.config_file  # `arr connect` does not wire it
+
+
+# --- the add-on services ---------------------------------------------------------------------
+
+
+def test_the_add_on_packages_bring_their_service() -> None:
+    for package, service in (
+        ("newt", "newt"), ("flaresolverr", "flaresolverr"), ("qui", "qui"), ("homarr", "homarr"),
+        ("dockhand", "dockhand"), ("beszel", "beszel-agent"), ("autoheal", "autoheal"),
+        ("watchtower", "watchtower"),
+    ):  # fmt: skip
+        assert PACKAGES[package].services == (service,)
+        assert PACKAGES[package].kind == "extra"
+        assert service in Selection([package]).services()
+
+
+def test_flaresolverr_and_qui_need_a_package_with_downloads() -> None:
+    for name in ("flaresolverr", "qui"):
+        assert Selection([name]).problems()
+        assert not Selection([name, "audiobooks"]).problems()
+        assert not Selection([name, "series"]).problems()
+    for name in ("newt", "homarr", "dockhand", "beszel", "autoheal", "watchtower"):
+        assert not Selection([name]).problems()  # they need nothing else
+
+
+def test_bazarr_is_part_of_movies_and_series() -> None:
+    assert "bazarr" in PACKAGES["movies"].services and "bazarr" in PACKAGES["series"].services
+
+
+def test_only_four_services_get_the_docker_socket_and_only_one_of_them_read_only() -> None:
+    with_socket = {n: s.docker_socket for n, s in SERVICES.items() if s.docker_socket}
+    assert with_socket == {
+        "dockhand": "rw", "autoheal": "rw", "watchtower": "rw", "beszel-agent": "ro",
+    }  # fmt: skip
+    assert docker_access(["radarr", "dockhand", "autoheal"]) == ["dockhand", "autoheal"]
+
+
+def test_only_the_beszel_agent_and_autoheal_have_a_network_mode_of_their_own() -> None:
+    assert {n: s.network_mode for n, s in SERVICES.items() if s.network_mode} == {
+        "beszel-agent": "host", "autoheal": "none",
+    }  # fmt: skip
+    for service in SERVICES.values():
+        if service.network_mode:
+            assert not service.vpn_capable and not service.port
+
+
+def test_watchtower_leaves_the_apps_and_the_tunnel_alone() -> None:
+    assert {n for n, s in SERVICES.items() if not s.auto_update} == {"audioarr", "filmarr", GLUETUN}
+    for name in ("audioarr", "filmarr"):
+        assert "${" in SERVICES[name].image  # pinned: `arr update` moves it, not Watchtower
+
+
+def test_autoheal_leaves_gluetun_and_itself_alone() -> None:
+    assert {n for n, s in SERVICES.items() if not s.autoheal} == {GLUETUN, "autoheal"}
+
+
+def test_flaresolverr_leaves_through_the_tunnel_of_prowlarr() -> None:
+    assert "flaresolverr" in DEFAULT_TUNNEL  # a Cloudflare cookie is bound to the address
+
+
+def test_a_secret_is_never_an_option_of_arr_install() -> None:
+    names = [s.env for s in all_settings().values()]
+    assert names == list(dict.fromkeys(names))
+    for env, setting in all_settings().items():
+        if is_secret(env):
+            assert setting.hidden and not setting.option, env
+        else:
+            assert not setting.hidden, env
+
+
+def test_every_setting_of_a_service_reaches_the_compose_file() -> None:
+    from arrcli import compose
+    from arrcli.config import State
+
+    for name, service in SERVICES.items():
+        if not service.settings:
+            continue
+        state = State(services_on=[name])
+        text = compose.render(state)
+        for setting in service.settings:
+            assert "${" + setting.env in text, (name, setting.env)

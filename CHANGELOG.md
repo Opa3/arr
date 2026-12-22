@@ -31,13 +31,63 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
     Docker einen Port nicht an zwei Container vergibt.
   - Dienste im Tunnel teilen sich eine Adresse: Radarr 4K (7879), Sonarr 4K (8990) und SearXNG
     (8082) weichen deshalb auf eigene Ports aus. Für Apps und Caddy ist ein Dienst im Tunnel unter
-    `gluetun:<Port>` zu erreichen; nach einem Wechsel `arr connect --force`.
+    `gluetun:<Port>` zu erreichen; nach einem Wechsel `arr connect --force` (für die Apps; in
+    Radarr, Sonarr und Prowlarr bleibt der Eintrag, wie er ist: dort die Adresse ändern).
   - `arr vpn check` fragt auch gluetuns eigene Adresse und meldet einen Dienst ohne `curl` und
     `wget` nur noch als Hinweis, wenn gluetun eine Adresse hat.
 
+- **`arr connect` verbindet jetzt auch die Dienste untereinander**, nicht nur die beiden Apps:
+  - Stammordner in Radarr und Sonarr (auch 4K), qBittorrent und SABnzbd als Download-Client in
+    Radarr und Sonarr (mit Kategorie), Radarr und Sonarr als Anwendung in Prowlarr, FlareSolverr als
+    Indexer-Proxy in Prowlarr (mit Tag), Radarr und Sonarr in Bazarr und in Seerr (die zweiten
+    Instanzen als 4K-Server). Ohne dass du einen Schlüssel abtippst; Vorhandenes bleibt, Doppeltes
+    entsteht nicht, auch nicht, wenn ein Dienst inzwischen im VPN läuft.
+  - Alle oder einzelne: `arr connect` (alles), `arr connect radarr` (alles, woran Radarr beteiligt
+    ist), `arr connect qbittorrent radarr` (nur zwischen diesen), `arr connect qbittorrent --in
+    radarr` (X nur in Y), `arr connect --list` (nur zeigen: jede Verbindung mit Stand, und die
+    Adressen).
+  - Was `arr` nicht kann (qBittorrent in qui, Jellyfin in Seerr, die Dienste in Homarr), steht in
+    `arr connect --list` mit der Adresse, die du von Hand einträgst: `radarr:7878`, im VPN
+    `gluetun:8081`. Dasselbe in der Oberfläche unter der Taste `c`, mit den Zielen für Pangolin.
+  - Die Adresse hängt davon ab, wer ruft: von außen in den Tunnel `gluetun:<Port>`, zwischen zwei
+    Diensten im Tunnel `localhost:<Port>`, aus dem Tunnel nach außen der Server im Docker-Netz
+    (die erste Adresse von `ARR_SUBNET`), weil ein Dienst im Tunnel andere nicht beim Namen findet.
+  - `arr install` verbindet am Ende selbst, sobald es zwei Dienste gibt, die zusammengehören.
+    Dienste, die noch nicht antworten oder noch keinen Schlüssel haben, bleiben „offen“ (kein
+    Fehler); ein späterer Lauf holt sie nach.
+
+- **Newt für Pangolin** (Paket `newt`): verbindet den Server mit deinem Pangolin, ohne offene
+  Ports, und erreicht **nur, was du freigibst**.
+  - Newt läuft in einem eigenen Docker-Netz `arr_edge` und in keinem anderen, ohne Docker-Zugang,
+    ohne Host-Netz, ohne Ports, mit `cap_drop: ALL`. Nur die freigegebenen Dienste hängen in diesem
+    Netz; vorgegeben sind die Dienste für Leute (Jellyfin, Seerr, Audiobookshelf, AudioARR,
+    Filmarr). Radarr, Sonarr, qBittorrent & Co. bleiben unsichtbar, bis du sie freigibst.
+  - `arr install` fragt nach Adresse von Pangolin, ID und Secret der Site (das Secret ohne Echo,
+    nie in der Befehlszeile) und was Newt erreichen darf (`--newt-services`, `--newt-endpoint`,
+    `--newt-id`). Danach: `arr newt status | allow | deny`. Verwaltungswerkzeuge geben nur nach
+    Rückfrage frei, Dienste im VPN-Tunnel warnen (gluetun tritt dem Netz bei, Newt erreicht dann
+    alles im Tunnel).
+  - Nicht verhindert: ausgehende Verbindungen von Newt ins Internet, ins Heimnetz und an die Ports
+    des Servers selbst; das ist eine Regel der Firewall.
+- **Neue Dienste**, alle nur auf Wunsch (`arr add NAME`): `flaresolverr` (Cloudflare-Prüfung für
+  Prowlarr, läuft im selben Tunnel wie Prowlarr), `qui` (zweite Oberfläche für qBittorrent),
+  `homarr` (Startseite), `dockhand` (Container im Browser verwalten), `beszel` (Agent für einen
+  Beszel-Hub, fragt nach dem Schlüssel des Hubs), `autoheal` (startet Container mit
+  fehlgeschlagenem Healthcheck neu) und `watchtower` (lädt nachts neue Images; ausgenommen sind
+  AudioARR, Filmarr und gluetun). Bazarr gehörte schon zu `movies` und `series`.
+  - Dockhand, Autoheal, Watchtower und der Beszel-Agent bekommen den **Docker-Socket**, wer ihn hat,
+    kann den Server übernehmen. `arr` sagt das beim Installieren und Dazunehmen und fragt nach.
+  - Dienste können jetzt Werte verlangen, die `arr` bei der Installation erfragt oder aus der
+    Umgebung nimmt (`ARR_<NAME>`); fehlt etwas, startet `arr` den Dienst nicht und sagt, was fehlt.
+  - Sind Autoheal oder Watchtower installiert, bekommt jeder Dienst von `arr` das Etikett dafür, wo
+    es sinnvoll ist; Container, die `arr` nicht kennt, bleiben unberührt.
+
 Noch nicht an einem echten Docker probiert: geprüft sind die erzeugten Dateien
 (`docker compose config`) und die Reihenfolge der Befehle, nicht der Wechsel eines Dienstes in
-den Tunnel und zurück an einem laufenden gluetun (`docs/entwicklung.md`).
+den Tunnel und zurück an einem laufenden gluetun (`docs/entwicklung.md`). Ebenso nicht probiert:
+Newt gegen ein echtes Pangolin und die neuen Dienste als echte Container, und die Verbindungen der
+Dienste untereinander: gebaut gegen die veröffentlichte Schnittstelle von Radarr, Sonarr, Prowlarr,
+Bazarr und Seerr und mit Attrappen getestet, nicht gegen echte Dienste (`docs/entwicklung.md`).
 
 ## [0.2.0] - 2026-12-17
 

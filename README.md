@@ -50,6 +50,11 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `mam` | Mousehole: hält die Adresse bei MyAnonamouse aktuell (braucht `audiobooks`) |
 | `websearch` | SearXNG für die KI-Hilfen von AudioARR (braucht `audioarr`) |
 | `proxy` | Caddy: die Apps unter eigenen Namen mit HTTPS (braucht eine Domain, Ports 80 und 443) |
+| `newt` | Newt: verbindet den Server mit deinem Pangolin, ohne offene Ports; erreicht nur die Dienste, die du freigibst (`arr newt`) |
+| `flaresolverr` | FlareSolverr: löst Cloudflare-Prüfungen für Indexer in Prowlarr |
+| `qui` | qui: eine zweite Oberfläche für qBittorrent |
+| `homarr` | Homarr: Startseite mit Kacheln für alle Dienste |
+| `dockhand`, `beszel`, `autoheal`, `watchtower` | Dockhand (Container im Browser), Beszel-Agent (meldet den Server an einen Hub), Autoheal (startet kranke Container neu), Watchtower (lädt nachts neue Images, außer für AudioARR, Filmarr und gluetun). **Diese vier bekommen den Docker-Zugang**, siehe die [Anleitung](docs/anleitung.md#zusatzdienste) |
 
 Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media-dir /srv/media`.
 
@@ -57,7 +62,7 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 
 `tui` (auch: `arr` allein), `install`, `start`, `stop`, `restart`, `status`, `logs`, `pull`,
 `update`, `add`, `remove`, `config`, `connect`, `credentials`, `backup`, `urls`, `destroy`,
-`self-update`, dazu vier, die etwas verwalten:
+`self-update`, dazu fünf, die etwas verwalten:
 
 - `arr vpn status | check | start | stop | restart | logs | config | set | add | remove | providers`:
   das VPN betreiben, die aktuelle Einstellung von gluetun sehen und wählen, welche Dienste durch das
@@ -66,6 +71,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   `arr` oder dein eigener)
 - `arr config list | get | set | unset | apply`: alle Einstellungen und Geheimnisse an einem Ort
   (`.env`), Geheimnisse nie in der Befehlszeile
+- `arr newt status | allow | deny`: was Newt (Pangolin) erreichen darf; vorgegeben nur die Dienste für
+  Leute, in einem eigenen Docker-Netz
 - `arr custom list | edit | example`: eigene Dienste in `compose.custom.yaml`
 
 `arr --help` zeigt sie mit Beispielen.
@@ -76,15 +83,19 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   Proxy, Einstellungen und
   Geheimnisse, eigene Dienste, was nach der Installation von Hand bleibt, aktualisieren, sichern,
   Fehlersuche
-- [Dienste verbinden](docs/verbinden.md): für AudioARR und Filmarr: woher `arr` die Schlüssel
-  nimmt, und wie du ein vorhandenes YAMS anbindest (`arr connect --config-root /opt/yams/config`)
+- [Dienste verbinden](docs/verbinden.md): `arr connect` trägt die Dienste ineinander ein (Radarr,
+  Sonarr, Prowlarr, Download-Clients, Bazarr, Seerr, FlareSolverr) und in AudioARR und Filmarr;
+  alle oder einzelne (`arr connect radarr`, `arr connect qbittorrent --in radarr`), die Adressen für
+  das, was von Hand bleibt (`arr connect --list`, in der Oberfläche `c`), und wie du ein vorhandenes
+  YAMS anbindest (`arr connect --config-root /opt/yams/config`)
 - [Entwicklung](docs/entwicklung.md): Aufbau, Tests, was noch nicht an einem echten Server lief
 
 ## Stand
 
 Gebaut und getestet gegen Nachbauten der Apps und `docker compose config` für jede
 Paket-Kombination (Python 3.9 bis 3.13). **Noch nicht an einem echten Server probiert**: das ist
-der Probebetrieb. Nicht enthalten: die Verknüpfung der Dienste untereinander (Radarr und Sonarr mit
-Prowlarr und qBittorrent), Jellyfins Einrichtungsassistent, Audiobookshelfs Root-Konto.
+der Probebetrieb; das gilt auch für die Verbindungen der Dienste untereinander (gegen die
+veröffentlichte Schnittstelle gebaut, mit Attrappen getestet). Nicht enthalten: Jellyfins
+Einrichtungsassistent, Audiobookshelfs Root-Konto, Indexer in Prowlarr.
 
 MIT-Lizenz, siehe [LICENSE](LICENSE).

@@ -17,10 +17,11 @@ import locale
 import os
 import re
 import sys
+import textwrap
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from arrcli import commands as cmd
 from arrcli import install, monitor, prepare, vpn
@@ -28,7 +29,7 @@ from arrcli.catalog import DEFAULT_TUNNEL, GLUETUN, PACKAGES, SERVICES, service_
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.progress import Question, Run, Step, TuiConsole
-from arrcli.ui import UserError
+from arrcli.ui import Console, UserError
 
 MIN_WIDTH = 52
 MIN_HEIGHT = 10
@@ -49,10 +50,22 @@ class Symbols:
     box: Tuple[str, str, str, str, str, str]  # top left, top right, bottom left, bottom right, -, |
     shade: str = "░"
     """The empty part of a progress bar."""
+    open_: str = "·"  # a link that `arr connect` would still make
+    by_hand: str = "✎"  # a link that stays to be done by hand
+
+    def marks(self) -> Dict[str, str]:
+        """The symbol per state of a link (see ``connect/overview.py``)."""
+        return {
+            "done": self.ok, "already": self.ok, "todo": self.open_, "blocked": "!",
+            "fail": self.fail, "manual": self.by_hand,
+        }  # fmt: skip
 
 
 UNICODE = Symbols("●", "○", "█", "↑↓", "▼", "✓", "✗", ("┌", "┐", "└", "┘", "─", "│"))
-PLAIN = Symbols("*", "o", "#", "Pfeile", "v", "+", "x", ("+", "+", "+", "+", "-", "|"), "-")
+PLAIN = Symbols(
+    "*", "o", "#", "Pfeile", "v", "+", "x", ("+", "+", "+", "+", "-", "|"),
+    shade="-", open_="-", by_hand="~",
+)  # fmt: skip
 
 
 def unicode_ok() -> bool:
@@ -156,6 +169,17 @@ class CursesScreen:
             return "BACKSPACE"
         return pressed
 
+    def outside(self, func: Callable[[], None]) -> None:
+        """Give the terminal back to the person for ``func`` (output, questions), then return."""
+        self.curses.def_prog_mode()
+        self.curses.endwin()
+        try:
+            func()
+        finally:
+            self.curses.reset_prog_mode()
+            self.win.clear()
+            self.win.refresh()
+
 
 # --- a job in the background -----------------------------------------------------------------
 
@@ -211,6 +235,31 @@ class Change(Job):
         self.run.stop()
 
 
+class ViewJob(Job):
+    """A job whose result is the lines of a screen of its own (``(text, style)`` pairs)."""
+
+    def __init__(self, label: str, func: Callable[[], List[Tuple[str, str]]]) -> None:
+        self.lines: List[Tuple[str, str]] = []
+        super().__init__(label, lambda: self._collect(func))
+
+    def _collect(self, func: Callable[[], List[Tuple[str, str]]]) -> str:
+        self.lines = func()
+        return ""
+
+
+def wrap_lines(lines: List[Tuple[str, str]], width: int) -> List[Tuple[str, str]]:
+    """Lines that are too long broken at a space, the rest indented two cells further."""
+    out: List[Tuple[str, str]] = []
+    for text, style in lines:
+        if len(text) <= width:
+            out.append((text, style))
+            continue
+        pad = " " * (len(text) - len(text.lstrip()) + 2)
+        for part in textwrap.wrap(text, width, subsequent_indent=pad, break_on_hyphens=False):
+            out.append((part, style))
+    return out
+
+
 def one_line(text: str) -> str:
     return " ".join(part.strip() for part in text.splitlines() if part.strip())
 
@@ -236,6 +285,7 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
         state, env = ctx.home.load_state(), ctx.home.env()
         if state.vpn_enabled:
             install.check_vpn(state, env)
+        install.check_settings(state, env)
     if action in ("stop", "restart"):
         docker.compose("stop", *names, capture=True)
     if action in ("start", "restart"):
@@ -247,8 +297,8 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
 
 HINTS = [
     ("↑↓", "wählen"), ("Enter", "Menü"), ("s", "Start"), ("x", "Stopp"), ("r", "Neustart"),
-    ("l", "Logs"), ("v", "VPN"), ("p", "Pakete und 4K"), ("a", "Alle"), ("o", "Sortieren"),
-    ("q", "Ende"),
+    ("l", "Logs"), ("v", "VPN"), ("c", "Verbindungen"), ("p", "Pakete und 4K"), ("a", "Alle"),
+    ("o", "Sortieren"), ("q", "Ende"),
 ]  # fmt: skip
 
 
@@ -316,11 +366,13 @@ class App:
         ctx: Context,
         screen,
         mon: monitor.Monitor,
+        shell_ctx: Optional[Context] = None,
         host_ip: str = "",
     ) -> None:
         self.ctx = ctx
         self.screen = screen
         self.monitor = mon
+        self.shell_ctx = shell_ctx or Context(ctx.home, Console(), ctx.docker)
         self.sym: Symbols = getattr(screen, "symbols", UNICODE)
         self.host_ip = host_ip or "127.0.0.1"
         self.host_mem = monitor.host_memory()
@@ -648,6 +700,8 @@ class App:
             self.packages()
         elif key == "v":
             self.menu_vpn()
+        elif key == "c":
+            self.connections()
         elif self.selected:
             row = self.row()
             if key == "ENTER":
@@ -813,6 +867,91 @@ class App:
                 follow = True
             elif pressed == "f":
                 follow = not follow
+
+    # --- the links between the services, and the addresses to type by hand ----------------------
+
+    def connections(self) -> None:
+        """What ``arr connect`` has entered where and what it still would, and under it the
+        addresses (``radarr:7878``, ``gluetun:8081`` for a service in the VPN) to type by hand.
+        The services are asked in a thread, so the screen stays alive while it takes its time."""
+        lines: List[Tuple[str, str]] = []
+        failure = ""
+        job: Optional[ViewJob] = self.look_at_connections()
+        top = 0
+        while True:
+            if job and job.done:
+                lines, failure = job.lines, ("" if job.ok else job.text)
+                job = None
+            height, width = self.screen.size()
+            area = max(1, height - 4)  # the header, a gap, the position and the hint
+            shown = wrap_lines(lines, max(10, width - 2))
+            last = max(0, len(shown) - area)
+            top = max(0, min(top, last))
+            self.screen.clear()
+            self.screen.put(0, 0, " Verbindungen zwischen den Diensten", "bold")
+            if job:
+                spinner = "|/-\\"[int(time.monotonic() * 6) % 4]
+                self.screen.put(2, 1, f"{spinner} Frage die Dienste …", "wait")
+            elif failure:
+                self.screen.put(2, 1, failure[: width - 2], "bad")
+            for number, (text, style) in enumerate(shown[top : top + area]):
+                self.screen.put(2 + number, 1, text, style)
+            hint = f" {self.sym.updown} blättern   Enter verbinden   r neu lesen   q zurück"
+            self.screen.put(height - 1, 0, hint, "dim")
+            if last and not job:
+                self.screen.put(
+                    height - 2,
+                    1,
+                    f"{top + 1}-{min(len(shown), top + area)} von {len(shown)}",
+                    "dim",
+                )
+            self.screen.refresh()
+            pressed = self.screen.key(300)
+            if pressed in ("q", "ESC", "LEFT", "c"):
+                return
+            if pressed in ("UP", "k"):
+                top -= 1
+            elif pressed in ("DOWN", "j"):
+                top += 1
+            elif pressed == "PGUP":
+                top -= area
+            elif pressed == "PGDN":
+                top += area
+            elif pressed in ("HOME", "g"):
+                top = 0
+            elif pressed in ("END", "G"):
+                top = last
+            elif pressed == "r" and not job:
+                job = self.look_at_connections()
+            elif pressed == "ENTER" and not job:
+                self.connect_now()
+                job = self.look_at_connections()
+
+    def look_at_connections(self) -> ViewJob:
+        """Ask the services (as ``arr connect --list`` does) in a thread."""
+        marks = self.sym.marks()
+        job = ViewJob("Verbindungen lesen", lambda: cmd.connection_screen(self.ctx, marks))
+        job.start()
+        return job
+
+    def connect_now(self) -> None:
+        """``arr connect`` in the plain terminal (it may ask a question and prints what it did)."""
+        args = argparse.Namespace(**cmd._connect_defaults())
+        self.shell_out(lambda: cmd.cmd_connect(self.shell_ctx, args))
+        self.monitor.refresh_soon()
+
+    def shell_out(self, func: Callable[[], object]) -> None:
+        def run() -> None:
+            try:
+                func()
+            except UserError as error:
+                self.shell_ctx.console.fail(str(error))
+            except KeyboardInterrupt:
+                print("\nAbgebrochen.")
+            with contextlib.suppress(EOFError, KeyboardInterrupt):
+                input("\nEnter drücken, um zur Übersicht zurückzukehren … ")
+
+        self.screen.outside(run)
 
     # --- packages (4K among them) -----------------------------------------------------------------
 

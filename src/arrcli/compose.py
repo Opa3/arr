@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from typing import List
 
-from arrcli.catalog import CADDY, GLUETUN, SERVICES, Service
+from arrcli.catalog import CADDY, DOCKER_SOCKET, EDGE_NETWORK, GLUETUN, NEWT, SERVICES, Service
 from arrcli.config import State
 
 PROJECT = "arr"
@@ -74,6 +74,29 @@ def _env_block(pairs: List[tuple]) -> List[str]:
     return ["    environment:"] + [f"      {key}: {q(value)}" for key, value in pairs]
 
 
+def _labels(svc: Service, state: State) -> List[str]:
+    """The labels that tell Autoheal and Watchtower (if installed) to look after the container.
+    They only act on containers that carry them, so the others on the host stay alone."""
+    services = state.services()
+    found = []
+    if "autoheal" in services and svc.autoheal:
+        found.append(("autoheal", "true"))
+    if "watchtower" in services and svc.auto_update:
+        found.append(("com.centurylinklabs.watchtower.enable", "true"))
+    if not found:
+        return []
+    return ["    labels:"] + [f"      {q(key)}: {q(value)}" for key, value in found]
+
+
+def _networks(state: State, name: str) -> List[str]:
+    """The networks of a container outside the tunnel: arr's own, and ``arr_edge`` if Newt may
+    reach it."""
+    nets = [NETWORK]
+    if name in state.newt_reach():
+        nets.append(EDGE_NETWORK)
+    return ["    networks:"] + [f"      - {net}" for net in nets]
+
+
 def _service(svc: Service, state: State) -> List[str]:
     tunnel = svc.name in state.tunnelled()
     lines = [
@@ -109,9 +132,15 @@ def _service(svc: Service, state: State) -> List[str]:
     if svc.media:
         volumes.append("${MEDIA_ROOT}:/data")
     volumes += svc.extra_volumes
+    if svc.docker_socket:
+        mode = ":ro" if svc.docker_socket == "ro" else ""
+        volumes.append(f"{DOCKER_SOCKET}:{DOCKER_SOCKET}{mode}")
     if volumes:
         lines += ["    volumes:"] + [f"      - {q(v)}" for v in volumes]
-    if tunnel:
+    lines += _labels(svc, state)
+    if svc.network_mode:  # host or none: no ports, no address in the network of arr
+        lines.append(f"    network_mode: {q(svc.network_mode)}")
+    elif tunnel:
         lines += [
             f'    network_mode: "service:{GLUETUN}"',
             "    depends_on:",
@@ -122,7 +151,7 @@ def _service(svc: Service, state: State) -> List[str]:
         ports = _ports(svc, False)
         if ports:
             lines += ["    ports:"] + [f"      - {q(p)}" for p in ports]
-        lines += ["    networks:", f"      - {NETWORK}"]
+        lines += _networks(state, svc.name)
     return lines
 
 
@@ -173,13 +202,15 @@ def _gluetun(state: State) -> List[str]:
     if ports:
         lines += ["    ports:"] + [f"      - {q(p)}" for p in ports]
     lines += ["    networks:", f"      - {NETWORK}"]
+    if state.edge_through_gluetun():  # Newt reaches a tunnelled service through gluetun
+        lines.append(f"      - {EDGE_NETWORK}")
     return lines
 
 
-def _caddy() -> List[str]:
+def _caddy(state: State) -> List[str]:
     """The reverse proxy. Its Caddyfile is written by arr (``proxy.py``); the certificates it
     gets are in ``caddy/data``, so they survive a new container."""
-    return [
+    lines = [
         f"  {CADDY}:",
         f"    image: {q(SERVICES[CADDY].image)}",
         f"    container_name: {q(CADDY)}",
@@ -194,9 +225,8 @@ def _caddy() -> List[str]:
         '      - "${CONFIG_ROOT}/caddy/etc:/etc/caddy"',
         '      - "${CONFIG_ROOT}/caddy/data:/data"',
         '      - "${CONFIG_ROOT}/caddy/state:/config"',
-        "    networks:",
-        f"      - {NETWORK}",
     ]
+    return lines + _labels(SERVICES[CADDY], state) + ["    networks:", f"      - {NETWORK}"]
 
 
 def _searxng(state: State) -> List[str]:
@@ -227,6 +257,7 @@ def _searxng(state: State) -> List[str]:
         "      timeout: 5s",
         "      start_period: 30s",
     ]
+    lines += _labels(svc, state)
     if tunnel:
         lines += [
             f'    network_mode: "service:{GLUETUN}"',
@@ -235,7 +266,30 @@ def _searxng(state: State) -> List[str]:
             "        condition: service_healthy",
         ]
     else:
-        lines += ["    networks:", f"      - {NETWORK}"]
+        lines += _networks(state, "searxng")
+    return lines
+
+
+def _newt(state: State) -> List[str]:
+    """The Pangolin connector. It is in ``arr_edge`` and nothing else, so it can reach exactly the
+    services that joined that network (``arr newt allow``); no ports, no Docker socket, no
+    privileges (it works in user space)."""
+    svc = SERVICES[NEWT]
+    lines = [
+        f"  {NEWT}:",
+        f"    image: {q(svc.image)}",
+        f"    container_name: {q(NEWT)}",
+        '    restart: "unless-stopped"',
+    ]
+    lines += _env_block([(s.env, f"${{{s.env}:?{s.env} fehlt in .env}}") for s in svc.settings])
+    lines += [
+        "    cap_drop:",
+        "      - ALL",
+        "    security_opt:",
+        '      - "no-new-privileges:true"',
+    ]
+    lines += _labels(svc, state)
+    lines += ["    networks:", f"      - {EDGE_NETWORK}"]
     return lines
 
 
@@ -249,7 +303,9 @@ def render(state: State) -> str:
         elif name == "searxng":
             blocks.append(_searxng(state))
         elif name == CADDY:
-            blocks.append(_caddy())
+            blocks.append(_caddy(state))
+        elif name == NEWT:
+            blocks.append(_newt(state))
         else:
             blocks.append(_service(SERVICES[name], state))
     for index, block in enumerate(blocks):
@@ -265,6 +321,8 @@ def render(state: State) -> str:
         "      config:",
         '        - subnet: "${ARR_SUBNET}"',
     ]
+    if NEWT in services:  # Newt's own network: only what is let in is in it
+        lines += [f"  {EDGE_NETWORK}:", f"    name: {q(EDGE_NETWORK)}"]
     if "searxng" in services:
         lines += ["", "configs:", "  searxng_settings:", "    content: |"]
         lines += [f"      {row}" if row else "" for row in _SEARXNG_SETTINGS.splitlines()]

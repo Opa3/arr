@@ -19,6 +19,8 @@ src/arrcli/
   install.py, commands.py, cli.py   die Befehle
   vpn.py                 `arr vpn`: Zustand, Prüfung, Start/Stopp, Einstellung von gluetun
   proxycli.py            `arr proxy`: Domain und Proxy ansehen und ändern
+  newt.py                Pangolin-Newt: was es erreichen darf (reine Funktionen), Warnungen, Fragen
+  newtcli.py             `arr newt`: ansehen, freigeben, zurücknehmen
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
   tui.py                 die Oberfläche (`arr` ohne Befehl): curses, Menüs, Logs, Pakete
   progress.py            Paket-Änderung im Hintergrund: Fortschritt, Log, Fragen an die Oberfläche
@@ -27,7 +29,10 @@ src/arrcli/
   http.py                kleiner JSON-Client auf urllib; maskiert Schlüssel in Fehlern
   connect/keys.py        API-Keys und Ports aus den Dateien der Dienste lesen
   connect/apps.py        AudioARR und Filmarr: Ersteinrichtung, API-Key
-  connect/wire.py        in die Apps eintragen, die Apps verknüpfen
+  connect/wire.py        in die Apps eintragen, die Apps verknüpfen; Optionen, Bericht, Adressen
+  connect/links.py       die Verbindungen der Dienste untereinander (Tabelle und Handler)
+  connect/servarr.py     Radarr, Sonarr, Prowlarr: Einträge anlegen über das Schema des Dienstes
+  connect/overview.py    `arr connect --list` und die Ansicht der Oberfläche: Stand und Adressen
   connect/managed.py     qBittorrent-Zugang und SABnzbd-Hostliste
 tests/                   pytest; fakes.py hat Nachbauten von AudioARR/Filmarr/Diensten
 ```
@@ -133,6 +138,45 @@ bauen.
    in den Apps gehört, steht in `connect/wire.py` (`FILMARR_KINDS`, `AUDIOARR_KEYED`).
 4. `pytest` laufen lassen: `test_compose.py` prüft alle Kombinationen mit `docker compose config`.
 
+## Dienste mit Docker-Zugang, Werten und Newt
+
+- **Docker-Socket**: `Service(docker_socket="rw"|"ro")`. `docker_access(...)` in `catalog.py` liefert
+  die Dienste, `arr install` und `arr add` warnen und fragen. Wer ihn bekommt, steht in der Anleitung
+  (Zusatzdienste).
+- **Werte, die ein Dienst verlangt**: `Setting(...)` an `Service.settings` (Name in `.env`, Frage,
+  Hinweis, versteckt, Pflicht, Vorgabe, `option` für ein Argument von `arr install`). Geheimnisse
+  (`hidden=True`) nur ohne Echo, über `ARR_<NAME>` oder `arr config set`, nie als Argument.
+  Pflichtwerte stehen in der Compose-Datei als `${NAME:?…}`, `arr start` und `arr config apply`
+  prüfen sie vorher (`install.check_settings`).
+- **Etiketten**: `auto_update=False` nimmt einen Dienst aus Watchtower, `autoheal=False` aus Autoheal
+  (gluetun, AudioARR und Filmarr für Watchtower). Ein neuer Dienst bekommt beides, sofern er nichts
+  anderes sagt.
+- **Newt**: `State.newt_services` (was freigegeben ist), `State.newt_reach()` (dazu gluetun, wenn ein
+  Dienst im Tunnel freigegeben ist). `compose._networks` hängt nur diese Dienste an `arr_edge`;
+  Newt selbst hängt nur dort. Ein neuer Dienst mit `public=True` wird von `newt.offer_new` freigegeben.
+  Ein Dienst mit `network_mode: host|none` (Beszel-Agent, Autoheal) bekommt weder Ports noch Netze.
+
+## Eine Verbindung zwischen Diensten dazunehmen
+
+Eine Verbindung heißt „`source` wird in `target` eingetragen“ (`Link` in `connect/links.py`).
+
+1. Ein `Link(quelle, ziel, "Was", "handler")` in `_service_links()`; bei einer Anmeldung, die nur
+   ein Mensch machen kann, in `MANUAL` (`kind="manual"`) und die Zeilen in `manual_lines`.
+2. Ein Handler `def handler(net: Net, link: Link)` in derselben Datei und in `HANDLERS`: zuerst
+   nachsehen, ob es die Verbindung schon gibt (`net.say(link, "already", …)`; auch unter einer
+   anderen Adresse, damit nichts doppelt entsteht), dann bei `net.options.dry_run` nur `"todo"`
+   melden, sonst anlegen und `"done"`. Fehlt ein Schlüssel oder antwortet der Dienst nicht, ist
+   das `net.blocked(…)`, kein Fehler; ein HTTP-Fehler ist `net.error(…)`.
+3. Adressen kommen aus `net.inner(name, caller)` und `net.hostport(name, caller)`, nie aus einem
+   festen Text: wer ruft, bestimmt die Adresse (`localhost` zwischen zwei Diensten im Tunnel,
+   `gluetun` von außen in den Tunnel, der Server im Docker-Netz aus dem Tunnel nach außen). `caller`
+   ist beim Eintragen von X in Y fast immer Y.
+4. Radarr, Sonarr und Prowlarr legt man über ihr Schema an (`Servarr.template`, `fill`): nicht
+   Felder raten, sondern die des Dienstes ausfüllen.
+5. Test in `tests/test_links.py` gegen die Attrappen in `tests/fakes.py` (`FakeServarr`,
+   `FakeBazarr`, `FakeSeerr`): angelegt, zweiter Lauf ändert nichts, Trockenlauf legt nichts an,
+   Dienst nicht erreichbar ist „blocked“.
+
 ## Was bisher nicht gegen echte Dienste lief
 
 Gebaut und getestet ist gegen Nachbauten und `docker compose config`. Noch nicht an einem echten
@@ -180,6 +224,32 @@ Server probiert (Probebetrieb):
   (`RADARR__SERVER__PORT`, `SONARR__SERVER__PORT`, `GRANIAN_PORT` aus den Dokumentationen), und
   dass die Apps die Dienste unter `gluetun:<Port>` erreichen
 
-Nicht gebaut, bewusst: die Verknüpfung der Dienste untereinander (Radarr und Sonarr mit Prowlarr und
-qBittorrent, Stammordner), der Einrichtungsassistent von Jellyfin, Audiobookshelfs Root-Konto und
-Bibliothek, Keycloak.
+- Newt gegen ein echtes Pangolin (Verbindung mit ID und Secret, `cap_drop: ALL` und `no-new-privileges`
+  beim Image `fosrl/newt`, Newt ohne `NET_ADMIN` im Userspace-Modus laut Dokumentation, nicht
+  gelaufen), dass Newt `gluetun:<Port>` durch gluetuns Firewall erreicht und dass gluetun dem Netz
+  `arr_edge` beitreten und es verlassen kann, ohne die Dienste im Tunnel zu verlieren (`arr newt
+  allow|deny` stoppt sie dafür vorher)
+- die neuen Dienste als echte Container: Dockhand (Socket als `PUID:PGID`), Beszel-Agent (Schlüssel,
+  Host-Netz), qui, Homarr (`SECRET_ENCRYPTION_KEY`), FlareSolverr im Tunnel von Prowlarr,
+  Watchtower (die Abspaltung `nicholas-fedor/watchtower` mit Etiketten und mit Containern, die am
+  Netz von gluetun hängen) und Autoheal (wirkt nur bei Containern mit Healthcheck)
+- die Image-Namen und Umgebungsvariablen der neuen Dienste stammen aus deren Dokumentation, nicht
+  aus einem Lauf
+
+- die Verbindungen der Dienste untereinander (`connect/links.py`): gebaut gegen die
+  veröffentlichten OpenAPI-Beschreibungen von Radarr, Sonarr und Prowlarr (v3 und v1: Schema holen,
+  Felder nach Namen füllen, anlegen), die Einstellungen von Bazarr (`POST /api/system/settings`,
+  Formularfelder `settings-<bereich>-<name>`) und die Server-Schnittstelle von Seerr
+  (`/api/v1/settings/radarr` und `sonarr`). Getestet gegen Attrappen, die deren Antworten
+  nachsprechen; nicht gegen echte Dienste in mehreren Versionen. Offen: ob jede Version die Felder
+  `useSsl`, `urlBase`, `movieCategory`/`tvCategory` und `syncLevel` unter diesem Namen führt (fehlt
+  eins, steht es in der Ausgabe) und welches Qualitätsprofil Seerr bekommt (nach dem Namen
+  gewählt, sonst das erste)
+- die Adresse, unter der ein Dienst im VPN-Tunnel einen außerhalb erreicht: `arr` nimmt die erste
+  Adresse von `ARR_SUBNET` (den Server im Docker-Netz) mit dem Port, den der Server veröffentlicht,
+  weil ein Dienst im Netz von gluetun andere nicht beim Namen findet. Das folgt aus den Regeln von
+  Docker und gluetuns `FIREWALL_OUTBOUND_SUBNETS`, nicht aus einem Lauf; ob Prowlarr im Tunnel
+  Radarr so erreicht, ist der erste Punkt für den Probebetrieb
+
+Nicht gebaut, bewusst: der Einrichtungsassistent von Jellyfin, Audiobookshelfs Root-Konto und
+Bibliothek, Indexer in Prowlarr, Keycloak.
