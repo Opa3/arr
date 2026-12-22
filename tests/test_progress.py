@@ -11,7 +11,7 @@ from typing import Any, List
 
 import pytest
 
-from arrcli.config import Home
+from arrcli.config import Home, State
 from arrcli.docker import Docker
 from arrcli.progress import EVENT, Question, Run, TuiConsole
 from arrcli.ui import UserError
@@ -293,6 +293,24 @@ def test_a_failing_command_raises_with_its_last_lines_and_ends_the_step_as_faile
     assert run.steps[-1].state == "failed"
     # without a check the caller looks at the step itself
     docker.with_sink(Run()).compose("pull", "a", check=False)
+
+
+def test_with_a_sink_nothing_starts_while_the_nas_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docker = fake_docker(tmp_path, monkeypatch, 'echo "docker $*" >> "$0.calls"\n')
+    calls = tmp_path / "bin" / "docker.calls"
+    share = str(tmp_path / "share")  # a plain folder: nothing is mounted there
+    docker.home.save_state(State(nas={"protocol": "nfs", "source": "nas:/media", "mount": share}))
+    run = Run()
+    screen = docker.with_sink(run)
+    for command in Docker.STARTING:
+        for capture in (False, True):
+            with pytest.raises(UserError, match="NAS ist nicht eingebunden"):
+                screen.compose(command, "sonarr", capture=capture)
+    assert not calls.exists() and run.lines == [] and [s.command for s in run.steps] == [""]
+    screen.compose("pull", "sonarr")  # fetching images writes nothing into the media folder
+    assert " pull sonarr" in calls.read_text(encoding="utf-8")
 
 
 def test_capture_still_returns_the_output_even_with_a_sink(

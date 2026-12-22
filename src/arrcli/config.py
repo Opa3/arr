@@ -88,6 +88,10 @@ class State:
     """Services that are offered under their own name (``<service>.<domain>``)."""
     proxy_hosts: Dict[str, str] = field(default_factory=dict)
     """Names that differ from ``<service>.<domain>``."""
+    nas: Dict[str, str] = field(default_factory=dict)
+    """The media folder is a NAS share (``arr nas``): ``protocol`` (nfs, smb or extern),
+    ``source`` and ``mount``, never a login. While it is set, arr starts no container unless
+    ``mount`` is really mounted (they would write into an empty local folder)."""
     newt_services: List[str] = field(default_factory=list)
     """Services that Newt may reach: they join the network ``arr_edge``, Newt is in nothing
     else."""

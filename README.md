@@ -69,6 +69,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   VPN laufen (`arr vpn add radarr`, `arr vpn set --services all`)
 - `arr proxy status | set | add | remove | snippet | check`: Domain und Reverse Proxy (Caddy von
   `arr` oder dein eigener)
+- `arr nas setup | status | check | mount | remove`: ein NAS (NFS oder SMB) als Medienordner
+  einbinden, mit einem Assistenten; `arr install` fragt es auch
 - `arr config list | get | set | unset | apply`: alle Einstellungen und Geheimnisse an einem Ort
   (`.env`), Geheimnisse nie in der Befehlszeile
 - `arr newt status | allow | deny`: was Newt (Pangolin) erreichen darf; vorgegeben nur die Dienste für
@@ -79,8 +81,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 
 ## Weiter
 
-- [Anleitung](docs/anleitung.md): installieren, Pakete, VPN und MyAnonamouse, Domain und Reverse
-  Proxy, Einstellungen und
+- [Anleitung](docs/anleitung.md): installieren (auch mit den Medien auf einem NAS), Pakete, VPN und
+  MyAnonamouse, Domain und Reverse Proxy, Einstellungen und
   Geheimnisse, eigene Dienste, was nach der Installation von Hand bleibt, aktualisieren, sichern,
   Fehlersuche
 - [Dienste verbinden](docs/verbinden.md): `arr connect` trägt die Dienste ineinander ein (Radarr,

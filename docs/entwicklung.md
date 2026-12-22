@@ -19,6 +19,9 @@ src/arrcli/
   install.py, commands.py, cli.py   die Befehle
   vpn.py                 `arr vpn`: Zustand, Prüfung, Start/Stopp, Einstellung von gluetun
   proxycli.py            `arr proxy`: Domain und Proxy ansehen und ändern
+  nas.py                 NAS als Medienordner: Adresse, fstab-Block, Mount-Optionen, mountinfo,
+                         Prüfungen, Wächter; alles am Rechner läuft über `System`
+  nascli.py              `arr nas` und die Fragen des Assistenten (auch aus `arr install`)
   newt.py                Pangolin-Newt: was es erreichen darf (reine Funktionen), Warnungen, Fragen
   newtcli.py             `arr newt`: ansehen, freigeben, zurücknehmen
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
@@ -138,6 +141,29 @@ bauen.
    in den Apps gehört, steht in `connect/wire.py` (`FILMARR_KINDS`, `AUDIOARR_KEYED`).
 4. `pytest` laufen lassen: `test_compose.py` prüft alle Kombinationen mit `docker compose config`.
 
+## Das NAS
+
+`nas.py` kennt `mount` nur über die Klasse `System` (Befehle, Dateien des Rechners, Netz); die Tests
+ersetzen sie durch `FakeSystem` (`tests/test_nas.py`), das nur eine Zeile in eine erfundene
+mountinfo schreibt. Die Pfade lassen sich mit `ARR_FSTAB`, `ARR_NAS_DIR`, `ARR_SYSTEMD_DIR`,
+`ARR_MOUNTINFO` und `ARR_OS_RELEASE` verlegen. Regeln:
+
+- Das Passwort steht nur in `nas.credentials` (`0600` vom ersten Byte), nie in fstab, in `arr.json`,
+  in einer Befehlszeile oder in `repr(Plan)`. `smbclient` bekommt es über `PASSWD`.
+- Der fstab-Block wird erst geschrieben, nachdem ein Probe-Einbinden (`mount -T <Datei> <Ordner>`,
+  mit genau der Zeile des Blocks) klappte.
+- `State.nas` (`arr.json`) lässt `Docker.compose` das Starten (`up`, `start`, `restart`, `create`,
+  `run`) verweigern, solange der Ordner nicht in `/proc/self/mountinfo` steht: an einer Stelle,
+  damit weder die Oberfläche noch `arr vpn` oder `arr proxy` daran vorbeikommen.
+- `prepare.create_folders` legt Ordner, die root nicht anlegen darf (NFS „root squash“), als
+  `PUID:PGID` an und meldet einen Besitzer, den das NAS nicht setzen lässt, als Hinweis.
+
+Im Sandkasten ließ sich der Ablauf gegen ein echtes `mount -T`, `/proc/self/mountinfo` und den
+Probe-Schreiber als `PUID` fahren, wenn ein vorgeschaltetes `mount` die Zeile als `tmpfs`
+einbindet; die Zeilen des fstab-Blocks und die Docker-Ergänzung hat der echte
+`systemd-fstab-generator` und `systemd-analyze verify` gelesen. Einen NFS- oder SMB-Server gab es
+dort nicht (dem Kernel fehlen die Clients).
+
 ## Dienste mit Docker-Zugang, Werten und Newt
 
 - **Docker-Socket**: `Service(docker_socket="rw"|"ro")`. `docker_access(...)` in `catalog.py` liefert
@@ -183,6 +209,11 @@ Gebaut und getestet ist gegen Nachbauten und `docker compose config`. Noch nicht
 Server probiert (Probebetrieb):
 
 - das Starten der echten Container und die Anmeldung bei `ghcr.io`
+- das NAS: ein echtes Einbinden per NFS und SMB (`mount.nfs`, `mount.cifs`) an einem echten NAS, die
+  Meldungen, auf die `explain_mount_error` zielt (aus den Handbüchern und Beispielen, nicht an
+  Geräten geprüft), die Auflistung der Freigaben mit `showmount` und `smbclient`, Hardlinks und
+  Besitzer über SMB mit `forceuid`, die Reihenfolge beim Hochfahren mit `docker.service` und
+  `RequiresMountsFor=`, ein LXC-Container
 - die Ersteinrichtung von AudioARR und Filmarr über `arr connect` an den echten Apps
 - Jellyfins Datenbank als Quelle für den API-Schlüssel (Tabelle `ApiKeys` aus der Dokumentation und
   den Quellen, nicht an mehreren Versionen geprüft)
