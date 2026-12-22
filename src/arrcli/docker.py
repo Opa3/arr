@@ -222,6 +222,17 @@ class Docker:
             values[key] = value
         return values
 
+    def login(self, registry: str, user: str, token: str) -> str:
+        """``docker login``; the token goes in through stdin, never onto a command line.
+        Returns "" or the reason it failed."""
+        result = subprocess.run(
+            ["docker", "login", registry, "-u", user, "--password-stdin"],
+            input=token, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        if result.returncode == 0:
+            return ""
+        return (result.stderr or result.stdout or "Anmeldung fehlgeschlagen").strip()[:300]
+
     def exec(self, container: str, *command: str) -> str:
         result = subprocess.run(
             ["docker", "exec", container, *command],
@@ -229,8 +240,8 @@ class Docker:
         )  # fmt: skip
         return (result.stdout or "").strip()
 
-    def pull_denied(self, image: str) -> bool:
-        """True if the registry refuses this image: an outdated login, or it is not public."""
+    def login_needed(self, image: str) -> bool:
+        """True if pulling a private image fails because there is no login."""
         result = subprocess.run(
             ["docker", "manifest", "inspect", image], capture_output=True, text=True, check=False
         )

@@ -311,7 +311,7 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
             f"Diese Ports sind schon belegt: {', '.join(map(str, busy))}. Läuft noch YAMS oder "
             f"ein anderer Dienst? Erst stoppen, dann `arr start`.{hint}"
         )
-    install.check_app_images(ctx, state, env)
+    install.login_for_private_images(ctx, state, env)
     c.head("Images laden und starten")
     ctx.docker.compose("pull", "--ignore-pull-failures")
     ctx.docker.compose("up", "-d")
@@ -551,7 +551,6 @@ def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
         return 1
     install.write_all(ctx, state, env)
     install.check_compose(ctx)
-    install.check_app_images(ctx, state, env)
     ctx.docker.compose("pull")
     ctx.docker.compose("up", "-d")
     install.wait_for_containers(ctx, state.services(), seconds=90)
@@ -756,7 +755,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     changed = install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)
-    install.check_app_images(ctx, state, env, added)
+    install.login_for_private_images(ctx, state, env)
     ctx.docker.compose("pull", *added)
     install.apply_tunnel(ctx, tunnel_before, state)
     install.reload_proxy(ctx, state, changed and CADDY not in added)
@@ -1263,8 +1262,7 @@ def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
 
 
 def github_token_env() -> Dict[str, str]:
-    """Only for a private copy of arr (``arr`` itself is public and needs no token): the
-    environment for git so that it logs in to github.com with ``ARR_GITHUB_TOKEN`` (or
+    """Environment for git so that it logs in to github.com with ``ARR_GITHUB_TOKEN`` (or
     ``GITHUB_TOKEN``) without the token ever being on a command line or in ``.git/config``.
     Settings that git already gets this way (``GIT_CONFIG_COUNT``) are kept."""
     token = os.environ.get("ARR_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN")
@@ -1293,8 +1291,8 @@ def cmd_self_update(ctx: Context, a: argparse.Namespace) -> int:
     )
     if result.returncode != 0:
         raise UserError(
-            "`git pull` ist fehlgeschlagen (lokale Änderungen oder kein Netz; die Meldung von "
-            "git steht darüber). Nur eine eigene private Kopie von arr braucht GITHUB_TOKEN."
+            "`git pull` ist fehlgeschlagen (lokale Änderungen oder kein Zugriff). Liegt arr in "
+            "einem privaten Fork: GITHUB_TOKEN setzen oder get.sh noch einmal ausführen."
         )
     ctx.console.ok("arr ist aktuell. Die Versionen der Dienste ändert das nicht (arr update).")
     return 0

@@ -59,7 +59,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
             seen.running if seen.running is not None else self.home.load_state().services()
         ),
     )
-    monkeypatch.setattr(Docker, "pull_denied", lambda self, image: False)
+    monkeypatch.setattr(Docker, "login_needed", lambda self, image: False)
     monkeypatch.setattr(Docker, "container_state", lambda self, name: seen.states.get(name))
     monkeypatch.setattr(Docker, "container_env", lambda self, name: seen.envs.get(name, {}))
 
@@ -1518,21 +1518,22 @@ def test_install_without_a_media_dir_suggests_srv_media(tmp_path: Path) -> None:
     assert media == Path("/srv/media")
 
 
-# --- AudioARR and Filmarr come from ghcr.io, without a login --------------------------------------
+# --- the login for the private images ----------------------------------------------------------
 
 
 @pytest.fixture
-def refused(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> List[str]:
-    """ghcr.io refuses every image it is asked about; the list says which ones were asked."""
-    asked: List[str] = []
+def private_images(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> List[Tuple[str, str, str]]:
+    """The images need a login until ``docker login`` has been called."""
+    logins: List[Tuple[str, str, str]] = []
+    monkeypatch.setattr(Docker, "login_needed", lambda self, image: not logins)
 
-    def pull_denied(self: Docker, image: str) -> bool:
-        asked.append(image)
-        return True
+    def login(self: Docker, registry: str, user: str, token: str) -> str:
+        logins.append((registry, user, token))
+        return ""
 
-    monkeypatch.setattr(Docker, "pull_denied", pull_denied)
+    monkeypatch.setattr(Docker, "login", login)
     monkeypatch.setattr("arrcli.commands._ports_in_use", lambda ports: [])
-    return asked
+    return logins
 
 
 def start_install(home: Path, tmp_path: Path) -> int:
@@ -1542,39 +1543,54 @@ def start_install(home: Path, tmp_path: Path) -> int:
     )  # fmt: skip
 
 
-def test_install_asks_for_no_login(
-    home: Path, tmp_path: Path, calls: Calls, interactive, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("arrcli.commands._ports_in_use", lambda ports: [])
-    asked = interactive(["n", "", "j"])  # VPN? Domain? Confirm.
+def test_install_logs_in_to_ghcr_with_the_environment(
+    home: Path, tmp_path: Path, private_images, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_GHCR_USER", "someone")
+    monkeypatch.setenv("ARR_GHCR_TOKEN", "fake-token-1")
+    assert start_install(home, tmp_path) == 0
+    assert private_images == [("ghcr.io", "someone", "fake-token-1")]
+    captured = capsys.readouterr()
+    assert "fake-token-1" not in captured.out + captured.err
+
+
+def test_install_asks_for_the_ghcr_token_without_echo(
+    home: Path, tmp_path: Path, private_images, interactive, monkeypatch: pytest.MonkeyPatch,
+    calls: Calls,
+) -> None:  # fmt: skip
+    monkeypatch.delenv("ARR_GHCR_USER", raising=False)
+    monkeypatch.delenv("ARR_GHCR_TOKEN", raising=False)
+    asked = interactive(["n", "", "j", "someone"], secrets=["fake-token-2"])
     code = run(home, "install", "--packages", "audiobooks,audioarr", "--no-connect",
                "--media-dir", str(tmp_path / "media"), *COMMON)  # fmt: skip
     assert code == 0
-    assert not any("GitHub" in prompt for prompt in asked.prompts + asked.secret_prompts)
-    assert any(c[0] == "up" for c in calls.compose)
+    assert private_images == [("ghcr.io", "someone", "fake-token-2")]
+    assert any("GitHub-Token" in prompt for prompt in asked.secret_prompts)
+    assert not any("fake-token-2" in prompt for prompt in asked.prompts)
 
 
-def test_a_refused_image_says_what_helps(
-    home: Path, tmp_path: Path, calls: Calls, refused: List[str],
+def test_install_without_a_login_and_without_a_terminal_says_how(
+    home: Path, tmp_path: Path, private_images, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
+    monkeypatch.delenv("ARR_GHCR_USER", raising=False)
+    monkeypatch.delenv("ARR_GHCR_TOKEN", raising=False)
     assert start_install(home, tmp_path) == 1
-    err = capsys.readouterr().err
-    assert refused == ["ghcr.io/opa3/audioarr:0.14.0"]
-    assert "docker logout ghcr.io" in err and "docker login ghcr.io" in err
-    assert not any(c[0] in ("pull", "up") for c in calls.compose)
+    out = capsys.readouterr()
+    assert "ARR_GHCR_TOKEN" in out.out and "ghcr.io" in out.err
 
 
-def test_add_only_checks_the_images_it_fetches(
-    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+def test_a_refused_ghcr_login_is_reported(
+    home: Path, tmp_path: Path, private_images, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
-    monkeypatch.setattr("arrcli.commands._ports_in_use", lambda ports: [])
-    assert start_install(home, tmp_path) == 0
-    monkeypatch.setattr(Docker, "pull_denied", lambda self, image: True)
-    assert run(home, "add", "usenet") == 0, capsys.readouterr()
-    assert run(home, "-y", "update") == 1  # update fetches everything
-    assert "docker logout ghcr.io" in capsys.readouterr().err
+    monkeypatch.setenv("ARR_GHCR_USER", "someone")
+    monkeypatch.setenv("ARR_GHCR_TOKEN", "fake-token-3")
+    monkeypatch.setattr(Docker, "login", lambda self, registry, user, token: "unauthorized")
+    assert start_install(home, tmp_path) == 1
+    captured = capsys.readouterr()
+    assert "unauthorized" in captured.err and "fake-token-3" not in captured.out + captured.err
 
 
 # --- arr itself --------------------------------------------------------------------------------
@@ -1622,18 +1638,18 @@ def test_self_update_logs_in_to_github_through_the_environment(
     assert "GIT_CONFIG_KEY_2" not in seen["env"] and seen["env"]["GIT_CONFIG_COUNT"] == "2"
 
 
-# --- without AudioARR and Filmarr ----------------------------------------------------------------
+# --- without AudioARR and Filmarr (their images are private) -------------------------------------
 
 
-def test_packages_without_the_apps_do_not_touch_their_images(
-    home: Path, tmp_path: Path, refused: List[str], capsys: pytest.CaptureFixture[str]
+def test_the_free_packages_need_no_login_and_no_private_image(
+    home: Path, tmp_path: Path, private_images, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code = run(
         home, "install", "--packages", "audiobooks,movies,series,requests,usenet", "--no-connect",
         "--media-dir", str(tmp_path / "media"), *COMMON,
     )  # fmt: skip
     assert code == 0, capsys.readouterr()
-    assert refused == []
+    assert private_images == []  # no login asked for, none made
     text = (home / "compose.yaml").read_text()
     assert "ghcr.io/opa3" not in text and "audioarr" not in text and "filmarr" not in text
     assert "AUDIOARR_VERSION" not in text

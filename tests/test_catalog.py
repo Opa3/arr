@@ -45,6 +45,13 @@ def test_audiobooks_package_content() -> None:
     assert both.services() == ["audioarr", "audiobookshelf", "prowlarr", "qbittorrent"]
 
 
+def test_only_the_app_packages_need_a_login_to_a_private_registry() -> None:
+    # Anyone can install every package but `audioarr` and `filmarr` without an account.
+    for name, package in PACKAGES.items():
+        private = [s for s in package.services if SERVICES[s].private_image]
+        assert bool(private) == (name in ("audioarr", "filmarr")), name
+
+
 def test_the_apps_need_their_media_packages() -> None:
     assert Selection(["audioarr"]).problems()
     assert Selection(["audiobooks", "filmarr"]).problems()
@@ -133,6 +140,10 @@ def test_a_service_with_a_tunnel_port_is_told_to_listen_there() -> None:
     for service in moved.values():
         assert [value for _key, value in service.tunnel_env] == [str(service.tunnel_port)]
     assert SERVICES["qbittorrent"].port_in(True) == SERVICES["qbittorrent"].port_in(False)
+
+
+def test_private_images_are_the_two_apps() -> None:
+    assert {n for n, s in SERVICES.items() if s.private_image} == {"audioarr", "filmarr"}
 
 
 def test_no_two_services_publish_the_same_port() -> None:

@@ -1,7 +1,7 @@
 """A change that runs in the background while the screen stays up (``arr`` without a command).
 
 Adding or removing packages is ``arr add`` / ``arr remove``: they write files, pull images, start
-containers and sometimes ask something (the VPN provider, a domain, a secret). Here
+containers and sometimes ask something (the VPN provider, a domain, the login for ghcr.io). Here
 they run in a thread with two stand-ins, so that nothing is printed over the screen:
 
 * ``TuiConsole`` takes what the command says (lines for the log) and hands what it asks to the
