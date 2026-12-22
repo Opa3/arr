@@ -15,6 +15,8 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   - Fragen von `arr` (VPN-Anbieter, Domain, Token für ghcr.io, Ja/Nein, Auswahllisten) kommen am
     unteren Rand der Oberfläche; Esc bricht ab, Tokens erscheinen als Sterne.
   - Ein Paket, das ein anderes braucht, lässt sich nur anwählen, wenn das andere gewählt ist.
+- **NAS in der Oberfläche**: Taste `n` richtet ein NAS ein, zeigt seinen Zustand, prüft es, bindet
+  es neu ein oder nimmt es wieder heraus (wie `arr nas`).
 - **Ein NAS als Medienordner**: `arr nas` ist ein Assistent, der eine Freigabe (NFS oder SMB) auf
   dem Server einbindet, zum Beispiel unter `/srv/media`. `arr install` fragt „Liegen die Medien auf
   einem NAS?“ (ohne Frage: `--nas nfs://192.168.1.10/volume1/media` oder `--nas smb://nas/medien`,

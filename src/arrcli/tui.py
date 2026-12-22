@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
 from arrcli import commands as cmd
-from arrcli import install, monitor, prepare, vpn
+from arrcli import install, monitor, nas, nascli, prepare, vpn
 from arrcli.catalog import DEFAULT_TUNNEL, GLUETUN, PACKAGES, SERVICES, service_titles
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -297,7 +297,8 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
 
 HINTS = [
     ("↑↓", "wählen"), ("Enter", "Menü"), ("s", "Start"), ("x", "Stopp"), ("r", "Neustart"),
-    ("l", "Logs"), ("v", "VPN"), ("c", "Verbindungen"), ("p", "Pakete und 4K"), ("a", "Alle"),
+    ("l", "Logs"), ("v", "VPN"), ("c", "Verbindungen"), ("p", "Pakete und 4K"), ("n", "NAS"),
+    ("a", "Alle"),
     ("o", "Sortieren"), ("q", "Ende"),
 ]  # fmt: skip
 
@@ -702,6 +703,8 @@ class App:
             self.menu_vpn()
         elif key == "c":
             self.connections()
+        elif key == "n":
+            self.menu_nas()
         elif self.selected:
             row = self.row()
             if key == "ENTER":
@@ -791,6 +794,38 @@ class App:
             lambda: vpn.change_tunnel(self.ctx, add, remove, capture=True),
             reload=True,
         )
+
+    def menu_nas(self) -> None:
+        """The media folder on a NAS: ``arr nas`` in the plain terminal, where its assistant can
+        ask its questions and root messages are readable."""
+        if self.job and not self.job.done:
+            self.say(f"Es läuft noch: {self.job.label}", "bad")
+            return
+        share = self.ctx.home.load_state().nas
+        items = [("setup", "NAS einbinden (Assistent)")]
+        note = "Die Medien liegen auf diesem Server."
+        if share:
+            mount = share.get("mount", "")
+            mounted = nas.is_mounted(nascli.system_for(), mount)
+            note = f"{mount}: {'eingebunden' if mounted else 'NICHT eingebunden'}"
+            items = [("check", "Zustand ansehen und prüfen")]
+            if not mounted and share.get("protocol") != nas.EXTERN:
+                items.append(("mount", "Jetzt einbinden"))
+            items += [("setup", "Ändern (Assistent)"), ("remove", "Aus arr entfernen")]
+        choice = self.choose("NAS", items, note)
+        if choice is None:
+            return
+        # "check": first what is mounted where, and only on a mounted share the write test
+        actions = ["status", "check"] if choice == "check" else [choice]
+
+        def run() -> None:
+            for action in actions:
+                if nascli.cmd_nas(self.shell_ctx, nascli.args(action=action)) != 0:
+                    break
+
+        self.shell_out(run)
+        self.reload()
+        self.monitor.refresh_soon()
 
     def menu_all(self) -> None:
         choice = self.choose(
