@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
-from typing import Dict, List, Optional, Tuple
+from collections import deque
+from typing import Deque, Dict, List, Optional, Protocol, Tuple
 
 from arrcli import nas
 from arrcli.compose import PROJECT
@@ -13,9 +15,29 @@ from arrcli.config import Home
 from arrcli.ui import UserError
 
 
+class Sink(Protocol):
+    """Takes the output of a ``docker compose`` command instead of the terminal."""
+
+    def begin(self, args: List[str]) -> None:
+        """A command starts: ``args`` are its arguments after ``docker compose``."""
+
+    def line(self, text: str) -> None:
+        """One line of its output."""
+
+    def end(self, ok: bool) -> None:
+        """The command is over: ``ok`` if it exited with 0."""
+
+
 class Docker:
-    def __init__(self, home: Home) -> None:
+    def __init__(self, home: Home, sink: Optional[Sink] = None) -> None:
         self.home = home
+        self.sink = sink
+        """Where the output of ``compose`` goes instead of the terminal: the screen of ``arr``
+        reads it to show how far a command is."""
+
+    def with_sink(self, sink: Sink) -> Docker:
+        """The same docker, but its ``compose`` output goes to ``sink``."""
+        return Docker(self.home, sink)
 
     # --- checks -----------------------------------------------------------------------------
 
@@ -62,10 +84,13 @@ class Docker:
     """The compose commands that make containers run: not while the NAS is missing."""
 
     def compose(self, *args: str, capture: bool = False, check: bool = True) -> str:
-        """Run ``docker compose …``. With ``capture`` the output is returned, else it is shown."""
+        """Run ``docker compose …``. With ``capture`` the output is returned, else it is shown
+        (or, with a ``sink``, handed to it line by line)."""
         if args and args[0] in self.STARTING:
             nas.require_mounted(nas.System(), self.home.load_state().nas)
         cmd = self.base() + list(args)
+        if self.sink is not None and not capture:
+            return self._stream(cmd, args, check)
         result = subprocess.run(
             cmd, capture_output=capture, text=True, check=False, cwd=str(self.home.path)
         )
@@ -76,6 +101,41 @@ class Docker:
                 + (f"\n{detail}" if detail else "")
             )
         return result.stdout if capture else ""
+
+    def _stream(self, cmd: List[str], args: Tuple[str, ...], check: bool) -> str:
+        """``compose`` with the output going to the sink as it comes. Compose prints plain lines
+        (``Image … Pulling``, ``Container … Started``) when it is not on a terminal, and that is
+        what the screen counts to tell how far it is."""
+        sink = self.sink
+        assert sink is not None
+        sink.begin(list(args))
+        tail: Deque[str] = deque(maxlen=8)
+        try:
+            process = subprocess.Popen(
+                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, errors="replace", cwd=str(self.home.path),
+            )  # fmt: skip
+        except OSError as error:
+            raise UserError(
+                f"`docker compose {' '.join(args)}` ließ sich nicht starten: {error}"
+            ) from None
+        assert process.stdout is not None
+        with process.stdout:
+            for raw in process.stdout:
+                for part in re.split(r"[\r\n]+", raw):
+                    text = part.rstrip()
+                    if text:
+                        tail.append(text)
+                        sink.line(text)
+        code = process.wait()
+        sink.end(code == 0)
+        if check and code != 0:
+            detail = "\n".join(tail)
+            raise UserError(
+                f"`docker compose {' '.join(args)}` ist fehlgeschlagen (Code {code})."
+                + (f"\n{detail}" if detail else "")
+            )
+        return ""
 
     def validate(self) -> Optional[str]:
         """``docker compose config`` on the generated files: None if fine, else the error."""

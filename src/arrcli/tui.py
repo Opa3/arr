@@ -28,6 +28,7 @@ from arrcli import install, monitor, prepare, vpn
 from arrcli.catalog import DEFAULT_TUNNEL, GLUETUN, PACKAGES, SERVICES, service_titles
 from arrcli.context import Context
 from arrcli.docker import Docker
+from arrcli.progress import Question, Run, Step, TuiConsole
 from arrcli.ui import Console, UserError
 
 MIN_WIDTH = 52
@@ -47,6 +48,8 @@ class Symbols:
     ok: str
     fail: str
     box: Tuple[str, str, str, str, str, str]  # top left, top right, bottom left, bottom right, -, |
+    shade: str = "░"
+    """The empty part of a progress bar."""
     open_: str = "·"  # a link that `arr connect` would still make
     by_hand: str = "✎"  # a link that stays to be done by hand
 
@@ -60,8 +63,9 @@ class Symbols:
 
 UNICODE = Symbols("●", "○", "█", "↑↓", "▼", "✓", "✗", ("┌", "┐", "└", "┘", "─", "│"))
 PLAIN = Symbols(
-    "*", "o", "#", "Pfeile", "v", "+", "x", ("+", "+", "+", "+", "-", "|"), open_="-", by_hand="~"
-)
+    "*", "o", "#", "Pfeile", "v", "+", "x", ("+", "+", "+", "+", "-", "|"),
+    shade="-", open_="-", by_hand="~",
+)  # fmt: skip
 
 
 def unicode_ok() -> bool:
@@ -92,7 +96,8 @@ STYLES = ("normal", "bold", "dim", "sel", "ok", "bad", "wait")
 
 
 class CursesScreen:
-    """The real one. Keys come back as names: ``UP``, ``ENTER``, ``ESC``, … or the character."""
+    """The real one. Keys come back as names: ``UP``, ``ENTER``, ``ESC``, ``BACKSPACE``, … or the
+    character (``" "`` for the space bar)."""
 
     def __init__(self, stdscr) -> None:
         import curses
@@ -126,7 +131,8 @@ class CursesScreen:
             curses.KEY_UP: "UP", curses.KEY_DOWN: "DOWN", curses.KEY_LEFT: "LEFT",
             curses.KEY_RIGHT: "RIGHT", curses.KEY_PPAGE: "PGUP", curses.KEY_NPAGE: "PGDN",
             curses.KEY_HOME: "HOME", curses.KEY_END: "END", curses.KEY_ENTER: "ENTER",
-            curses.KEY_RESIZE: "RESIZE",
+            curses.KEY_RESIZE: "RESIZE", curses.KEY_BACKSPACE: "BACKSPACE",
+            curses.KEY_DC: "BACKSPACE",
         }  # fmt: skip
 
     def size(self) -> Tuple[int, int]:
@@ -159,6 +165,8 @@ class CursesScreen:
             return "ENTER"
         if pressed == "\x1b":
             return "ESC"
+        if pressed in ("\x7f", "\b"):
+            return "BACKSPACE"
         return pressed
 
     def outside(self, func: Callable[[], None]) -> None:
@@ -184,6 +192,8 @@ class Job:
         self.func = func
         self.reload = reload
         """The installation changed: the list has to be read again when the job is done."""
+        self.before: Optional[List[str]] = None
+        """With ``reload``: the services there were before; a new one gets selected afterwards."""
         self.done = False
         self.ok = True
         self.text = ""
@@ -199,7 +209,30 @@ class Job:
             self.ok, self.text = False, str(error)
         except Exception as error:  # a bug must show up on screen, not kill the thread silently
             self.ok, self.text = False, f"{error.__class__.__name__}: {error}"
+        self.finished()
         self.done = True
+
+    def finished(self) -> None:
+        """The work is over (``ok`` and ``text`` say how it went); ``done`` is set right after."""
+
+    def cancel(self) -> None:
+        """The person leaves while it runs: give up whatever waits for them."""
+
+
+class Change(Job):
+    """Packages added and removed: ``arr add`` and ``arr remove`` inside the screen. ``run`` has
+    what they say, how far they are and what they ask."""
+
+    def __init__(self, label: str, func: Callable[[], str], run: Run, before: List[str]) -> None:
+        super().__init__(label, func, reload=True)
+        self.run = run
+        self.before = before
+
+    def finished(self) -> None:
+        self.run.finish(self.ok, self.text)
+
+    def cancel(self) -> None:
+        self.run.stop()
 
 
 class ViewJob(Job):
@@ -294,6 +327,29 @@ def window(index: int, count: int, height: int, top: int) -> int:
     if index >= top + height:
         top = index - height + 1
     return max(0, min(top, count - height))
+
+
+LOG_STYLES = {
+    "say": "normal", "head": "bold", "ok": "ok", "warn": "wait", "fail": "bad", "dim": "dim",
+    "docker": "dim",
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Check:
+    """One row of a list to tick."""
+
+    key: str
+    title: str
+    text: str
+    about: str = ""
+    """The line at the bottom while the row is under the cursor."""
+
+
+def wrap(text: str, width: int) -> List[str]:
+    """``text`` cut into lines of at most ``width`` characters (at least 10); never empty."""
+    size = max(10, width)
+    return [text[i : i + size] for i in range(0, len(text), size)] or [""]
 
 
 def missing_for(name: str, installed: List[str]) -> str:
@@ -561,6 +617,10 @@ class App:
             self.say(one_line(job.text), "ok" if job.ok else "bad")
             if job.reload:
                 self.reload()
+                if job.before is not None:
+                    new = [n for n in self.names if n not in job.before]
+                    if new:
+                        self.selected = new[0]
             self.monitor.refresh_soon()
 
     def run_job(self, label: str, func: Callable[[], str], reload: bool = False) -> None:
@@ -610,6 +670,7 @@ class App:
     def finish(self) -> None:
         job = self.job
         if job and not job.done:  # let the docker command end, or it is cut off half way
+            job.cancel()
             self.say(f"Warte, bis „{job.label}“ fertig ist …", "ok")
             self.draw()
             job.thread.join()
@@ -691,7 +752,7 @@ class App:
                 "Das VPN (gluetun) ist nicht eingerichtet.",
             )
             if choice == "add":
-                self.toggle_package("vpn", self.ctx.home.load_state().packages)
+                self.change_packages(["vpn"], [])
             return
         row = self.row()
         items: List[Tuple[str, str]] = []
@@ -771,8 +832,7 @@ class App:
                 text = _CONTROL.sub("", _ANSI.sub("", text.replace("\r", "\n").expandtabs(4)))
                 lines = []
                 for raw in text.splitlines():
-                    size = max(10, width - 2)
-                    lines += [raw[i : i + size] for i in range(0, len(raw), size)] or [""]
+                    lines += wrap(raw, width - 2)
                 fetched = time.monotonic()
             last = max(0, len(lines) - area)
             if follow:
@@ -880,66 +940,6 @@ class App:
         self.shell_out(lambda: cmd.cmd_connect(self.shell_ctx, args))
         self.monitor.refresh_soon()
 
-    # --- packages (4K among them) -----------------------------------------------------------------
-
-    def packages(self) -> None:
-        names = list(PACKAGES)
-        index = 0
-        top = 0
-        while True:
-            self.tick()
-            installed = self.ctx.home.load_state().packages
-            height, width = self.screen.size()
-            area = max(1, height - 5)
-            top = window(index, len(names), area, top)
-            self.screen.clear()
-            self.screen.put(0, 0, " Pakete: Enter nimmt ein Paket dazu oder weg", "bold")
-            for number, name in enumerate(names[top : top + area]):
-                package = PACKAGES[name]
-                have = name in installed
-                needs = "" if have else missing_for(name, installed)
-                services = service_titles(list(package.services))
-                text = f" [{'x' if have else ' '}] {package.title:<16} {services}"
-                if needs:
-                    text += f"   (braucht {needs})"
-                chosen = top + number == index
-                style = "sel" if chosen else ("dim" if needs else "normal")
-                self.screen.put(2 + number, 0, text.ljust(width) if chosen else text, style)
-            self.draw_bottom(height - 2, width, PACKAGES[names[index]].description)
-            hint = f" {self.sym.updown} wählen   Enter dazunehmen / wegnehmen   q zurück"
-            self.screen.put(height - 1, 0, hint, "dim")
-            self.screen.refresh()
-            pressed = self.screen.key(400)
-            if pressed in ("q", "ESC", "LEFT", "p"):
-                return
-            if pressed in ("UP", "k"):
-                index = max(0, index - 1)
-            elif pressed in ("DOWN", "j"):
-                index = min(len(names) - 1, index + 1)
-            elif pressed == "ENTER" and self.toggle_package(names[index], installed):
-                return
-
-    def toggle_package(self, name: str, installed: List[str]) -> bool:
-        """Add or remove the package with ``arr add`` / ``arr remove`` in the plain terminal (it
-        pulls images, asks things, prints what it does). ``True`` if it ran."""
-        args = argparse.Namespace(names=[name])
-        if name in installed:
-            func = cmd.cmd_remove
-        else:
-            needs = missing_for(name, installed)
-            if needs:
-                self.say(f"„{PACKAGES[name].title}“ braucht {needs}.", "bad")
-                return False
-            func = cmd.cmd_add
-        before = self.names[:]
-        self.shell_out(lambda: func(self.shell_ctx, args))
-        self.reload()
-        self.monitor.refresh_soon()
-        new = [n for n in self.names if n not in before]
-        if new:
-            self.selected = new[0]
-        return True
-
     def shell_out(self, func: Callable[[], object]) -> None:
         def run() -> None:
             try:
@@ -952,6 +952,281 @@ class App:
                 input("\nEnter drücken, um zur Übersicht zurückzukehren … ")
 
         self.screen.outside(run)
+
+    # --- packages (4K among them) -----------------------------------------------------------------
+
+    def packages(self) -> None:
+        """Mark what should be installed (space bar), apply it with Enter."""
+        installed = self.ctx.home.load_state().packages
+        items = [
+            Check(name, package.title, service_titles(list(package.services)), package.description)
+            for name, package in PACKAGES.items()
+        ]
+
+        def refuse(key: str, on: bool, chosen: List[str]) -> str:
+            if on:
+                needs = missing_for(key, chosen)
+                return f"„{PACKAGES[key].title}“ braucht {needs}." if needs else ""
+            users = [
+                PACKAGES[p].title
+                for p in chosen
+                if key in PACKAGES[p].needs_one_of
+                and not any(n in chosen for n in PACKAGES[p].needs_one_of if n != key)
+            ]
+            if users:
+                return f"{', '.join(users)} braucht {PACKAGES[key].title}. Zuerst dort abwählen."
+            return ""
+
+        def note(key: str, chosen: List[str]) -> Tuple[str, str]:
+            have, want = key in installed, key in chosen
+            if want and not have:
+                return "kommt dazu", "ok"
+            if have and not want:
+                return "wird entfernt", "wait"
+            needs = "" if have else missing_for(key, chosen)
+            return (f"(braucht {needs})", "dim") if needs else ("", "normal")
+
+        chosen = self.checklist(
+            "Pakete: Leertaste wählt an oder ab, Enter übernimmt", items, installed, refuse, note
+        )
+        if chosen is None:
+            return
+        add = [n for n in PACKAGES if n in chosen and n not in installed]
+        remove = [n for n in PACKAGES if n in installed and n not in chosen]
+        if add or remove:
+            self.change_packages(add, remove)
+        else:
+            self.say("Nichts geändert.", "ok")
+
+    def checklist(
+        self,
+        title: str,
+        items: List[Check],
+        marks: List[str],
+        refuse: Optional[Callable[[str, bool, List[str]], str]] = None,
+        note: Optional[Callable[[str, List[str]], Tuple[str, str]]] = None,
+    ) -> Optional[List[str]]:
+        """A list to tick: arrows move, the space bar ticks or unticks, Enter takes the result
+        (the keys that are ticked), Esc gives up (``None``). ``refuse(key, on, ticked)`` may say
+        why a tick is not allowed; ``note(key, ticked)`` is a word and its style behind a row."""
+        ticked = list(marks)
+        index = 0
+        top = 0
+        while True:
+            self.tick()
+            height, width = self.screen.size()
+            area = max(1, height - 5)
+            top = window(index, len(items), area, top)
+            self.screen.clear()
+            self.screen.put(0, 0, f" {title}"[:width], "bold")
+            for number, item in enumerate(items[top : top + area]):
+                extra, style = note(item.key, ticked) if note else ("", "normal")
+                text = f" [{'x' if item.key in ticked else ' '}] {item.title:<16} {item.text}"
+                if extra:
+                    text += f"   {extra}"
+                if top + number == index:
+                    self.screen.put(2 + number, 0, text.ljust(width), "sel")
+                    continue
+                self.screen.put(2 + number, 0, text, "dim" if style == "dim" else "normal")
+                if extra and style != "dim":  # the word in its own colour
+                    self.screen.put(2 + number, len(text) - len(extra), extra, style)
+            self.draw_bottom(height - 2, width, items[index].about)
+            hint = f" {self.sym.updown} wählen   Leertaste an/ab   Enter übernehmen   q zurück"
+            self.screen.put(height - 1, 0, hint, "dim")
+            self.screen.refresh()
+            pressed = self.screen.key(400)
+            if pressed in ("q", "ESC", "LEFT", "p"):
+                return None
+            if pressed in ("UP", "k"):
+                index = max(0, index - 1)
+            elif pressed in ("DOWN", "j"):
+                index = min(len(items) - 1, index + 1)
+            elif pressed == "ENTER":
+                return ticked
+            elif pressed == " ":
+                key = items[index].key
+                reason = refuse(key, key not in ticked, ticked) if refuse else ""
+                if reason:
+                    self.say(reason, "bad")
+                elif key in ticked:
+                    ticked.remove(key)
+                else:
+                    ticked.append(key)
+
+    def pick_many(self, question: Question) -> Optional[List[str]]:
+        """A question of a command in the background that wants several of a list."""
+        items = [Check(key, title, text) for key, title, text in question.options]
+        return self.checklist(question.text, items, list(question.default))
+
+    def change_packages(self, add: List[str], remove: List[str]) -> None:
+        """``arr add`` and ``arr remove`` for these packages, in the background; the screen shows
+        how far they are and asks what they ask."""
+        if self.job and not self.job.done:
+            self.say(f"Es läuft noch: {self.job.label}", "bad")
+            return
+        run = Run()
+        docker = self.ctx.docker
+        with_sink = getattr(docker, "with_sink", None)
+        ctx = Context(self.ctx.home, TuiConsole(run), with_sink(run) if with_sink else docker)
+        what = "; ".join(
+            f"{word} {', '.join(PACKAGES[n].title for n in names)}"
+            for word, names in (("dazu", add), ("weg", remove))
+            if names
+        )
+
+        def work() -> str:
+            for func, names in ((cmd.cmd_add, add), (cmd.cmd_remove, remove)):
+                if names and func(ctx, argparse.Namespace(names=names)) != 0:
+                    raise UserError("Abgebrochen.")
+            return f"Pakete angepasst: {what}."
+
+        change = Change(f"Pakete anpassen: {what}", work, run, self.names[:])
+        self.job = change
+        change.start()
+        self.watch(change)
+
+    # --- a change in the background, on screen --------------------------------------------------
+
+    def watch(self, change: Change) -> None:
+        """Show the change until it is over and the person goes back with Enter. The arrow keys
+        scroll the log; what the command asks is asked here."""
+        run = change.run
+        top, follow, typed = 0, True, ""
+        current: Optional[Question] = None
+        while True:
+            question = run.waiting()
+            if question is not current:
+                current, typed = question, ""
+            if question is not None and question.kind == "many":
+                picked = self.pick_many(question)
+                if picked is None:
+                    run.cancel(question)
+                else:
+                    run.answer(question, picked)
+                continue
+            top, last = self.draw_change(change, top, follow, typed, question)
+            pressed = self.screen.key(200)
+            if pressed is None:
+                continue
+            if pressed == "UP":
+                follow, top = False, top - 1
+            elif pressed == "DOWN":
+                top += 1
+                follow = top >= last
+            elif pressed == "PGUP":
+                follow, top = False, top - 8
+            elif pressed == "PGDN":
+                top += 8
+                follow = top >= last
+            elif pressed == "HOME":
+                follow, top = False, 0
+            elif pressed == "END":
+                follow = True
+            elif question is not None:
+                typed = self.answer(run, question, pressed, typed)
+            elif change.done and pressed in ("ENTER", "q", "Q", "ESC", "LEFT"):
+                break
+        self.tick()
+
+    @staticmethod
+    def answer(run: Run, question: Question, key: str, typed: str) -> str:
+        """One key for an open question; returns what has been typed so far."""
+        if key == "ESC":
+            run.cancel(question)
+        elif question.kind == "confirm":
+            if key in ("j", "J", "y", "Y"):
+                run.answer(question, True)
+            elif key in ("n", "N"):
+                run.answer(question, False)
+            elif key == "ENTER":
+                run.answer(question, bool(question.default))
+        elif key == "ENTER":
+            run.answer(question, typed)
+        elif key == "BACKSPACE":
+            return typed[:-1]
+        elif len(key) == 1 and key.isprintable():
+            return typed + key
+        return typed
+
+    def spinner(self) -> str:
+        return "|/-\\"[int(time.monotonic() * 6) % 4]
+
+    def log_lines(self, run: Run, width: int) -> List[Tuple[str, str]]:
+        marks = {"ok": f"{self.sym.ok} ", "warn": "! ", "fail": f"{self.sym.fail} "}
+        lines: List[Tuple[str, str]] = []
+        for kind, text in list(run.lines):
+            style = LOG_STYLES.get(kind, "normal")
+            lines += [(style, line) for line in wrap(marks.get(kind, "") + text, width - 2)]
+        return lines
+
+    def draw_change(
+        self, change: Change, top: int, follow: bool, typed: str, question: Optional[Question]
+    ) -> Tuple[int, int]:
+        """The change: title, its steps with how far they are, the log, then the question or the
+        result. Returns the first visible log line and the last one that makes sense."""
+        screen = self.screen
+        height, width = screen.size()
+        screen.clear()
+        if width < MIN_WIDTH or height < MIN_HEIGHT:
+            screen.put(0, 0, f"Fenster zu klein (mindestens {MIN_WIDTH} x {MIN_HEIGHT}).", "bad")
+            screen.refresh()
+            return top, 0
+        screen.put(0, 0, f" {change.label}"[: width - 1], "bold")
+        y = 2
+        for step in change.run.steps[-6:]:
+            self.draw_step(y, step, width)
+            y += 1
+        first = y + 1
+        area = max(1, height - 2 - first)
+        lines = self.log_lines(change.run, width)
+        last = max(0, len(lines) - area)
+        top = last if follow else max(0, min(top, last))
+        for number, (style, text) in enumerate(lines[top : top + area]):
+            screen.put(first + number, 1, text, style)
+        if not lines:
+            screen.put(first, 1, "(noch keine Meldungen)", "dim")
+        arrows = f"{self.sym.updown} blättern"
+        if question is not None:
+            if question.kind == "confirm":
+                text = f" {question.text} [{'J/n' if question.default else 'j/N'}]"
+                hint = f" j Ja   n Nein   Enter wie vorgeschlagen   Esc abbrechen   {arrows}"
+            else:
+                shown = "*" * len(typed) if question.secret else typed
+                default = question.default if question.default and not question.secret else ""
+                text = f" {question.text}{f' [{default}]' if default else ''}: {shown}_"
+                hint = f" Enter bestätigen   Esc abbrechen   {arrows}"
+            screen.put(height - 2, 0, text[-(width - 1) :], "bold")
+        elif change.done:
+            mark, style = (self.sym.ok, "ok") if change.ok else (self.sym.fail, "bad")
+            screen.put(height - 2, 1, f"{mark} {one_line(change.text)}"[: width - 2], style)
+            hint = f" Enter zurück zur Übersicht   {arrows}"
+        else:
+            step = change.run.steps[-1]
+            title = step.title if step.state == "running" else "Schließe ab"
+            screen.put(height - 2, 1, f"{self.spinner()} {title} …"[: width - 2], "wait")
+            hint = f" {arrows}   End mitlesen"
+        screen.put(height - 1, 0, hint[:width], "dim")
+        screen.refresh()
+        return top, last
+
+    def draw_step(self, y: int, step: Step, width: int) -> None:
+        mark, style = {
+            "done": (self.sym.ok, "ok"),
+            "failed": (self.sym.fail, "bad"),
+        }.get(step.state, (self.spinner(), "wait"))
+        parts: List[Tuple[str, str]] = [
+            (" ", "normal"), (mark, style), (" ", "normal"), (f"{step.title:<22}", "normal"),
+        ]  # fmt: skip
+        if step.total:
+            size = max(6, min(20, width - 40))
+            filled = round(size * step.done / step.total)
+            parts += [
+                (self.sym.bar * filled, "ok"), (self.sym.shade * (size - filled), "dim"),
+                (f"  {step.done} von {step.total}", "normal"),
+            ]  # fmt: skip
+        elif step.state == "running":
+            parts.append(("…", "dim"))
+        self.put_parts(y, parts, width)
 
 
 # --- starting it ---------------------------------------------------------------------------------

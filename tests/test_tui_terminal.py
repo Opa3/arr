@@ -10,7 +10,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
 
 import pytest
 
@@ -28,6 +27,12 @@ case "$1" in
   compose)
     [ "$2" = version ] && echo "Docker Compose version v2.40.0"
     echo "$@" >> "$FAKE_LOG"
+    case " $* " in
+      *" pull "*)
+        echo " Image lscr.io/linuxserver/sonarr:latest Pulling"
+        echo " Image lscr.io/linuxserver/sonarr:latest Pulled" ;;
+      *" up "*) echo " Container sonarr Started" ;;
+    esac
     exit 0 ;;
   info) exit 0 ;;
   ps)
@@ -69,52 +74,102 @@ def wait_for_file(path: Path, text: str, seconds: float = 10.0) -> bool:
     return False
 
 
-def test_the_screen_runs_on_a_terminal_and_stops_a_container(tmp_path: Path) -> None:
-    try:
-        curses.setupterm("xterm")
-    except curses.error:
-        pytest.skip("no terminfo entry for xterm here")
-    try:
-        master, slave = pty.openpty()
-    except OSError:
-        pytest.skip("no pseudo terminals here")
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    docker = bin_dir / "docker"
-    docker.write_text(FAKE_DOCKER, encoding="utf-8")
-    docker.chmod(0o755)
-    log = tmp_path / "docker.log"
-    home = Home(tmp_path / "arr")
-    home.save_state(State(packages=["audiobooks", "movies"]))
-    home.save_env({"PUID": "1000", "PGID": "1000", "TZ": "UTC", "MEDIA_ROOT": str(tmp_path)})
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, b"\x1e\x00\x64\x00\x00\x00\x00\x00")  # 30 x 100
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "PYTHONPATH": str(Path(__file__).resolve().parent.parent / "src"),
-        "TERM": "xterm",
-        "LC_ALL": "C.UTF-8",
-        "FAKE_LOG": str(log),
-        "ARR_HOME_FILE": str(tmp_path / "pointer"),
-    }
-    env.pop("NO_COLOR", None)
-    process: Optional[subprocess.Popen] = None
-    seen = bytearray()
-    try:
-        process = subprocess.Popen(
-            [sys.executable, "-m", "arrcli", "--home", str(home.path), "tui"],
+class Session:
+    """The screen running in a pseudo terminal against the made-up docker."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        try:
+            curses.setupterm("xterm")
+        except curses.error:
+            pytest.skip("no terminfo entry for xterm here")
+        try:
+            self.master, slave = pty.openpty()
+        except OSError:
+            pytest.skip("no pseudo terminals here")
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        docker = bin_dir / "docker"
+        docker.write_text(FAKE_DOCKER, encoding="utf-8")
+        docker.chmod(0o755)
+        self.log = tmp_path / "docker.log"
+        self.home = Home(tmp_path / "arr")
+        self.home.save_state(State(packages=["audiobooks", "movies"]))
+        self.home.save_env(
+            {"PUID": "1000", "PGID": "1000", "TZ": "UTC", "MEDIA_ROOT": str(tmp_path)}
+        )
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, b"\x1e\x00\x64\x00\x00\x00\x00\x00")  # 30 x 100
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "PYTHONPATH": str(Path(__file__).resolve().parent.parent / "src"),
+            "TERM": "xterm",
+            "LC_ALL": "C.UTF-8",
+            "FAKE_LOG": str(self.log),
+            "ARR_HOME_FILE": str(tmp_path / "pointer"),
+        }
+        env.pop("NO_COLOR", None)
+        self.seen = bytearray()
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "arrcli", "--home", str(self.home.path), "tui"],
             stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
             close_fds=True,
         )  # fmt: skip
         os.close(slave)
-        assert read_until(master, b"Diensten laufen", seen), seen.decode("utf-8", "replace")
-        assert read_until(master, b"123 MB", seen), "the RAM of Radarr never showed up"
-        os.write(master, b"s")  # the first row is Audiobookshelf, which is stopped
-        assert wait_for_file(log, "up -d audiobookshelf"), log.read_text() if log.exists() else ""
-        os.write(master, b"q")
-        assert process.wait(timeout=10) == 0, seen.decode("utf-8", "replace")
+
+    def wait_for(self, needle: bytes) -> bool:
+        return read_until(self.master, needle, self.seen)
+
+    def send(self, keys: bytes) -> None:
+        os.write(self.master, keys)
+
+    def output(self) -> str:
+        return self.seen.decode("utf-8", "replace")
+
+    def close(self) -> None:
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        os.close(self.master)
+
+
+def test_the_screen_runs_on_a_terminal_and_stops_a_container(tmp_path: Path) -> None:
+    session = Session(tmp_path)
+    try:
+        assert session.wait_for(b"Diensten laufen"), session.output()
+        assert session.wait_for(b"123 MB"), "the RAM of Radarr never showed up"
+        session.send(b"s")  # the first row is Audiobookshelf, which is stopped
+        assert wait_for_file(session.log, "up -d audiobookshelf"), (
+            session.log.read_text() if session.log.exists() else ""
+        )
+        session.send(b"q")
+        assert session.process.wait(timeout=10) == 0, session.output()
     finally:
-        if process is not None and process.poll() is None:
-            process.kill()
-            process.wait()
-        os.close(master)
+        session.close()
+
+
+def test_a_package_is_ticked_with_the_space_bar_and_added_without_leaving_the_screen(
+    tmp_path: Path,
+) -> None:
+    from arrcli.catalog import PACKAGES
+
+    session = Session(tmp_path)
+    try:
+        assert session.wait_for(b"Diensten laufen"), session.output()
+        session.send(b"p")
+        assert session.wait_for(b"Leertaste"), session.output()
+        session.send(b"j" * list(PACKAGES).index("series"))  # down to "Serien"
+        session.send(b" ")  # tick it; nothing runs yet
+        assert session.wait_for(b"kommt dazu"), session.output()
+        time.sleep(0.5)
+        assert not session.log.exists() or "pull" not in session.log.read_text()
+        session.send(b"\r")  # Enter applies it
+        assert wait_for_file(session.log, "up -d"), session.output()
+        assert "pull sonarr" in session.log.read_text()
+        assert session.wait_for(b"Pakete angepasst"), session.output()
+        session.send(b"\r")  # back to the list; the new service is there
+        assert session.wait_for(b"Sonarr"), session.output()
+        session.send(b"q")
+        assert session.process.wait(timeout=10) == 0, session.output()
+    finally:
+        session.close()
+    assert "sonarr" in (tmp_path / "arr" / "compose.yaml").read_text(encoding="utf-8")

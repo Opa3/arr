@@ -6,6 +6,15 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Neu
 
+- **Pakete in der Oberfläche**: Taste `p` zeigt die Pakete. Die **Leertaste** wählt ein Paket an
+  oder ab (dahinter steht, was sich ändert: *kommt dazu*, *wird entfernt*), **Enter** übernimmt
+  alles auf einmal, `q` verwirft. Vorher nahm Enter ein Paket sofort dazu oder weg.
+  - Die Oberfläche **bleibt** dabei, statt das Terminal an `docker compose` abzugeben: oben die
+    Schritte mit Fortschritt (*Images laden 2 von 5*, *Dienste starten 3 von 5*), darunter das Log
+    zum Blättern, am Ende bleibt das Ergebnis stehen (Enter geht zurück).
+  - Fragen von `arr` (VPN-Anbieter, Domain, Token für ghcr.io, Ja/Nein, Auswahllisten) kommen am
+    unteren Rand der Oberfläche; Esc bricht ab, Tokens erscheinen als Sterne.
+  - Ein Paket, das ein anderes braucht, lässt sich nur anwählen, wenn das andere gewählt ist.
 - **Ein NAS als Medienordner**: `arr nas` ist ein Assistent, der eine Freigabe (NFS oder SMB) auf
   dem Server einbindet, zum Beispiel unter `/srv/media`. `arr install` fragt „Liegen die Medien auf
   einem NAS?“ (ohne Frage: `--nas nfs://192.168.1.10/volume1/media` oder `--nas smb://nas/medien`,

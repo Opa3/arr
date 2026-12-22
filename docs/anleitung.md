@@ -339,7 +339,7 @@ als `http://radarr:7878` an. Die Images kommen von den Projekten selbst oder von
 
 Wer Filme und Serien in zwei Fassungen hält (eine in 1080p, eine in 4K), braucht dafür zwei Radarr
 und zwei Sonarr: jedes hat nur einen Satz Qualitätsprofile und Stammordner. `arr` nimmt sie als
-eigene Pakete dazu, mit der Oberfläche (Taste `p`) oder so:
+eigene Pakete dazu, mit der Oberfläche (Taste `p`, Leertaste, Enter) oder so:
 
 ```bash
 arr add movies4k       # Radarr 4K: :7879, Ordner /data/movies-4k, Einstellungen in config/radarr4k
@@ -481,9 +481,19 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
   die Adresse, die du von Hand eintragen würdest (`radarr:7878`, im VPN `gluetun:8081`), und bei
   Newt die Ziele für Pangolin. Pfeile blättern, `r` liest neu, `Enter` verbindet alles, was offen
   ist (`arr connect` mitten in der Oberfläche), `q` geht zurück.
-- `p` zeigt die **Pakete**: `Enter` nimmt eins dazu oder weg, auch Filme und Serien in 4K. Das ist
-  `arr add` und `arr remove` mitten in der Oberfläche: sie gibt das Terminal für die Ausgabe (und
-  Fragen wie zum VPN) frei und kommt danach mit Enter zurück.
+- `p` zeigt die **Pakete**, auch Filme und Serien in 4K. Mit der **Leertaste** wählst du ein Paket
+  an oder ab (`[x]` heißt: soll installiert sein; was sich ändert, steht dahinter: *kommt dazu*,
+  *wird entfernt*), mit **Enter** übernimmst du alles auf einmal, `q` verwirft die Auswahl. Ein
+  Paket, das ein anderes braucht (Serien in 4K braucht Serien), lässt sich erst anwählen, wenn das
+  andere gewählt ist, und umgekehrt erst abwählen, wenn nichts mehr davon abhängt.
+
+  Das Ergebnis ist `arr add` und `arr remove`, aber **die Oberfläche bleibt**: sie zeigt oben die
+  Schritte mit Fortschritt (*Images laden 2 von 5*, *Dienste starten 3 von 5*), darunter, was `arr`
+  und `docker compose` melden (mit den Pfeiltasten zum Blättern). Fragt `arr` etwas (der
+  VPN-Anbieter, eine Domain, das Token für ghcr.io), steht die Frage unten; Enter nimmt den
+  Vorschlag, bei Ja/Nein antworten `j` und `n`, Esc bricht ab. Ein Token wird als Sterne gezeigt.
+  Am Ende bleibt das Bild stehen, damit man das Ergebnis und einen Fehler lesen kann; Enter geht
+  zurück zur Liste.
 - `q` (oder Strg+C) beendet; die Dienste laufen weiter. Die Oberfläche braucht mindestens 52 Spalten
   und 10 Zeilen, und das Python-Modul `curses` (bei Debian, Ubuntu, Fedora ist es dabei). Wo es
   fehlt, geht alles auch ohne: `arr status`, `arr start` und die übrigen Befehle.
