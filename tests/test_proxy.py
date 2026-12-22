@@ -35,7 +35,7 @@ def _caddy_state(extra: List[str] = (), **kw: object) -> State:  # type: ignore[
         ("https://Media.Example.com/", "media.example.com"),
         ("http://media.example.com/some/path?x=1#top", "media.example.com"),
         ("  MEDIA.example.com.  ", "media.example.com"),
-        ("medien.münchen.de", "medien.xn--mnchen-3ya.de"),
+        ("medien.bücher.example.com", "medien.xn--bcher-kva.example.com"),
         ("home.arpa", "home.arpa"),
         ("", ""),
         ("   ", ""),

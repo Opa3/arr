@@ -147,7 +147,7 @@ def test_mount_folders_are_simple_paths() -> None:
 
 
 def test_a_plan_does_not_show_its_password() -> None:
-    plan = Plan(SMB, "nas", "medien", user="elias", password=PASSWORD)
+    plan = Plan(SMB, "nas", "medien", user="alex", password=PASSWORD)
     assert PASSWORD not in repr(plan)
     assert PASSWORD not in json.dumps(plan.state_entry())
     assert plan.source == "//nas/medien"
@@ -167,7 +167,7 @@ def test_nfs_line_waits_for_the_network_and_never_stops_the_boot() -> None:
 
 
 def test_smb_line_has_the_login_in_a_file_and_the_owner_of_the_services() -> None:
-    plan = Plan(SMB, "nas", "My Media", mount="/srv/media", user="elias", password=PASSWORD)
+    plan = Plan(SMB, "nas", "My Media", mount="/srv/media", user="alex", password=PASSWORD)
     options = nas.mount_options(plan, Path("/etc/arr/nas.credentials"), 1001, 1002)
     line = nas.fstab_line(plan, options)
     assert line.startswith(
@@ -175,7 +175,7 @@ def test_smb_line_has_the_login_in_a_file_and_the_owner_of_the_services() -> Non
     )
     for wanted in ("uid=1001", "gid=1002", "forceuid", "forcegid", "file_mode=0664", "nofail"):
         assert wanted in options
-    assert PASSWORD not in line and "elias" not in line
+    assert PASSWORD not in line and "alex" not in line
 
 
 def test_a_guest_share_has_no_credentials_file() -> None:
@@ -305,7 +305,7 @@ def test_nfs_exports_are_read_from_showmount(tmp_path: Path) -> None:
 def test_smb_shares_are_listed_with_the_password_in_the_environment(tmp_path: Path) -> None:
     fake = FakeSystem(tmp_path)
     fake.listing["smbclient"] = "Disk|medien|Filme\nDisk|IPC$|\nIPC|IPC$|x\nDisk|backup|\n"
-    assert nas.list_smb_shares(fake, "nas", "elias", PASSWORD) == ["medien", "backup"]
+    assert nas.list_smb_shares(fake, "nas", "alex", PASSWORD) == ["medien", "backup"]
     command, env = fake.calls[-1], fake.envs[-1]
     assert PASSWORD not in " ".join(command) and env is not None and env["PASSWD"] == PASSWORD
     nas.list_smb_shares(fake, "nas", "", "")
@@ -449,11 +449,11 @@ def test_smb_setup_keeps_the_password_out_of_fstab_and_off_every_command_line(
     monkeypatch.setenv("ARR_NAS_PASSWORD", PASSWORD)
     code = nascli.cmd_nas(
         ctx_for(tmp_path),
-        setup_args(nas="smb://nas/medien", mount=mount, nas_user="elias", puid=1001, pgid=1002),
+        setup_args(nas="smb://nas/medien", mount=mount, nas_user="alex", puid=1001, pgid=1002),
     )
     assert code == 0
     creds = system.credentials
-    assert creds.read_text() == f"username=elias\npassword={PASSWORD}\n"
+    assert creds.read_text() == f"username=alex\npassword={PASSWORD}\n"
     assert stat.S_IMODE(creds.stat().st_mode) == 0o600
     fstab = system.fstab.read_text()
     assert PASSWORD not in fstab and f"credentials={creds}" in fstab and "uid=1001" in fstab
@@ -466,7 +466,7 @@ def test_a_smb_login_without_a_password_needs_one(
     monkeypatch.delenv("ARR_NAS_PASSWORD", raising=False)
     with pytest.raises(UserError, match="ARR_NAS_PASSWORD"):
         nascli.cmd_nas(
-            ctx_for(tmp_path), setup_args(nas="smb://nas/m", mount=mount, nas_user="elias")
+            ctx_for(tmp_path), setup_args(nas="smb://nas/m", mount=mount, nas_user="alex")
         )
 
 
@@ -480,7 +480,7 @@ def test_a_failed_mount_changes_nothing_and_says_why(
     with pytest.raises(UserError, match="nichts geändert"):
         nascli.cmd_nas(
             ctx_for(tmp_path),
-            setup_args(nas="smb://nas/medien", mount=mount, nas_user="elias", puid=1, pgid=1),
+            setup_args(nas="smb://nas/medien", mount=mount, nas_user="alex", puid=1, pgid=1),
         )
     assert system.fstab.read_text() == OLD
     assert not system.credentials.exists()  # the login of a failed try is not kept
@@ -493,7 +493,7 @@ def test_a_failed_try_gives_the_old_login_back(
     tmp_path: Path, system: FakeSystem, mount: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ARR_NAS_PASSWORD", "old-pass")
-    args = dict(nas="smb://nas/medien", mount=mount, nas_user="elias", puid=1, pgid=1)
+    args = dict(nas="smb://nas/medien", mount=mount, nas_user="alex", puid=1, pgid=1)
     nascli.cmd_nas(ctx_for(tmp_path), setup_args(**args))
     old = system.credentials.read_text()
     system.run(["umount", mount])
@@ -511,7 +511,7 @@ def test_switching_to_a_share_without_a_login_removes_the_old_login(
     monkeypatch.setenv("ARR_NAS_PASSWORD", PASSWORD)
     nascli.cmd_nas(
         ctx_for(tmp_path),
-        setup_args(nas="smb://nas/medien", mount=mount, nas_user="elias", puid=1, pgid=1),
+        setup_args(nas="smb://nas/medien", mount=mount, nas_user="alex", puid=1, pgid=1),
     )
     assert system.credentials.exists()
     system.run(["umount", mount])
@@ -696,12 +696,12 @@ def test_the_assistant_asks_the_smb_login_and_lists_the_shares_with_it(
     tmp_path: Path, system: FakeSystem, mount: str, typed
 ) -> None:
     system.listing["smbclient"] = "Disk|medien|\nDisk|fotos|\n"
-    typed(["2", "nas", "elias", "1", mount, "j", "j"], secrets=[PASSWORD])
+    typed(["2", "nas", "alex", "1", mount, "j", "j"], secrets=[PASSWORD])
     code = nascli.cmd_nas(
         ctx_for(tmp_path, yes=False, interactive=True), setup_args(puid=1, pgid=1)
     )
     assert code == 0
-    assert system.credentials.read_text() == f"username=elias\npassword={PASSWORD}\n"
+    assert system.credentials.read_text() == f"username=alex\npassword={PASSWORD}\n"
     smb = next(c for c in system.calls if c[0] == "smbclient")
     assert PASSWORD not in " ".join(smb) and "-U" in smb
 

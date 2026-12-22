@@ -245,7 +245,7 @@ Ohne Fragen, zum Beispiel für ein Skript (das Passwort nur bei SMB, nur über d
 ```bash
 export ARR_NAS_PASSWORD='…'
 sudo -E ./install.sh -y --packages audiobooks,movies --media-dir /srv/media \
-     --nas smb://nas/medien --nas-user elias
+     --nas smb://nas/medien --nas-user alex
 # NFS: --nas nfs://192.168.1.10/volume1/media     (auch: 192.168.1.10:/volume1/media, //nas/medien)
 # weitere Mount-Optionen, zum Beispiel für ein altes NAS: --nas-options vers=2.1
 ```
