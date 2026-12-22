@@ -1192,3 +1192,75 @@ def test_starting_a_service_that_lacks_its_settings_says_what_is_missing(
     finish(app)
     assert app.message[1] == "bad" and "PANGOLIN_ENDPOINT" in app.message[0]
     assert docker.compose_calls == []
+
+
+# --- the NAS (key n) ----------------------------------------------------------------------------
+
+
+def nas_calls(monkeypatch: pytest.MonkeyPatch, code: int = 0, mounted: bool = True) -> List[str]:
+    """``arr nas`` replaced: which actions the screen runs. ``input`` answers the "Enter" after."""
+    actions: List[str] = []
+
+    def fake(ctx: Context, a) -> int:
+        actions.append(a.action)
+        return code
+
+    monkeypatch.setattr(tui.nascli, "cmd_nas", fake)
+    monkeypatch.setattr(tui.nas, "is_mounted", lambda system, mount: mounted)
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    return actions
+
+
+def share(ctx: Context, protocol: str = "nfs") -> None:
+    state = ctx.home.load_state()
+    state.nas = {"protocol": protocol, "source": "nas:/media", "mount": "/srv/media"}
+    ctx.home.save_state(state)
+
+
+def test_n_without_a_nas_offers_the_assistant(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actions = nas_calls(monkeypatch)
+    app, screen = make(installed, ["ENTER"])
+    app.handle("n")
+    assert actions == ["setup"] and screen.outside_runs == 1
+
+
+def test_n_shows_the_state_and_checks_the_share(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share(installed)
+    actions = nas_calls(monkeypatch)
+    app, screen = make(installed, ["ENTER"])
+    app.handle("n")
+    assert actions == ["status", "check"] and screen.outside_runs == 1
+
+
+def test_n_does_not_check_a_share_that_is_missing_and_offers_to_mount_it(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share(installed)
+    actions = nas_calls(monkeypatch, code=1, mounted=False)
+    app, _screen = make(installed, ["ENTER", "2"])
+    app.handle("n")
+    app.handle("n")
+    assert actions == ["status", "mount"]
+
+
+def test_n_cannot_mount_what_the_host_mounts(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    share(installed, "extern")
+    actions = nas_calls(monkeypatch, mounted=False)
+    app, _screen = make(installed, ["2"])
+    app.handle("n")
+    assert actions == ["setup"]
+
+
+def test_n_can_be_left_without_doing_anything(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actions = nas_calls(monkeypatch)
+    app, screen = make(installed, ["ESC"])
+    app.handle("n")
+    assert actions == [] and screen.outside_runs == 0
