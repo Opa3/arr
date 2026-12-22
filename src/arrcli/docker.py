@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
+from arrcli import nas
 from arrcli.compose import PROJECT
 from arrcli.config import Home
 from arrcli.ui import UserError
@@ -57,8 +58,13 @@ class Docker:
             cmd += ["-f", str(self.home.custom_file)]
         return cmd
 
+    STARTING = ("up", "start", "restart", "create", "run")
+    """The compose commands that make containers run: not while the NAS is missing."""
+
     def compose(self, *args: str, capture: bool = False, check: bool = True) -> str:
         """Run ``docker compose …``. With ``capture`` the output is returned, else it is shown."""
+        if args and args[0] in self.STARTING:
+            nas.require_mounted(nas.System(), self.home.load_state().nas)
         cmd = self.base() + list(args)
         result = subprocess.run(
             cmd, capture_output=capture, text=True, check=False, cwd=str(self.home.path)

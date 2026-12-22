@@ -1460,7 +1460,9 @@ def test_install_asks_for_the_folders_and_suggests_best_practice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
     arr_dir, media = tmp_path / "chosen-arr", tmp_path / "chosen-media"
-    asked = interactive(["n", str(arr_dir), str(media), "", "j"])  # VPN? Folders. Domain? Confirm.
+    asked = interactive(
+        ["n", str(arr_dir), "n", str(media), "", "j"]
+    )  # VPN? arr. NAS? Media. Domain? Confirm.
     code = main(["install", "--packages", "audiobooks,audioarr", "--no-start", *COMMON])
     assert code == 0
     out = capsys.readouterr().out
@@ -1479,14 +1481,14 @@ def test_install_warns_about_little_room(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:  # fmt: skip
     monkeypatch.setattr("arrcli.commands._free_space", lambda path: 2 * 1000**3)
-    interactive(["n", str(tmp_path / "a"), str(tmp_path / "m"), "", "j"])
+    interactive(["n", str(tmp_path / "a"), "n", str(tmp_path / "m"), "", "j"])
     assert main(["install", "--packages", "audiobooks,audioarr", "--no-start", *COMMON]) == 0
     out = capsys.readouterr().out
     assert out.count("Das ist wenig") == 2 and "2.0 GB" in out
 
 
 def test_install_can_be_cancelled_at_the_summary(tmp_path: Path, calls: Calls, interactive) -> None:
-    interactive(["n", str(tmp_path / "a"), str(tmp_path / "m"), "", "n"])
+    interactive(["n", str(tmp_path / "a"), "n", str(tmp_path / "m"), "", "n"])
     assert main(["install", "--packages", "audiobooks,audioarr", "--no-start", *COMMON]) == 1
     assert not (tmp_path / "a" / "arr.json").exists()
     assert not Home.pointer_file().exists()
@@ -1503,7 +1505,7 @@ def test_install_rejects_a_relative_folder(
 def test_install_with_a_given_home_does_not_ask_for_it(
     home: Path, tmp_path: Path, calls: Calls, interactive
 ) -> None:
-    asked = interactive(["n", str(tmp_path / "media"), "", "j"])
+    asked = interactive(["n", "n", str(tmp_path / "media"), "", "j"])  # VPN? NAS? Media. Domain?
     code = run(home, "install", "--packages", "audiobooks,audioarr", "--no-start", *COMMON)
     assert code == 0
     assert not any("Ordner für arr" in prompt for prompt in asked.prompts)
