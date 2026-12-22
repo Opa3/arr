@@ -4,10 +4,9 @@
 braucht: die Dienste laufen als Docker-Container, die Dateien dafür schreibt `arr` selbst, und ein
 Befehl startet, stoppt und aktualisiert alles. Das Vorbild ist [YAMS](https://yams.media).
 
-**AudioARR und Filmarr** sind zwei eigene Apps des Autors, deren Images privat sind. Sie sind
-Pakete für sich (`audioarr`, `filmarr`): wer Zugang zu den Images hat, nimmt sie dazu, und `arr`
-trägt ihnen dann die API-Keys der anderen Dienste ein, ohne dass du sie abtippst. Alles andere in
-dieser Anleitung gilt ohne sie.
+**AudioARR und Filmarr** sind zwei eigene Apps des Autors. Sie sind Pakete für sich (`audioarr`,
+`filmarr`): wer sie will, nimmt sie dazu, und `arr` trägt ihnen dann die API-Keys der anderen
+Dienste ein, ohne dass du sie abtippst. Alles andere in dieser Anleitung gilt ohne sie.
 
 Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetzungen),
 [Installieren](#2-installieren) (dort auch: [Medien auf einem NAS](#die-medien-liegen-auf-einem-nas)),
@@ -43,25 +42,13 @@ Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetz
   dabei). Fehlen sie, installiert `install.sh` sie mit `apt`, `dnf`, `pacman` oder `zypper`.
   Ist der `python3` des Systems zu alt, nimmt es ein neueres daneben (`python3.11` zum Beispiel).
   `arr` braucht sonst nichts: keine Pakete aus dem Netz, keine virtuelle Umgebung.
-- **Nur für die Pakete `audioarr` und `filmarr`**: eine Anmeldung bei `ghcr.io`, denn die beiden
-  Images liegen in einer privaten Registry. Ein GitHub-Token mit dem Recht `read:packages` reicht
-  ([Token anlegen](https://github.com/settings/tokens)). `arr install` fragt danach, wenn die
-  Anmeldung fehlt: nach dem GitHub-Namen und dem Token (die Eingabe bleibt unsichtbar), und ruft
-  damit `docker login` auf. Das Token geht über die Standardeingabe an Docker, steht nie in einer
-  Befehlszeile und wird von `arr` nicht gespeichert (Docker legt die Anmeldung selbst ab). Ohne
-  Terminal gibst du beides als Umgebungsvariable mit: `ARR_GHCR_USER` und `ARR_GHCR_TOKEN`. Von
-  Hand geht es auch:
-  ```bash
-  echo "$GITHUB_TOKEN" | docker login ghcr.io -u <GitHub-Name> --password-stdin
-  ```
 - Ein Ordner für die Medien, der groß genug ist. Vorschlag: `/srv/media`. Downloads und Bibliothek
   liegen darin auf **einem** Dateisystem, damit Hardlinks beim Import funktionieren und nichts
   doppelt Platz braucht.
 
 ## 2. Installieren
 
-**Ein Befehl.** Sobald das Repository öffentlich ist, ist es dieser (auf dem Server, als Benutzer
-mit `sudo`):
+**Ein Befehl** (auf dem Server, als Benutzer mit `sudo`; ein Konto oder Token braucht es nicht):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash
@@ -79,11 +66,9 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli
 sudo /opt/arr-cli/install.sh
 ```
 
-Liegt `arr` bei dir in einem privaten Repository (ein eigener Fork), holt `get.sh` es mit einem
-GitHub-Token mit Leserecht in `GITHUB_TOKEN` (oder fragt danach, wenn ein Terminal da ist; die
-Eingabe bleibt unsichtbar), und `ARR_REPO` nennt die Adresse. Das Token geht nur über die Umgebung
-an `git`, nie in eine Befehlszeile und nie in `.git/config`. `arr self-update` nutzt
-`GITHUB_TOKEN` genauso.
+Nur wer `arr` aus einer eigenen privaten Kopie holt, braucht etwas dazu: `ARR_REPO` nennt die
+Adresse, und ein Token mit Leserecht steht in `GITHUB_TOKEN`. Es geht über die Umgebung an `git`,
+nie in eine Befehlszeile und nie in `.git/config`. `arr self-update` nutzt `GITHUB_TOKEN` genauso.
 
 `install.sh` prüft Python und Docker (und installiert, was fehlt, siehe
 [Voraussetzungen](#1-voraussetzungen)), legt den Befehl `arr` an (`/usr/local/bin/arr`, zeigt auf den
@@ -291,8 +276,8 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `series` | Sonarr, Jellyfin, Bazarr, Prowlarr, qBittorrent | alles rund um Serien |
 | `movies4k` | Radarr 4K | ein zweites Radarr nur für 4K, neben dem normalen; braucht `movies`, siehe [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k) |
 | `series4k` | Sonarr 4K | ein zweites Sonarr nur für 4K; braucht `series` |
-| `audioarr` | AudioARR | eigene App des Autors, **privates Image** (`ghcr.io`-Anmeldung nötig); braucht `audiobooks` |
-| `filmarr` | Filmarr | eigene App des Autors, **privates Image**; braucht `movies` oder `series` |
+| `audioarr` | AudioARR | eigene App des Autors; braucht `audiobooks` |
+| `filmarr` | Filmarr | eigene App des Autors; braucht `movies` oder `series` |
 | `requests` | Seerr | Anfragen von Leuten; braucht `movies` oder `series` |
 | `usenet` | SABnzbd | zweiter Weg zum Laden, neben Torrents |
 | `vpn` | gluetun | schickt Dienste durchs VPN: Vorgabe qBittorrent, Prowlarr und Mousehole, auf Wunsch jeder einzelne oder alle, siehe [VPN](#5-vpn-und-myanonamouse) |
@@ -334,7 +319,7 @@ Mit einer Domain kommen die Namen dazu (`jellyfin.media.example.com`, siehe
 Alle Container hängen in einem Docker-Netz `arr_network` (Vorgabe `172.29.60.0/24`, in `.env`
 unter `ARR_SUBNET` änderbar) und sind dort unter ihrem Namen erreichbar: AudioARR spricht Radarr
 als `http://radarr:7878` an. Die Images kommen von den Projekten selbst oder von LinuxServer.io
-(`:latest`); AudioARR und Filmarr (privat) von `ghcr.io/opa3/…` in der Version aus `.env`.
+(`:latest`); AudioARR und Filmarr von `ghcr.io/opa3/…` in der Version aus `.env`.
 
 ### Radarr und Sonarr für 4K
 
@@ -495,8 +480,8 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
   Das Ergebnis ist `arr add` und `arr remove`, aber **die Oberfläche bleibt**: sie zeigt oben die
   Schritte mit Fortschritt (*Images laden 2 von 5*, *Dienste starten 3 von 5*), darunter, was `arr`
   und `docker compose` melden (mit den Pfeiltasten zum Blättern). Fragt `arr` etwas (der
-  VPN-Anbieter, eine Domain, das Token für ghcr.io), steht die Frage unten; Enter nimmt den
-  Vorschlag, bei Ja/Nein antworten `j` und `n`, Esc bricht ab. Ein Token wird als Sterne gezeigt.
+  VPN-Anbieter, eine Domain, ein Zugangsschlüssel), steht die Frage unten; Enter nimmt den
+  Vorschlag, bei Ja/Nein antworten `j` und `n`, Esc bricht ab. Geheimnisse erscheinen als Sterne.
   Am Ende bleibt das Bild stehen, damit man das Ergebnis und einen Fehler lesen kann; Enter geht
   zurück zur Liste.
 - `q` (oder Strg+C) beendet; die Dienste laufen weiter. Die Oberfläche braucht mindestens 52 Spalten
@@ -997,7 +982,7 @@ arr update --audioarr 0.14.0 --filmarr 0.5.0
 Jellyfins Zwischenspeicher in ein `.tar.gz` (nur für den Besitzer lesbar: **es enthält Passwörter
 und API-Keys**) und startet wieder. `--hot` sichert, ohne zu stoppen. Die Medien sichert das nicht.
 
-**arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`; liegt es in einem privaten Fork, gibst du `GITHUB_TOKEN` mit, siehe [Installieren](#2-installieren)), oder mit `get.sh` noch einmal. Die neue Version schreibt
+**arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`), oder mit `get.sh` noch einmal. Die neue Version schreibt
 `compose.yaml` beim nächsten Lauf neu; deine `.env` und `compose.custom.yaml` bleiben.
 
 ## 11. arr neben YAMS oder mit einem vorhandenen System
@@ -1032,7 +1017,7 @@ YAMS und sichert vorher beides.
 | Caddy bekommt kein Zertifikat (`arr logs caddy`: „challenge failed“, „no valid A records“) | der Name zeigt nicht auf den Server (`arr proxy check`) oder die Ports 80 und 443 kommen aus dem Internet nicht an (Router, Firewall, Anbieter, der 80 sperrt). Let's Encrypt begrenzt Fehlversuche, nach einigen Fehlern erst die Ursache beheben. Im reinen Heimnetz: `arr proxy set --tls internal`. |
 | Der Browser warnt vor dem Zertifikat | bei `--tls internal` normal: das Stammzertifikat aus `config/caddy/data/caddy/pki/authorities/local/root.crt` auf dem Gerät installieren. |
 | Die Seite lädt über den Namen, aber die App zeigt falsche Adressen oder meldet „Bad Gateway“ | die App läuft noch nicht (`arr status`), oder sie braucht die neue Adresse bei sich: Jellyfin „Bekannte Proxys“, Seerr Anwendungs-URL, Keycloak-Rückkehr-Adresse, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy). |
-| AudioARR oder Filmarr lassen sich nicht laden (`denied`, `unauthorized`) | bei `ghcr.io` anmelden (Abschnitt 1). |
+| AudioARR oder Filmarr lassen sich nicht laden (`denied`, `unauthorized`) | eine Anmeldung ist nicht nötig; meist liegt noch eine alte, abgelaufene auf dem Server: `docker logout ghcr.io`, dann `arr start`. Hilft das nicht, ist das Image (noch) nicht öffentlich: mit Zugang `docker login ghcr.io`. |
 | „Im Log von audioarr steht kein setup code“ | der Container läuft noch nicht oder das Log ist schon lang. `docker logs audioarr \| grep 'setup code'`; sonst den Admin in der Weboberfläche anlegen, einen API-Key erzeugen und `arr connect --audioarr-key …`. |
 | „… hat schon einen Admin, und arr kennt keinen gültigen API-Key“ | Admin hast du selbst angelegt: in der App unter Einstellungen → Anmeldung → „API-Key erzeugen“ und mit `--audioarr-key` oder `ARR_AUDIOARR_KEY` (`--filmarr-key` …) übergeben. Hat `arr` den Admin angelegt, macht `arr connect --rotate-keys` einen neuen Key. |
 | Verbindung eingetragen, aber der Test meldet „Hostname verification failed“ (SABnzbd) | SABnzbd kennt den Namen `sabnzbd` nicht. `arr connect` trägt ihn in `host_whitelist` ein; sonst von Hand: SABnzbd → Config → Special → `host_whitelist`. |
@@ -1054,7 +1039,7 @@ YAMS und sichert vorher beides.
 | Pangolin zeigt eine Ressource, aber die Seite lädt nicht | der Dienst ist für Newt nicht freigegeben (`arr newt status` zeigt, was Newt erreicht), oder in Pangolin steht der Port von der Serverseite statt des Ports im Container (Zeile aus `arr newt status` nehmen). |
 | Autoheal startet nichts neu, obwohl ein Dienst hängt | Autoheal sieht nur Container mit Healthcheck. `docker inspect --format '{{.State.Health.Status}}' NAME` zeigt, ob der Container einen hat; ohne Healthcheck bleibt er unberührt. |
 | Dockhand, qui oder Homarr lassen jeden herein | beim ersten Öffnen ist die Anmeldung aus, bis das erste Konto angelegt ist. Sofort anlegen und den Port nicht ins Netz stellen. |
-| `arr self-update` scheitert beim Holen | ist `arr` bei dir ein privater Fork: `GITHUB_TOKEN` (Leserecht) in der Umgebung, oder `get.sh` noch einmal ausführen. Sonst: Netz und lokale Änderungen im Ordner von `arr` prüfen. |
+| `arr self-update` scheitert beim Holen | Netz und lokale Änderungen im Ordner von `arr` prüfen. Nur bei einer eigenen privaten Kopie: `GITHUB_TOKEN` (Leserecht) in der Umgebung. |
 | „Das NAS ließ sich nicht einbinden“ | die Meldung darunter nennt die wahrscheinliche Ursache. Bei NFS meist: die Adresse des Servers ist am NAS nicht zugelassen („access denied by server“) oder der Pfad stimmt nicht (`showmount -e <NAS>` zeigt die Pfade); bei SMB: Benutzer oder Passwort, oder die SMB-Version (`--nas-options vers=3.0`, bei alten Geräten `vers=2.1`). |
 | „Das NAS ist nicht eingebunden … Die Dienste würden sonst in einen leeren Ordner schreiben“ | der Medienordner fehlt (NAS aus beim Hochfahren, Netz weg). `sudo arr nas mount`, danach `arr restart`. `arr nas status` zeigt, was fehlt. |
 | Nach einem Neustart läuft nichts, `systemctl status docker` meldet „dependency failed“ | Docker wartet auf das NAS (der Vorschlag des Assistenten) und es kam nicht. `sudo arr nas mount` bindet ein und startet Docker. Soll Docker nicht mehr warten: `arr nas setup --nas-docker-wait no` mit denselben Angaben noch einmal. |

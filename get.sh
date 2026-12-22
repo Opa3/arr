@@ -8,10 +8,10 @@
 #
 #   curl -fsSL .../get.sh | sudo bash -s -- --packages audiobooks,movies -y
 #
-# If the repository is private (your own fork, say), GitHub wants a token with read access. Give it as
-# GITHUB_TOKEN (or ARR_GITHUB_TOKEN) in the environment, or let this script ask for it. The
-# token is handed to git through the environment, never put on a command line and never stored
-# in the checkout (`.git/config` keeps the plain URL).
+# arr is public: no account and no token is needed. Only for a private copy of your own (ARR_REPO),
+# give a token with read access as GITHUB_TOKEN (or ARR_GITHUB_TOKEN) in the environment. It is
+# handed to git through the environment, never put on a command line and never stored in the
+# checkout (`.git/config` keeps the plain URL).
 #
 # Variables: ARR_DIR (default /opt/arr-cli), ARR_REPO (default https://github.com/Opa3/arr.git),
 # ARR_BRANCH (default main).
@@ -74,18 +74,20 @@ if [ ! -d "$DEST/.git" ] && [ -e "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)
   die "$DEST gibt es schon und es ist kein arr-Ordner. Anderen Ort wählen: ARR_DIR=/pfad"
 fi
 
-if ! fetch 2>/dev/null; then
-  # Most likely a private repository: ask once for a token, then try again.
-  if [ -z "$TOKEN" ] && [ "$HAVE_TTY" -eq 1 ]; then
-    say "Das Repository ist nicht ohne Anmeldung erreichbar (privat?)."
-    say "Gebraucht wird ein GitHub-Token mit Lese-Recht auf $REPO (Eingabe bleibt unsichtbar)."
-    read -r -s -p "GitHub-Token: " TOKEN </dev/tty
-    printf '\n'
+if ! fetch; then
+  # git has said above what went wrong.
+  hint="Netz prüfen"
+  manual="git clone $REPO $DEST"
+  if [ -d "$DEST/.git" ]; then
+    hint="Netz und eigene Änderungen in $DEST prüfen"
+    manual="git -C $DEST pull"
   fi
-  if [ -z "$TOKEN" ]; then
-    die "arr lässt sich nicht holen. Ist das Repository privat, dann GITHUB_TOKEN setzen (siehe Kopf von get.sh) oder von Hand: git clone $REPO $DEST"
+  if [ -n "$TOKEN" ]; then
+    hint="$hint. Der gesetzte GITHUB_TOKEN wurde mitgeschickt: ist er ungültig, hilft unset"
+  else
+    hint="$hint (eine Anmeldung braucht nur eine eigene private Kopie: GITHUB_TOKEN)"
   fi
-  fetch || die "arr lässt sich nicht holen (Token ohne Lese-Recht auf das Repository, kein Netz oder Git älter als 2.31?)."
+  die "arr lässt sich nicht holen. $hint. Von Hand: $manual"
 fi
 
 [ -f "$DEST/install.sh" ] || die "$DEST/install.sh fehlt, der Ordner ist kein arr."
