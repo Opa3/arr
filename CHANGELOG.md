@@ -4,6 +4,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+## [0.3.0] - 2026-12-22
+
+Neue Installationen starten mit AudioARR 0.15.0 und Filmarr 0.6.0.
+
 ### Neu
 
 - **Pakete in der Oberfläche**: Taste `p` zeigt die Pakete. Die **Leertaste** wählt ein Paket an
