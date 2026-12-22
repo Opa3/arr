@@ -10,10 +10,10 @@ Läuft auf Linux mit Python 3.9 oder neuer; fehlt Docker, installiert `install.s
 Ubuntu, Raspberry Pi OS, Fedora, RHEL, CentOS, Rocky, AlmaLinux, Arch Linux und openSUSE (und was
 darauf aufbaut). Die Oberfläche und die Anleitung sind auf Deutsch.
 
-**AudioARR und Filmarr** sind zwei eigene Apps des Autors für Hörbücher, Filme und Serien. Ihre
-Images sind privat. Wer Zugang hat, wählt die Pakete `audioarr` und `filmarr`; `arr` trägt dann
-auch die API-Keys der anderen Dienste dort ein. Alles andere funktioniert ohne sie und ohne
-Anmeldung.
+**AudioARR und Filmarr** sind zwei eigene Apps des Autors für Hörbücher, Filme und Serien. Wer sie
+haben will, wählt die Pakete `audioarr` und `filmarr`; `arr` trägt dann auch die API-Keys der
+anderen Dienste dort ein. Alles andere funktioniert ohne sie. Ein Konto oder ein Token braucht es
+für nichts davon.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash   # ein Befehl
@@ -43,8 +43,8 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `movies4k` | Radarr 4K: ein zweites Radarr nur für 4K (braucht `movies`) |
 | `series4k` | Sonarr 4K: ein zweites Sonarr nur für 4K (braucht `series`) |
 | `requests` | Seerr (braucht `movies` oder `series`) |
-| `audioarr` | AudioARR (privates Image; braucht `audiobooks`) |
-| `filmarr` | Filmarr (privates Image; braucht `movies` oder `series`) |
+| `audioarr` | AudioARR (braucht `audiobooks`) |
+| `filmarr` | Filmarr (braucht `movies` oder `series`) |
 | `usenet` | SABnzbd |
 | `vpn` | gluetun: qBittorrent, Prowlarr und Mousehole laufen im VPN; welche Dienste noch (bis hin zu allen), wählst du bei der Installation oder mit `arr vpn` und `v` in der Oberfläche |
 | `mam` | Mousehole: hält die Adresse bei MyAnonamouse aktuell (braucht `audiobooks`) |

@@ -208,7 +208,8 @@ Eine Verbindung heißt „`source` wird in `target` eingetragen“ (`Link` in `c
 Gebaut und getestet ist gegen Nachbauten und `docker compose config`. Noch nicht an einem echten
 Server probiert (Probebetrieb):
 
-- das Starten der echten Container und die Anmeldung bei `ghcr.io`
+- das Starten der echten Container und das Laden der Images von AudioARR und Filmarr ohne
+  Anmeldung (geht erst, wenn die Pakete auf `ghcr.io` öffentlich sind)
 - das NAS: ein echtes Einbinden per NFS und SMB (`mount.nfs`, `mount.cifs`) an einem echten NAS, die
   Meldungen, auf die `explain_mount_error` zielt (aus den Handbüchern und Beispielen, nicht an
   Geräten geprüft), die Auflistung der Freigaben mit `showmount` und `smbclient`, Hardlinks und
@@ -235,8 +236,9 @@ Server probiert (Probebetrieb):
   erreichbar ist (Firewall von gluetun), ist nicht probiert; ebenso `caddy reload` im laufenden
   Container und die Hinweise für Jellyfin und Seerr (aus der Dokumentation, nicht aus einem Lauf)
 - `get.sh` gegen das echte GitHub (die Tests laufen gegen ein lokales Repository und einen
-  nachgebauten `git`), und die Abfrage des Tokens im Terminal
-- `docker login ghcr.io` aus `arr install` mit einem echten Token
+  nachgebauten `git`)
+- die Meldung von `ghcr.io`, wenn es ein Image verweigert: `arr` erkennt sie an „denied“,
+  „unauthorized“ oder „authentication“ in der Ausgabe von `docker manifest inspect`
 - die Merkdatei `/etc/arr/home` auf einem echten System (nicht schreibbar, anderer Benutzer)
 - SearXNG mit eingebetteter Konfiguration (`configs:` braucht Docker Compose ab 2.23.1)
 - die Oberfläche gegen ein echtes Docker: sie lief nur in einem Pseudo-Terminal (und in `tmux`)

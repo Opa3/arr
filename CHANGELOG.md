@@ -12,8 +12,8 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   - Die Oberfläche **bleibt** dabei, statt das Terminal an `docker compose` abzugeben: oben die
     Schritte mit Fortschritt (*Images laden 2 von 5*, *Dienste starten 3 von 5*), darunter das Log
     zum Blättern, am Ende bleibt das Ergebnis stehen (Enter geht zurück).
-  - Fragen von `arr` (VPN-Anbieter, Domain, Token für ghcr.io, Ja/Nein, Auswahllisten) kommen am
-    unteren Rand der Oberfläche; Esc bricht ab, Tokens erscheinen als Sterne.
+  - Fragen von `arr` (VPN-Anbieter, Domain, Ja/Nein, Auswahllisten) kommen am unteren Rand der
+    Oberfläche; Esc bricht ab, Geheimnisse erscheinen als Sterne.
   - Ein Paket, das ein anderes braucht, lässt sich nur anwählen, wenn das andere gewählt ist.
 - **Ein NAS als Medienordner**: `arr nas` ist ein Assistent, der eine Freigabe (NFS oder SMB) auf
   dem Server einbindet, zum Beispiel unter `/srv/media`. `arr install` fragt „Liegen die Medien auf
@@ -112,6 +112,16 @@ Bazarr und Seerr und mit Attrappen getestet, nicht gegen echte Dienste (`docs/en
 Noch an keinem echten NAS probiert: geprüft sind Adressen, fstab-Block, die Befehle in ihrer
 Reihenfolge (mit einem nachgebauten Rechner), ein echtes `mount -T` mit `tmpfs` als Ersatz und die
 Zeilen mit `systemd-fstab-generator` (`docs/entwicklung.md`).
+
+### Geändert
+
+- **AudioARR und Filmarr brauchen keine Anmeldung mehr.** `arr` fragt nicht mehr nach einem
+  GitHub-Namen und Token, `ARR_GHCR_USER` und `ARR_GHCR_TOKEN` werden nicht mehr gelesen.
+  Verweigert `ghcr.io` ein Image trotzdem, sagt `arr`, was hilft. Wer früher angemeldet war,
+  entfernt die alte Anmeldung mit `docker logout ghcr.io` (läuft ihr Token ab, lehnt `ghcr.io`
+  sonst auch öffentliche Images ab); den Token kann man danach bei GitHub löschen.
+- `get.sh` fragt nicht mehr nach einem GitHub-Token. Eine eigene private Kopie geht weiter über
+  `GITHUB_TOKEN`.
 
 ## [0.2.0] - 2026-12-17
 

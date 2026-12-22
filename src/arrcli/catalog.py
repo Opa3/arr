@@ -92,8 +92,6 @@ class Service:
     port (a second Radarr and the first, SearXNG and SABnzbd). 0: the same as ``port``."""
     tunnel_env: Tuple[Tuple[str, str], ...] = ()
     """Environment that moves the service to ``tunnel_port`` (only while it is in the tunnel)."""
-    private_image: bool = False
-    """The image sits in a private registry: ``docker login ghcr.io`` is needed once."""
     config_file: str = ""
     """File in the config folder that holds the API key (read by ``arr connect``)."""
     public: bool = False
@@ -130,7 +128,6 @@ SERVICES: Dict[str, Service] = {
             "ghcr.io/opa3/audioarr:${AUDIOARR_VERSION}",
             port=8585,
             media=True,
-            private_image=True,
             public=True,
             auto_update=False,
         ),
@@ -140,7 +137,6 @@ SERVICES: Dict[str, Service] = {
             "Schaltzentrale für Filme und Serien vor Radarr, Sonarr, Seerr und Jellyfin",
             "ghcr.io/opa3/filmarr:${FILMARR_VERSION}",
             port=8586,
-            private_image=True,
             public=True,
             auto_update=False,
         ),
@@ -506,7 +502,7 @@ PACKAGES: Dict[str, Package] = {
         Package(
             "audioarr",
             "AudioARR",
-            "AudioARR, die App für Hörbücher (privates Image; braucht Hörbücher)",
+            "AudioARR, die App für Hörbücher (braucht Hörbücher)",
             ("audioarr",),
             needs_one_of=("audiobooks",),
             kind="extra",
@@ -514,7 +510,7 @@ PACKAGES: Dict[str, Package] = {
         Package(
             "filmarr",
             "Filmarr",
-            "Filmarr, die App für Filme und Serien (privates Image; braucht Filme oder Serien)",
+            "Filmarr, die App für Filme und Serien (braucht Filme oder Serien)",
             ("filmarr",),
             needs_one_of=("movies", "series"),
             kind="extra",
