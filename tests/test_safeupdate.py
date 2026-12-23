@@ -389,6 +389,17 @@ def test_nothing_to_put_right(ctx: Context, world: World) -> None:
     assert recover(ctx) is None
 
 
+@pytest.mark.parametrize("step", ["check", "pull"])
+def test_cut_off_while_the_old_version_still_ran(
+    ctx: Context, world: World, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """The app shows "running" until somebody says otherwise."""
+    cut_at(ctx, world, monkeypatch, step)
+    job = recover(ctx)
+    assert job and (job.state, job.code) == ("failed", "interrupted")
+    assert world.done == [] and world.up_with == "0.16.0" and nothing_left(ctx.home)
+
+
 @pytest.mark.parametrize("step", ["backup", "start"])
 def test_cut_off_before_the_new_version(
     ctx: Context, world: World, monkeypatch: pytest.MonkeyPatch, step: str

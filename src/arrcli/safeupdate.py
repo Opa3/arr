@@ -4,8 +4,8 @@
 copied, and the new version starts. If it does not get well, the copy goes back into its place and
 the old version runs again. Only the one app stops; everything else keeps running.
 
-What is under way is written down in ``updater/journal.json`` before the app stops, so an update
-that was cut off (a power cut, ``docker`` gone) is put right by the next run (``recover``).
+What is under way is written down in ``updater/journal.json``, so an update that was cut off (a
+power cut, ``docker`` gone) is put right by the next run (``recover``).
 
 The same way is taken by ``arr update audioarr`` on the server and by the button in the app
 (``updater.py``).
@@ -14,6 +14,7 @@ The same way is taken by ``arr update audioarr`` on the server and by the button
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -221,16 +222,18 @@ def journal_file(home: Home) -> Path:
     return folder(home) / "journal.json"
 
 
-def _write_journal(home: Home, job: Job, backup: str) -> None:
+def _write_journal(home: Home, job: Job, backup: Optional[str]) -> None:
+    """``backup``: ``None`` while the app still runs, empty once it is to stop, then the copy of
+    its settings."""
     text = json.dumps({"job": asdict(job), "backup": backup}, indent=2)
     envfile.write(journal_file(home), text + "\n")
 
 
-def _read_journal(home: Home) -> Optional[Tuple[Job, str]]:
+def _read_journal(home: Home) -> Optional[Tuple[Job, Optional[str]]]:
     try:
         raw = json.loads(journal_file(home).read_text(encoding="utf-8"))
         known = {k: v for k, v in raw["job"].items() if k in Job.__dataclass_fields__}
-        return Job(**known), str(raw["backup"])
+        return Job(**known), None if raw["backup"] is None else str(raw["backup"])
     except FileNotFoundError:
         return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -249,15 +252,21 @@ def update(
     """Bring one app to ``wanted`` (empty: the newest release). Never raises for what can go wrong
     on the way: the result says it. The caller holds ``alone`` and has called ``recover``."""
     job = Job(app=name, new=wanted, id=request, started_at=now())
-    report(job)
+    why = None
     try:
+        _write_journal(ctx.home, job, None)
+        report(job)
         image = _check(ctx, job)
         _next(job, "pull", report)
         _pull(ctx, job, image)
-    except Stop as why:
-        return finish(job, "failed", report, why)
+    except Stop as stop:
+        why = stop
     except (OSError, UserError) as error:
-        return finish(job, "failed", report, Stop("pull_failed", str(error)))
+        full = isinstance(error, OSError) and error.errno == errno.ENOSPC
+        why = Stop("no_space" if full else "pull_failed", str(error))
+    if why:
+        journal_file(ctx.home).unlink(missing_ok=True)
+        return finish(job, "failed", report, why)
     return _switch(ctx, job, report)
 
 
@@ -493,6 +502,9 @@ def recover(ctx: Context, report: Report = _quiet) -> Optional[Job]:
         return None
     job, backup = found
     why = Stop("interrupted")
+    if backup is None:  # nothing had stopped yet
+        journal_file(home).unlink()
+        return finish(job, "failed", report, why)
     if not backup:
         return _undo_backup(ctx, job, report, why)
     if summary(home).get(job.app) == job.new:
