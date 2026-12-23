@@ -5,12 +5,55 @@ einstellungen.md), not what the apps' code happens to do today."""
 from __future__ import annotations
 
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlparse
 
+from arrcli.config import Home
+
 Reply = Tuple[int, Any, Dict[str, str]]
+
+# --- docker compose ------------------------------------------------------------------------------
+
+_NAMED = ("create", "exec", "kill", "logs", "pull", "restart", "rm", "run", "start", "stop", "up")
+_WITH_VALUE = ("--tail", "--format", "--status", "--timeout", "-t")
+
+
+def compose_services(home: Home) -> List[str]:
+    """The services in ``compose.yaml`` and ``compose.custom.yaml``."""
+    names = home.custom_services()
+    inside = False
+    for line in home.compose_file.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith((" ", "#")):
+            inside = line.split("#", 1)[0].strip() == "services:"
+        elif inside and re.fullmatch(r"  [\w.-]+:", line):
+            names.append(line.strip()[:-1])
+    return names
+
+
+def unknown_services(home: Home, args: Sequence[str]) -> List[str]:
+    """The names in a ``docker compose`` call that no compose file has: docker compose refuses
+    them before it even talks to the daemon ("no such service")."""
+    if not args or args[0] not in _NAMED or not home.compose_file.exists():
+        return []
+    names: List[str] = []
+    skip = False
+    for arg in args[1:]:
+        if skip:
+            skip = False
+        elif arg in _WITH_VALUE:
+            skip = True
+        elif not arg.startswith("-"):
+            names.append(arg)
+            if args[0] in ("exec", "run"):  # the rest is the command in the container
+                break
+    known = compose_services(home)
+    return [name for name in names if name not in known]
+
+
+# --- the apps and services, over HTTP -----------------------------------------------------------
 
 
 class FakeServer:
@@ -254,6 +297,8 @@ class FakeServarr(FakeServer):
     def __init__(self, kind: str, api_key: str) -> None:
         super().__init__()
         self.kind, self.api_key = kind, api_key
+        self.sabnzbd: Optional[FakeSabnzbd] = None
+        """The SABnzbd that a download client is tested against (its category must exist)."""
         self.version = "v1" if kind == "prowlarr" else "v3"
         self.schemas = servarr_schemas(kind)
         self.items: Dict[str, List[Dict[str, Any]]] = {
@@ -282,9 +327,86 @@ class FakeServarr(FakeServer):
                   "severity": "error"}],
                 {},
             )  # fmt: skip
+        if resource == "downloadclient" and body.get("implementation") == "Sabnzbd":
+            values = {f["name"]: f.get("value") for f in body["fields"]}
+            category = values.get("movieCategory") or values.get("tvCategory")
+            if self.sabnzbd is not None and category not in self.sabnzbd.categories:
+                return (
+                    400,
+                    [{"propertyName": "Category", "errorMessage": "Category does not exist",
+                      "severity": "error"}],
+                    {},
+                )  # fmt: skip
         row = {"id": len(self.items[resource]) + 1, **body}
         self.items[resource].append(row)
         return 201, row, {}
+
+
+class FakeSabnzbd(FakeServer):
+    """SABnzbd's API, as far as arr uses it: ``mode=get_config`` and ``set_config`` for the
+    ``misc`` section and the categories. A refused value is no error: the answer shows the value
+    that is still in force."""
+
+    def __init__(self, api_key: str) -> None:
+        super().__init__()
+        self.api_key = api_key
+        self.misc: Dict[str, Any] = {
+            "download_dir": "Downloads/incomplete",
+            "complete_dir": "Downloads/complete",
+            "host_whitelist": ["f00dcafe1234"],
+        }
+        self.categories: Dict[str, Dict[str, Any]] = {
+            name: {"name": name, "dir": "", "pp": "", "script": "Default", "priority": -100}
+            for name in ("*", "movies", "tv", "audio", "software")
+        }
+        self.queue_busy = False
+        """With downloads in the queue the temporary folder cannot change."""
+
+    def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
+        query = {k: v[0] for k, v in parse_qs(urlparse(path).query).items()}
+        if urlparse(path).path != "/api" or query.get("output") != "json":
+            return 404, {"detail": "not found"}, {}
+        if query.get("apikey") != self.api_key:
+            return 200, {"status": False, "error": "API Key Incorrect"}, {}
+        section, keyword = query.get("section", ""), query.get("keyword", "")
+        if query["mode"] == "set_config":
+            if section == "categories":
+                name = keyword.lower()
+                self.categories.setdefault(name, {"name": name})["dir"] = query.get("dir", "")
+            elif keyword == "download_dir" and self.queue_busy:
+                pass
+            elif keyword == "host_whitelist":
+                self.misc[keyword] = query["value"].split(",")
+            else:
+                self.misc[keyword] = query["value"]
+        if section == "categories":
+            found = [self.categories[k] for k in self.categories if not keyword or k == keyword]
+            return 200, {"config": {"categories": found}}, {}
+        return 200, {"config": {"misc": {keyword: self.misc.get(keyword)}}}, {}
+
+
+class FakeQbittorrent(FakeServer):
+    """qBittorrent's login and preferences. From 5.2 on it answers a login with 204 (or 401);
+    before that with 200 and "Ok." (or "Fails.")."""
+
+    def __init__(self, temporary: str = "Tmp-Pass-123", old: bool = False) -> None:
+        super().__init__()
+        self.temporary, self.old = temporary, old
+        self.preferences: Dict[str, Any] = {}
+
+    def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
+        route = urlparse(path).path
+        if route == "/api/v2/auth/login":
+            if (body.get("username"), body.get("password")) == ("admin", self.temporary):
+                cookie = {"Set-Cookie": "QBT_SID_8081=abc; Path=/"}
+                return (200, "Ok.", cookie) if self.old else (204, None, cookie)
+            return (200, "Fails.", {}) if self.old else (401, None, {})
+        if "QBT_SID_8081=abc" not in headers.get("Cookie", ""):
+            return 403, None, {}
+        if route == "/api/v2/app/setPreferences":
+            self.preferences.update(json.loads(body["json"]))
+            return (200, None, {}) if self.old else (204, None, {})
+        return 404, None, {}
 
 
 class FakeBazarr(FakeServer):

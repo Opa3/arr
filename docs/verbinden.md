@@ -37,7 +37,7 @@ ab. Gibt es zu einer Auswahl keine Verbindung, sagt es das.
 | Verbindung | Was `arr` einträgt |
 |---|---|
 | Stammordner in Radarr, Sonarr (auch 4K) | `/data/movies`, `/data/tv`, `/data/movies-4k`, `/data/tv-4k` – nur, wenn der Dienst noch keinen Stammordner hat |
-| qBittorrent, SABnzbd in Radarr, Sonarr | Download-Client mit Adresse und Zugang, Kategorie `radarr`, `tv-sonarr`, `radarr4k`, `sonarr4k` |
+| qBittorrent, SABnzbd in Radarr, Sonarr | Download-Client mit Adresse und Zugang, Kategorie `radarr`, `tv-sonarr`, `radarr4k`, `sonarr4k`. Fehlt die Kategorie in SABnzbd, legt `arr` sie dort an |
 | Radarr, Sonarr in Prowlarr | als Anwendung mit Adresse und Schlüssel, Indexer werden vollständig weitergegeben |
 | FlareSolverr in Prowlarr | als Indexer-Proxy mit dem Tag `flaresolverr`; nur Indexer mit diesem Tag gehen darüber |
 | Radarr, Sonarr in Bazarr | Anbindung eingeschaltet, mit Adresse und Schlüssel |
@@ -173,6 +173,12 @@ schon eingerichtet (kein vorläufiges Passwort mehr im Log), gibst du ihn selbst
 sprechen es als `sabnzbd` an, also trägt `arr connect` bei einer Installation von `arr` diesen Namen
 in die `host_whitelist` ein. Klappt das nicht, steht im Ergebnis, wo du es
 von Hand einträgst.
+
+Von sich aus lädt SABnzbd in seinen eigenen Konfigurationsordner, den die anderen Dienste nicht
+sehen. Bei einer Installation von `arr` stellt `arr connect` deshalb die Ordner auf
+`/data/downloads/usenet/incomplete` und `/data/downloads/usenet/complete`. Ordner, die du selbst
+gewählt hast, bleiben. Mit Downloads in der Warteschlange nimmt SABnzbd den ersten Ordner nicht an;
+dann, wenn sie leer ist, noch einmal `arr connect sabnzbd`.
 
 ## Ein vorhandenes System verbinden (zum Beispiel YAMS)
 
