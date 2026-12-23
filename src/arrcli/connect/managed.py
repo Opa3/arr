@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 from urllib.parse import quote
 
 from arrcli.http import Http, HttpError
@@ -56,8 +56,9 @@ class Sabnzbd:
     """Its settings over the API (``mode=get_config`` and ``set_config``). ``set_config`` answers
     with the value that is now in force, not with an error when it refused the new one."""
 
-    def __init__(self, url: str, api_key: str) -> None:
-        self.http = Http(url, secrets=[api_key, quote(api_key, safe="")])
+    def __init__(self, url: str, api_key: str, secrets: Sequence[str] = ()) -> None:
+        hidden = [api_key, *secrets]
+        self.http = Http(url, secrets=[*hidden, *(quote(s, safe="") for s in hidden)])
         self.key = api_key
 
     def _call(self, mode: str, section: str, **values: str) -> Dict[str, Any]:

@@ -64,6 +64,9 @@ class Options:
     into: List[str] = field(default_factory=list)
     """Only links that enter something *into* these services (with ``names``: only those
     names, entered into these)."""
+    logins: bool = False
+    """Set a login where a service lets everybody in (``logins.py``). Only for an installation by
+    arr: in a system that somebody else set up it is not arr's business."""
 
     def wants(self, source: str, target: str) -> bool:
         """Is the link "``source`` is entered into ``target``" chosen? ``source`` is empty for
@@ -124,6 +127,11 @@ class SecretStore:
         data = self._load()
         data[name] = {**data.get(name, {}), **values}
         self._save(data)
+
+    def drop(self, name: str) -> None:
+        data = self._load()
+        if data.pop(name, None) is not None:
+            self._save(data)
 
 
 # --- addresses -----------------------------------------------------------------------------
@@ -468,7 +476,7 @@ def run(
 
     from arrcli.connect import links  # links.py needs this module: import it late
 
-    links.run(options, found, report)
+    links.run(options, found, report, store)
 
     apps: Dict[str, App] = {}
     https: Dict[str, Http] = {}

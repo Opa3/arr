@@ -1690,7 +1690,7 @@ def test_packages_without_the_apps_do_not_touch_their_images(
 def test_connect_with_nothing_that_belongs_together_says_there_is_nothing_to_do(
     home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert install(home, tmp_path, "audiobooks") == 0
+    assert install(home, tmp_path, "watchtower") == 0
     capsys.readouterr()
     assert run(home, "connect") == 0
     assert "nichts zu verbinden" in capsys.readouterr().out

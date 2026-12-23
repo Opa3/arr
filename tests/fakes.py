@@ -292,7 +292,8 @@ def servarr_schemas(kind: str) -> Dict[str, List[Dict[str, Any]]]:
 
 class FakeServarr(FakeServer):
     """Radarr, Sonarr or Prowlarr: the lists behind ``/api/v3`` (``/api/v1``), their schema, the
-    connection test that makes a ``POST`` fail when ``reachable`` is off."""
+    connection test that makes a ``POST`` fail when ``reachable`` is off, and ``config/host``: a
+    fresh one lets everybody in (``authenticationMethod`` is ``none``)."""
 
     def __init__(self, kind: str, api_key: str) -> None:
         super().__init__()
@@ -306,6 +307,31 @@ class FakeServarr(FakeServer):
             "tag": [],
         }  # fmt: skip
         self.reachable = True
+        self.host: Dict[str, Any] = {
+            "id": 1, "port": 7878, "authenticationMethod": "none",
+            "authenticationRequired": "enabled", "username": "", "password": "",
+            "passwordConfirmation": "",
+        }  # fmt: skip
+        self.passwords: List[str] = []
+        """Those that were set, in this order (the service only shows a hash)."""
+
+    def _host(self, method: str, rest: List[str], body: Any) -> Reply:
+        """The settings of the server itself. With a login it wants a user and a password."""
+        if method == "GET" and not rest:
+            return 200, self.host, {}
+        if method != "PUT" or rest != [str(self.host["id"])]:
+            return 405, None, {}
+        if body["authenticationMethod"] in ("basic", "forms"):
+            for name in ("username", "password"):
+                if not body.get(name):
+                    return 400, [{"errorMessage": f"'{name}' must not be empty."}], {}
+            if body["password"] != self.host["password"]:
+                if body["passwordConfirmation"] != body["password"]:
+                    return 400, [{"errorMessage": "Must match Password"}], {}
+                self.passwords.append(body["password"])
+        self.host = {**body, "password": "a-hash" if body["password"] else ""}
+        self.host["passwordConfirmation"] = ""
+        return 202, self.host, {}
 
     def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
         if headers.get("X-Api-Key") != self.api_key:
@@ -313,6 +339,8 @@ class FakeServarr(FakeServer):
         parts = urlparse(path).path.strip("/").split("/")  # api <version> <resource> [schema]
         if len(parts) < 3 or parts[:2] != ["api", self.version]:
             return 404, {"detail": "not found"}, {}
+        if parts[2:4] == ["config", "host"]:
+            return self._host(method, parts[4:], body)
         resource = parts[2]
         if resource not in self.items:
             return 404, {"detail": "not found"}, {}
@@ -345,7 +373,7 @@ class FakeServarr(FakeServer):
 class FakeSabnzbd(FakeServer):
     """SABnzbd's API, as far as arr uses it: ``mode=get_config`` and ``set_config`` for the
     ``misc`` section and the categories. A refused value is no error: the answer shows the value
-    that is still in force."""
+    that is still in force. A password is only shown as stars."""
 
     def __init__(self, api_key: str) -> None:
         super().__init__()
@@ -354,6 +382,8 @@ class FakeSabnzbd(FakeServer):
             "download_dir": "Downloads/incomplete",
             "complete_dir": "Downloads/complete",
             "host_whitelist": ["f00dcafe1234"],
+            "username": "",
+            "password": "",
         }
         self.categories: Dict[str, Dict[str, Any]] = {
             name: {"name": name, "dir": "", "pp": "", "script": "Default", "priority": -100}
@@ -382,7 +412,10 @@ class FakeSabnzbd(FakeServer):
         if section == "categories":
             found = [self.categories[k] for k in self.categories if not keyword or k == keyword]
             return 200, {"config": {"categories": found}}, {}
-        return 200, {"config": {"misc": {keyword: self.misc.get(keyword)}}}, {}
+        value = self.misc.get(keyword)
+        if keyword == "password" and value:
+            value = "*" * 10
+        return 200, {"config": {"misc": {keyword: value}}}, {}
 
 
 class FakeQbittorrent(FakeServer):
@@ -417,6 +450,7 @@ class FakeBazarr(FakeServer):
         super().__init__()
         self.api_key = api_key
         self.settings: Dict[str, Dict[str, Any]] = {
+            "auth": {"type": None, "username": "", "password": "", "apikey": api_key},
             "general": {"use_radarr": False, "use_sonarr": False},
             "radarr": {"ip": "127.0.0.1", "port": 7878, "apikey": ""},
             "sonarr": {"ip": "127.0.0.1", "port": 8989, "apikey": ""},

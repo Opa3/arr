@@ -6,6 +6,11 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Neu
 
+- **Anmeldungen für die Verwaltungswerkzeuge**: Radarr, Sonarr, Prowlarr, Bazarr und SABnzbd ließen
+  bis dahin jeden im Netz hinein. `arr connect` (und damit jede neue Installation) richtet dort den
+  Benutzer „arr“ mit einem zufälligen Passwort ein, wo es noch keine Anmeldung gibt; `arr credentials`
+  zeigt die Passwörter. Eigene Anmeldungen bleiben. Vorhandene Installationen: einmal `arr connect`
+  laufen lassen.
 - **Einstellbar, wer der Reverse Proxy ist**: Caddy von `arr`, ein eigener Proxy unter seiner
   **IP-Adresse**, **nur Newt** (Pangolin) oder keiner. AudioARR und Filmarr glauben danach nur noch
   diesem Proxy, wer der Besucher ist und dass er über HTTPS kam (`X-Forwarded-For`,
@@ -20,6 +25,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Geändert
 
+- `arr install` wartet vor dem Verbinden, bis die Dienste antworten, statt fest 15 Sekunden.
 - Das Docker-Netz von Newt heißt `arr_newt` statt `arr_edge` und hat einen festen Adressbereich
   (`ARR_NEWT_SUBNET`). Der Wechsel passiert beim nächsten `arr update`; das alte, leere Netz bleibt
   liegen: `docker network rm arr_edge`. Läuft Newt schon, danach einmal `arr proxy set --mode newt`,

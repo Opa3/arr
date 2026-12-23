@@ -34,6 +34,7 @@ src/arrcli/
   connect/apps.py        AudioARR und Filmarr: Ersteinrichtung, API-Key
   connect/wire.py        in die Apps eintragen, die Apps verknüpfen; Optionen, Bericht, Adressen
   connect/links.py       die Verbindungen der Dienste untereinander (Tabelle und Handler)
+  connect/logins.py      eine Anmeldung einrichten, wo ein Dienst jeden hineinlässt
   connect/servarr.py     Radarr, Sonarr, Prowlarr: Einträge anlegen über das Schema des Dienstes
   connect/overview.py    `arr connect --list` und die Ansicht der Oberfläche: Stand und Adressen
   connect/managed.py     qBittorrent-Zugang; Hostliste, Ordner und Kategorien von SABnzbd

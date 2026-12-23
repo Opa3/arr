@@ -36,6 +36,7 @@ ab. Gibt es zu einer Auswahl keine Verbindung, sagt es das.
 
 | Verbindung | Was `arr` einträgt |
 |---|---|
+| Anmeldung in Radarr, Sonarr (auch 4K), Prowlarr, Bazarr, SABnzbd | Benutzer „arr“ mit einem zufälligen Passwort (`arr credentials`) – nur bei einer Installation von `arr` und nur, wo es noch keine Anmeldung gibt |
 | Stammordner in Radarr, Sonarr (auch 4K) | `/data/movies`, `/data/tv`, `/data/movies-4k`, `/data/tv-4k` – nur, wenn der Dienst noch keinen Stammordner hat |
 | qBittorrent, SABnzbd in Radarr, Sonarr | Download-Client mit Adresse und Zugang, Kategorie `radarr`, `tv-sonarr`, `radarr4k`, `sonarr4k`. Fehlt die Kategorie in SABnzbd, legt `arr` sie dort an |
 | Radarr, Sonarr in Prowlarr | als Anwendung mit Adresse und Schlüssel, Indexer werden vollständig weitergegeben |
@@ -168,6 +169,11 @@ setzt den Download-Ordner auf `/data/downloads/torrents` und speichert den Zugan
 schon eingerichtet (kein vorläufiges Passwort mehr im Log), gibst du ihn selbst:
 `--qbittorrent-user` und `--qbittorrent-password` (oder `ARR_QBITTORRENT_USER` und
 `ARR_QBITTORRENT_PASSWORD`).
+
+Die Anmeldungen von Radarr, Sonarr, Prowlarr, Bazarr und SABnzbd richtet `arr connect` ebenfalls ein,
+wo noch jeder im Netz hineinkommt, siehe
+[Die Anmeldungen der Verwaltungswerkzeuge](anleitung.md#die-anmeldungen-der-verwaltungswerkzeuge). In
+einem vorhandenen System, das `arr` nicht eingerichtet hat (`--config-root`), lässt es sie in Ruhe.
 
 **SABnzbd** antwortet auf Namen, die es nicht kennt, mit „Hostname verification failed“. Die Apps
 sprechen es als `sabnzbd` an, also trägt `arr connect` bei einer Installation von `arr` diesen Namen

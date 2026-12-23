@@ -83,11 +83,23 @@ class Http:
         except ValueError:
             return raw.decode("utf-8", "replace")
 
+    def answers(self) -> bool:
+        """Is somebody there who speaks HTTP, whatever they say? (A published port of Docker takes
+        connections before the service in the container listens.)"""
+        try:
+            self.get("/")
+        except HttpError as error:
+            return error.status != 0
+        return True
+
     def get(self, path: str, **kw: Any) -> Any:
         return self.request("GET", path, **kw)
 
     def post(self, path: str, body: Any = None, **kw: Any) -> Any:
         return self.request("POST", path, body=body, **kw)
+
+    def put(self, path: str, body: Any = None, **kw: Any) -> Any:
+        return self.request("PUT", path, body=body, **kw)
 
     def patch(self, path: str, body: Any = None, **kw: Any) -> Any:
         return self.request("PATCH", path, body=body, **kw)

@@ -29,7 +29,8 @@ from arrcli.catalog import (
     service_titles,
 )
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
-from arrcli.connect import links, overview, wire
+from arrcli.connect import links, logins, overview, wire
+from arrcli.connect.keys import discover
 from arrcli.connect.managed import (
     SAB_COMPLETE,
     SAB_INCOMPLETE,
@@ -39,6 +40,7 @@ from arrcli.connect.managed import (
 )
 from arrcli.context import Context
 from arrcli.docker import Docker
+from arrcli.http import Http
 from arrcli.ui import UserError
 
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
@@ -330,18 +332,38 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     late = install.wait_for_containers(ctx, state.services())
     if late:
         c.warn(f"Noch nicht gestartet: {', '.join(late)}. `arr status` und `arr logs <Dienst>`.")
+    report: Optional[wire.Report] = None
     if not a.no_connect and _connectable(state):
         c.head("Dienste verbinden")
-        time.sleep(15)  # the services write their config files and keys right after the start
-        _connect_managed(ctx, state, env, argparse.Namespace(**_connect_defaults()))
-    _final(ctx, state, env)
+        everything = argparse.Namespace(**_connect_defaults())
+        _wait_for_services(_managed_setup(ctx, state, env, everything, save=False)[0])
+        report = _connect(ctx, state, env, everything)[1]
+        if report is not None:
+            _report(ctx, report)
+    _final(ctx, state, env, report)
     return 0
 
 
 def _connectable(state: State) -> bool:
-    """Are there two services that ``arr connect`` can enter into one another?"""
-    options = wire.Options(config_root=Path("."), installed=state.services())
+    """Is there something for ``arr connect`` to do: two services that belong together, or one
+    that needs a login?"""
+    options = wire.Options(config_root=Path("."), installed=state.services(), logins=True)
     return any(link.kind != "manual" for link in links.selected(options))
+
+
+def _wait_for_services(options: wire.Options, tries: int = 25) -> None:
+    """Right after the first start the services write their config files and keys, and answer a
+    moment later. Wait for those that need nobody for it. One that takes longer is left out this
+    time, and the next ``arr connect`` does it."""
+    ready = (*logins.SERVICES_WITH_LOGIN, "qbittorrent", "audioarr", "filmarr")
+    names = [n for n in ready if n in options.installed]
+    for _ in range(tries):
+        time.sleep(3)
+        found = discover(options.config_root, names, options.dirs)  # those that have a key file
+        if all(item.ok for item in found.values()) and all(
+            Http(_own_address(options, n), timeout=5).answers() for n in names
+        ):
+            return
 
 
 def notes_4k(services: List[str]) -> List[str]:
@@ -434,7 +456,19 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
     return notes
 
 
-def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
+def _without_login(state: State, report: Optional[wire.Report]) -> List[str]:
+    """The services that ``arr connect`` did not give a login (all of them if it did not run)."""
+    safe = [
+        line.link[1]
+        for line in (report.lines if report else [])
+        if line.link and line.link[2] == links.LOGIN and line.state in ("done", "already")
+    ]
+    return [n for n in logins.SERVICES_WITH_LOGIN if n in state.services() and n not in safe]
+
+
+def _final(
+    ctx: Context, state: State, env: Dict[str, str], report: Optional[wire.Report] = None
+) -> None:
     c = ctx.console
     ip = prepare.host_ip()
     c.head("Fertig. So erreichst du alles")
@@ -450,6 +484,12 @@ def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
     c.say("Was von Hand bleibt (Einzelheiten: docs/anleitung.md, „Nach der Installation“):")
     services = state.services()
     todo = []
+    unlocked = _without_login(state, report)
+    if unlocked:
+        todo.append(
+            f"{service_titles(unlocked)}: `arr connect` richtet dort eine Anmeldung ein, wo noch "
+            "keine ist; bis dahin kommt jeder im Netz hinein"
+        )
     first_open = [SERVICES[n].title for n in ("jellyfin", "audiobookshelf") if n in services]
     if first_open:
         todo.append(
@@ -778,7 +818,14 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     in_tunnel = [n for n in added if n in state.tunnelled()]
     if in_tunnel:
         c.say(f"Läuft im VPN: {service_titles(in_tunnel)} (erreichbar als gluetun:<Port>)")
-    c.ok("Eingerichtet und gestartet. `arr connect` verbindet die Dienste miteinander.")
+    c.ok(
+        "Eingerichtet und gestartet. `arr connect` verbindet die Dienste miteinander"
+        + (
+            " und richtet eine Anmeldung ein, wo noch keine ist."
+            if set(added) & set(logins.SERVICES_WITH_LOGIN)
+            else "."
+        )
+    )
     for note in notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
         c.say(f"  - {note}")
     return 0
@@ -1080,6 +1127,7 @@ def _managed_setup(
             config_root=config_root,
             installed=state.services(),
             tunnelled=state.tunnelled(),
+            logins=True,
         ),
     )
     for app in ("audioarr", "filmarr"):  # how the other app reaches it
@@ -1093,18 +1141,27 @@ def _managed_setup(
     return options, store
 
 
-def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
+def _connect(
+    ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace
+) -> Tuple[wire.Options, Optional[wire.Report]]:
+    """Everything that ``arr connect`` does in an installation by arr. No report: there is nothing
+    to do for this choice."""
     options, store = _managed_setup(ctx, state, env, a)
-    chosen = links.selected(options)
-    if not chosen:
+    names = links.involved(options)
+    if not names:
+        return options, None
+    if "qbittorrent" in names and not options.qbittorrent_password and not options.dry_run:
+        _bootstrap_qbittorrent(ctx, state, options, store)
+    if "sabnzbd" in names and not options.dry_run:
+        _prepare_sabnzbd(ctx, state, options)
+    return options, wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
+
+
+def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
+    options, report = _connect(ctx, state, env, a)
+    if report is None:
         ctx.console.say(NOTHING_TO_CONNECT if not options.filtered else NOTHING_CHOSEN)
         return 0
-    sources = {link.source for link in chosen}
-    if "qbittorrent" in sources and not options.qbittorrent_password and not options.dry_run:
-        _bootstrap_qbittorrent(ctx, state, options, store)
-    if "sabnzbd" in sources and not options.dry_run:
-        _prepare_sabnzbd(ctx, state, options)
-    report = wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
     return _finish(ctx, options, report, a)
 
 
@@ -1149,8 +1206,6 @@ def _finish(ctx: Context, options: wire.Options, report: wire.Report, a: argpars
 
 
 def _found(options: wire.Options) -> Dict[str, Any]:
-    from arrcli.connect.keys import discover
-
     names = [n for n in options.installed if n not in ("audioarr", "filmarr")]
     return discover(options.config_root, names, options.dirs)
 
@@ -1207,6 +1262,9 @@ def _wanted_apps(services: List[str], a: argparse.Namespace, adopt: bool = False
 
 def _own_address(options: wire.Options, name: str) -> str:
     """How arr itself reaches a service of its own installation: the port on this server."""
+    apps = {"audioarr": options.audioarr_url, "filmarr": options.filmarr_url}
+    if name in apps:
+        return apps[name]
     return options.reach.get(name, f"http://127.0.0.1:{SERVICES[name].published_port}")
 
 
@@ -1232,8 +1290,6 @@ def _bootstrap_qbittorrent(
 def _prepare_sabnzbd(ctx: Context, state: State, options: wire.Options) -> None:
     """SABnzbd must know the names the other containers call it by, and download into the media
     folder: by itself it uses its config folder, which Radarr, Sonarr and AudioARR do not see."""
-    from arrcli.connect.keys import discover
-
     c = ctx.console
     found = discover(options.config_root, ["sabnzbd"], options.dirs).get("sabnzbd")
     if not found or not found.ok:

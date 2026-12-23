@@ -753,12 +753,14 @@ Jeder Dienst bekommt `<dienst>.<domain>`: bei `media.example.com` also `jellyfin
 
 **Angeboten wird nur, was für Leute gedacht ist**: Jellyfin, Seerr, Audiobookshelf, AudioARR und
 Filmarr. **Radarr, Sonarr, Prowlarr, Bazarr, qBittorrent, SABnzbd und Mousehole bleiben draußen**,
-mit Absicht: Das sind Verwaltungswerkzeuge, und viele lassen Zugriffe aus dem „lokalen Netz“ ohne
-Anmeldung zu. Über den Proxy kommt aber jeder Besucher aus dem lokalen Netz des Servers an, wer die
-Adresse kennt, wäre also ohne Anmeldung drin. Willst du so einen Dienst trotzdem von außen haben,
-sagst du es ausdrücklich (`arr proxy add radarr`, `arr` fragt nach und warnt) und schaltest dort
-zuerst die Anmeldung für alle ein (in Radarr und Sonarr: Settings → General → Authentication
-Required: „Enabled“). Besser: nicht freigeben und per VPN (WireGuard) ins Heimnetz gehen.
+mit Absicht: Das sind Verwaltungswerkzeuge, und viele lassen sich so einstellen, dass sie Zugriffe
+aus dem „lokalen Netz“ ohne Anmeldung zulassen. Über den Proxy kommt aber jeder Besucher aus dem
+lokalen Netz des Servers an, wer die Adresse kennt, wäre also ohne Anmeldung drin. Willst du so einen
+Dienst trotzdem von außen haben, sagst du es ausdrücklich (`arr proxy add radarr`, `arr` fragt nach
+und warnt) und siehst dort zuerst nach, dass die Anmeldung für alle gilt (in Radarr, Sonarr und
+Prowlarr: Settings → General → Authentication Required: „Enabled“, so ist es
+[nach `arr connect`](#die-anmeldungen-der-verwaltungswerkzeuge)). Besser: nicht freigeben und per VPN
+(WireGuard) ins Heimnetz gehen.
 
 Kommt später ein Dienst für Leute dazu (`arr add requests`), wird er mit angeboten.
 
@@ -945,9 +947,27 @@ Nicht probiert gegen ein echtes Pangolin: die Verbindung selbst, `cap_drop: ALL`
 `arr` richtet die Dienste ein und **verbindet sie**: `arr connect` trägt Download-Clients,
 Prowlarr, Bazarr, Seerr und FlareSolverr in Radarr, Sonarr und einander ein und, wenn sie dabei
 sind, alle in AudioARR und Filmarr (siehe [verbinden.md](verbinden.md)). Was in den Diensten selbst
-zu entscheiden ist (Benutzer, Indexer, Bibliotheken, Qualitätsprofile), macht es nicht für dich. In
-dieser Reihenfolge geht es am glattesten (die Schritte zu AudioARR und Filmarr sind nur für die, die
-sie installiert haben):
+zu entscheiden ist (Benutzer, Indexer, Bibliotheken, Qualitätsprofile), macht es nicht für dich.
+
+### Die Anmeldungen der Verwaltungswerkzeuge
+
+Radarr, Sonarr, Prowlarr, Bazarr und SABnzbd lassen von sich aus **jeden im Netz** auf ihre Seite,
+und dort steht auch ihr API-Key. `arr connect` richtet deshalb in jedem von ihnen eine Anmeldung ein,
+wenn dort noch keine ist: Benutzer **„arr“**, ein eigenes zufälliges Passwort pro Dienst. Bei der
+Installation passiert das von selbst, `arr credentials` zeigt die Passwörter.
+
+- Eine Anmeldung, die du selbst eingestellt hast, bleibt, wie sie ist.
+- Benutzer und Passwort kannst du im Dienst jederzeit ändern. `arr` und die anderen Dienste brauchen
+  sie nicht, sie arbeiten mit dem API-Key; nur zeigt `arr credentials` dann noch das alte Passwort.
+- Schaltest du die Anmeldung wieder aus, sagt `arr connect` es dir, richtet sie aber nicht von sich
+  aus neu ein. Das geht mit `arr connect radarr --force`.
+- Bei einer Installation, die es schon gab, bevor `arr` das konnte, und nach `arr add` richtet sie der
+  nächste `arr connect` ein.
+
+### Die Schritte
+
+In dieser Reihenfolge geht es am glattesten (die Schritte zu AudioARR und Filmarr sind nur für die,
+die sie installiert haben):
 
 1. **Audiobookshelf** (`:13378`): beim ersten Öffnen das Root-Konto anlegen, eine Bibliothek vom Typ
    „Hörbücher“ mit dem Ordner `/data/books` erstellen, dann einen API-Schlüssel des Admin-Kontos holen
@@ -962,8 +982,8 @@ sie installiert haben):
    In Radarr und Sonarr trägt `arr connect` es als Download-Client ein, mit den Kategorien `radarr`
    und `tv-sonarr` (4K: `radarr4k`, `sonarr4k`). AudioARR nimmt die Kategorie `audioarr`; die
    Kategorien nicht mischen. Mit `usenet` macht `arr connect` dasselbe für **SABnzbd** (`:8080`):
-   es lädt nach `/data/downloads/usenet/…` und bekommt die Kategorien; du gehst nur den Assistenten
-   von SABnzbd durch und trägst deinen Usenet-Server ein.
+   es lädt nach `/data/downloads/usenet/…` und bekommt die Kategorien; du meldest dich nur an
+   (`arr credentials`), gehst den Assistenten von SABnzbd durch und trägst deinen Usenet-Server ein.
 4. **Radarr, Sonarr**: die Stammordner `/data/movies` und `/data/tv` (4K: `/data/movies-4k`,
    `/data/tv-4k`) trägt `arr connect` ein, wenn noch keiner da ist. Das **Qualitätsprofil** stellst
    du selbst ein, siehe auch [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k).
