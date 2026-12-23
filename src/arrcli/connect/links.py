@@ -597,6 +597,8 @@ def manual_lines(net: Net, link: Link) -> List[str]:
 
 
 def manual(net: Net, link: Link) -> None:
+    if link.target == "seerr" and net.item("seerr").ok:  # its key counts once it is set up
+        return net.say(link, "already", "ist eingerichtet.")
     lines = manual_lines(net, link)
     net.report.add("skip", "\n".join(lines), link.ident, "manual")
 

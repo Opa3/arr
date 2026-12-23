@@ -25,6 +25,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Geändert
 
+- **Jellyfin, Audiobookshelf und Seerr** sind unter ihrer Domain erst erreichbar, wenn sie
+  eingerichtet sind: wer sie zuerst öffnet, wird dort Admin. Caddy von `arr` hält ihre Namen bis dahin
+  zu, `arr connect` öffnet sie. Für einen eigenen Proxy und Pangolin sagt `arr proxy`, was noch nicht
+  eingerichtet ist. Namen, die schon offen sind, bleiben es, wenn der Dienst eingerichtet ist.
 - `arr install` wartet vor dem Verbinden, bis die Dienste antworten, statt fest 15 Sekunden.
 - Das Docker-Netz von Newt heißt `arr_newt` statt `arr_edge` und hat einen festen Adressbereich
   (`ARR_NEWT_SUBNET`). Der Wechsel passiert beim nächsten `arr update`; das alte, leere Netz bleibt
@@ -44,6 +48,11 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   hinsehen; `arr connect` stellt jetzt die Ordner unter `/data/downloads/usenet` ein. Die Kategorien
   für Radarr und Sonarr legt es in SABnzbd an, ohne sie nahmen beide SABnzbd nicht als
   Download-Client an. Vorhandene Installationen: einmal `arr connect` laufen lassen.
+- Jellyfins API-Key wird gefunden: das Image, das `arr` benutzt, legt die Datenbank einen Ordner
+  tiefer ab. Filmarr bekam Jellyfin deshalb nie eingetragen.
+- Ein frisch gestartetes Seerr ist kein Fehler mehr in `arr connect` (`HTTP 403`), sondern „noch nicht
+  eingerichtet“.
+- `arr update` lädt eine geänderte Caddyfile auch in den laufenden Caddy.
 - `arr remove` brach ab, wenn ein Dienst aus dem VPN dabei war oder das VPN selbst (`no such
   service`); die alten Container liefen weiter.
 - Anleitung zu Dockhand: ein Konto anzulegen schützt nicht, die Anmeldung muss unter Settings →

@@ -109,8 +109,8 @@ Dienste mit gleichem Port im Tunnel (Radarr und Radarr 4K), hört der zweite auf
 | Radarr, Sonarr, Prowlarr | `config.xml` | `<ApiKey>`, `<Port>`, `<UrlBase>` |
 | SABnzbd | `sabnzbd.ini` | `[misc]` `api_key`, `port`, `url_base` |
 | Bazarr | `config/config.yaml` (älter: `config/config.ini`) | `auth: apikey`, `general: port`, `base_url` |
-| Seerr | `settings.json` | `main.apiKey` (erst nach der Einrichtung von Seerr da) |
-| Jellyfin | `data/jellyfin.db` (SQLite, nur lesend) | ein API-Schlüssel mit dem Namen „arr“ oder „Filmarr“, sonst der neueste |
+| Seerr | `settings.json` | `main.apiKey`; er gilt erst, wenn Seerr eingerichtet ist (`public.initialized`) |
+| Jellyfin | `data/data/jellyfin.db`, beim Image von Jellyfin selbst `data/jellyfin.db` (SQLite, nur lesend) | ein API-Schlüssel mit dem Namen „arr“ oder „Filmarr“, sonst der neueste |
 | qBittorrent | – | hat keinen lesbaren Schlüssel: Benutzer und Passwort, siehe unten |
 | Audiobookshelf | – | den API-Schlüssel gibst du mit `--abs-token` oder `ARR_ABS_TOKEN` |
 

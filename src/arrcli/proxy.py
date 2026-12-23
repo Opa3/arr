@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from arrcli import newt
+from arrcli import firstrun, newt
 from arrcli.catalog import CADDY, SERVICES
 from arrcli.config import DEFAULT_SUBNET, Home, State
 from arrcli.context import Context
@@ -259,6 +259,8 @@ class Entry:
     """The port on the server itself (for a proxy of your own)."""
     public: bool
     """Made for people; False for an admin tool."""
+    waiting: bool = False
+    """Nobody has set it up yet (``firstrun.py``)."""
 
 
 def entries(state: State, env: Dict[str, str]) -> List[Entry]:
@@ -270,7 +272,10 @@ def entries(state: State, env: Dict[str, str]) -> List[Entry]:
         svc = SERVICES[name]
         tunnel = name in state.tunnelled()
         upstream = f"gluetun:{svc.port_in(True)}" if tunnel else f"{name}:{svc.port}"
-        found.append(Entry(name, svc.title, host, upstream, svc.published_port, svc.public))
+        waiting = name in state.proxy_waiting
+        found.append(
+            Entry(name, svc.title, host, upstream, svc.published_port, svc.public, waiting)
+        )
     return found
 
 
@@ -280,6 +285,13 @@ CADDYFILE_HEADER = (
     "# Written by arr from arr.json and .env. Do not edit: the next `arr` run overwrites it.\n"
     f"# Your own sites: files named *.caddy in the folder {CUSTOM_DIR}/ next to this one.\n"
 )
+
+
+CLOSED = (
+    "Dieser Dienst ist noch nicht eingerichtet. Im eigenen Netz unter der Adresse des Servers "
+    "öffnen und einrichten, danach auf dem Server: arr connect"
+)
+"""What Caddy answers for a service that nobody has set up yet."""
 
 
 def render_caddyfile(state: State, env: Dict[str, str]) -> str:
@@ -299,13 +311,14 @@ def render_caddyfile(state: State, env: Dict[str, str]) -> str:
     for entry in entries(state, env):
         address = f"http://{entry.host}" if tls == "off" else entry.host
         note = "" if entry.public else " (Admin-Werkzeug, nur auf ausdrücklichen Wunsch)"
-        lines += [
-            f"# {entry.title}{note}",
-            f"{address} {{",
-            f"\treverse_proxy {entry.upstream}",
-            "}",
-            "",
-        ]
+        site = [f"\treverse_proxy {entry.upstream}"]
+        if entry.waiting:
+            note = " (noch nicht eingerichtet: zu, bis `arr connect` es eingerichtet findet)"
+            site = [
+                '\theader Content-Type "text/plain; charset=utf-8"',
+                f'\trespond "{CLOSED}" 503',
+            ]
+        lines += [f"# {entry.title}{note}", f"{address} {{", *site, "}", ""]
     lines.append(f"import {CUSTOM_DIR}/*.caddy")
     return "\n".join(lines) + "\n"
 
@@ -415,7 +428,7 @@ def warnings(state: State, env: Dict[str, str]) -> List[str]:
     """What is risky about the current choice, in words for the person."""
     if state.proxy == NEWT_MODE:
         return newt.warnings(state)
-    found = []
+    found = firstrun.notes(state)
     admin = [SERVICES[n].title for n in state.exposed() if not SERVICES[n].public]
     if admin:
         what = "ist ein Verwaltungswerkzeug" if len(admin) == 1 else "sind Verwaltungswerkzeuge"

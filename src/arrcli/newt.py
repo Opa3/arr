@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List
 
+from arrcli import firstrun
 from arrcli.catalog import NEWT, SERVICES
 from arrcli.config import State
 from arrcli.ui import Console, UserError
@@ -126,7 +127,7 @@ def tunnel_warning(titles: List[str]) -> str:
 
 def warnings(state: State) -> List[str]:
     """What is risky about the current choice, in words for the person."""
-    found = []
+    found = firstrun.notes(state)
     admin = [t.title for t in targets(state) if not t.public]
     if admin:
         found.append(admin_warning(admin))

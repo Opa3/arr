@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from arrcli import __version__, install, nascli, newt, prepare, proxy, vpn
+from arrcli import __version__, firstrun, install, nascli, newt, prepare, proxy, vpn
 from arrcli.catalog import (
     CADDY,
     GLUETUN,
@@ -340,6 +340,7 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         report = _connect(ctx, state, env, everything)[1]
         if report is not None:
             _report(ctx, report)
+    install.open_names(ctx, state, env)
     _final(ctx, state, env, report)
     return 0
 
@@ -601,13 +602,16 @@ def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
     if not c.confirm("Jetzt alle Container aktualisieren?", default=False):
         c.say("Abgebrochen.")
         return 1
-    install.write_all(ctx, state, env)
+    changed = install.write_all(ctx, state, env)
     install.check_compose(ctx)
     install.check_app_images(ctx, state, env)
     ctx.docker.compose("pull")
     ctx.docker.compose("up", "-d")
     install.wait_for_containers(ctx, state.services(), seconds=90)
+    install.reload_proxy(ctx, state, changed)
     c.ok("Aktualisiert.")
+    for text in firstrun.notes(state):
+        c.warn(text)
     return 0
 
 
@@ -685,7 +689,11 @@ def _url_lines(state: State, ip: str, env: Optional[Dict[str, str]] = None) -> L
         scheme = "http" if proxy.tls_mode(env or {}) == "off" else "https"
         lines.append("")
         lines.append("Unter den Namen:")
-        lines += [f"{entry.title:<15} {scheme}://{entry.host}" for entry in offered]
+        lines += [
+            f"{entry.title:<15} {scheme}://{entry.host}"
+            + ("   (noch nicht eingerichtet)" if entry.waiting else "")
+            for entry in offered
+        ]
     return lines
 
 
@@ -826,7 +834,8 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
             else "."
         )
     )
-    for note in notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
+    waiting = firstrun.notes(state) if set(added) & set(state.proxy_waiting) else []
+    for note in waiting + notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
         c.say(f"  - {note}")
     return 0
 
@@ -1159,10 +1168,14 @@ def _connect(
 
 def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
     options, report = _connect(ctx, state, env, a)
+    code = 0
     if report is None:
         ctx.console.say(NOTHING_TO_CONNECT if not options.filtered else NOTHING_CHOSEN)
-        return 0
-    return _finish(ctx, options, report, a)
+    else:
+        code = _finish(ctx, options, report, a)
+    if not options.dry_run:
+        install.open_names(ctx, state, env)
+    return code
 
 
 def connection_screen(ctx: Context, marks: Dict[str, str]) -> List[Tuple[str, str]]:

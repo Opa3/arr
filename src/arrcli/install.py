@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import compose, prepare, providers, proxy
+from arrcli import compose, firstrun, prepare, providers, proxy
 from arrcli.catalog import (
     CADDY,
     DEFAULT_TUNNEL,
@@ -34,6 +34,7 @@ def write_all(ctx: Context, state: State, env: Dict[str, str]) -> bool:
     ``compose.custom.yaml`` only if it is not there yet (it is the person's file). Returns True
     if the Caddyfile changed (a running Caddy has to read it again: ``reload_proxy``)."""
     home = ctx.home
+    firstrun.review(state, firstrun.offered(home.load_state()) if home.installed() else [])
     proxy.sync_addresses(state, env)
     home.save_state(state)
     home.save_env(env)
@@ -64,6 +65,22 @@ def reload_proxy(ctx: Context, state: State, changed: bool, say: bool = True) ->
             return
     if say:
         ctx.console.ok("Caddy hat die neuen Namen geladen.")
+
+
+def open_names(ctx: Context, state: State, env: Dict[str, str]) -> None:
+    """Look again at the services whose public name waits for their first setup, and open those
+    that have it now."""
+    before = list(state.proxy_waiting)
+    if not before:
+        return
+    firstrun.review(state, firstrun.offered(state))
+    ready = [n for n in before if n not in state.proxy_waiting]
+    if not ready:
+        return
+    ctx.home.save_state(state)
+    if state.proxy == proxy.CADDY_MODE:
+        ctx.console.ok(f"Eingerichtet, jetzt auch unter dem Namen offen: {service_titles(ready)}")
+        reload_proxy(ctx, state, proxy.write_caddyfile(ctx.home, state, env))
 
 
 def check_compose(ctx: Context) -> None:

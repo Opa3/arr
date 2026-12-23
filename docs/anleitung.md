@@ -764,6 +764,22 @@ Prowlarr: Settings → General → Authentication Required: „Enabled“, so is
 
 Kommt später ein Dienst für Leute dazu (`arr add requests`), wird er mit angeboten.
 
+### Erst einrichten, dann öffnen
+
+**Jellyfin, Audiobookshelf und Seerr** machen den zum Admin, der sie zuerst öffnet. Zu Hause bist das
+du, unter einem öffentlichen Namen kann es jeder sein. Deshalb:
+
+1. Richte sie im eigenen Netz ein, unter der Adresse des Servers (`arr urls`, zum Beispiel
+   `http://192.168.1.10:8096`). Bei einem gemieteten Server geht das über einen SSH-Tunnel:
+   `ssh -L 8096:127.0.0.1:8096 du@server`, dann `http://localhost:8096`.
+2. Danach `arr connect`.
+
+**Caddy von `arr`** hält ihre Namen bis dahin geschlossen: Wer sie aufruft, sieht nur „noch nicht
+eingerichtet“. `arr connect` fragt die Dienste und öffnet die Namen von denen, die es sind. In
+**deinen eigenen Proxy** und in **Pangolin** trägst du sie erst danach ein; `arr proxy` nennt die,
+die noch nicht eingerichtet sind. AudioARR und Filmarr brauchen das nicht, sie verlangen bei der
+Einrichtung einen Code aus ihrem Log.
+
 ### Caddy von arr
 
 Das Paket `proxy` fügt den Container `caddy` hinzu (Ports 80, 443 TCP und 443 UDP für HTTP/3).
@@ -991,11 +1007,13 @@ die sie installiert haben):
    Für Filmarr unter Dashboard → API-Schlüssel einen Schlüssel „Filmarr“ anlegen; `arr connect`
    liest ihn aus Jellyfins Datenbank.
 6. **Seerr** (`:5055`): mit Jellyfin verbinden (Adresse `http://jellyfin:8096`); das ist der eine
-   Schritt, den `arr` nicht kann. Seerr schreibt seinen API-Key erst danach; ein weiterer
+   Schritt, den `arr` nicht kann. Vorher lässt Seerr niemanden an seine Einstellungen; ein weiterer
    `arr connect` trägt dann Radarr und Sonarr ein (4K als 4K-Server).
 7. **qui, Homarr**: beim ersten Öffnen ein Konto anlegen und qBittorrent beziehungsweise die
    Dienste eintragen. Die Adressen dafür zeigt `arr connect --list` (und in der Oberfläche `c`),
    zum Beispiel `qbittorrent:8081` oder, im VPN, `gluetun:8081`.
+   Mit einer Domain öffnet `arr connect` auch die Namen von Jellyfin, Audiobookshelf und Seerr, sobald
+   sie eingerichtet sind ([Erst einrichten, dann öffnen](#erst-einrichten-dann-öffnen)).
 8. **Anmeldung** in AudioARR und Filmarr (zum Beispiel Keycloak) stellst du in deren Einstellungen
    ein. Das ist nicht Sache von `arr`.
 
@@ -1124,7 +1142,9 @@ YAMS und sichert vorher beides.
 | „… hat schon einen Admin, und arr kennt keinen gültigen API-Key“ | Admin hast du selbst angelegt: in der App unter Einstellungen → Anmeldung → „API-Key erzeugen“ und mit `--audioarr-key` oder `ARR_AUDIOARR_KEY` (`--filmarr-key` …) übergeben. Hat `arr` den Admin angelegt, macht `arr connect --rotate-keys` einen neuen Key. |
 | Verbindung eingetragen, aber der Test meldet „Hostname verification failed“ (SABnzbd) | SABnzbd kennt den Namen `sabnzbd` nicht. `arr connect` trägt ihn in `host_whitelist` ein; sonst von Hand: SABnzbd → Config → Special → `host_whitelist`. |
 | qBittorrent: „kein vorläufiges Passwort im Log“ | qBittorrent ist schon eingerichtet. Benutzer und Passwort mit `--qbittorrent-user` und `--qbittorrent-password` (oder `ARR_QBITTORRENT_PASSWORD`) übergeben. |
-| Ein Dienst fehlt bei `arr connect` mit „kein ApiKey“ | der Dienst hat seine Datei noch nicht geschrieben (erster Start nicht fertig) oder, bei Seerr, die Einrichtung fehlt. Warten oder einrichten, dann `arr connect`. |
+| Ein Dienst fehlt bei `arr connect` mit „kein ApiKey“ | der Dienst hat seine Datei noch nicht geschrieben (erster Start nicht fertig). Warten, dann `arr connect`. |
+| „Seerr: noch nicht eingerichtet“ | Seerr nimmt Einträge erst an, wenn es mit Jellyfin verbunden ist: `http://<Server-IP>:5055` öffnen, einrichten, dann `arr connect seerr`. |
+| Unter dem Namen steht „Dieser Dienst ist noch nicht eingerichtet“ | Jellyfin, Audiobookshelf oder Seerr hat noch keinen Admin, oder `arr` weiß es noch nicht: im eigenen Netz einrichten, dann `arr connect`. Siehe [Erst einrichten, dann öffnen](#erst-einrichten-dann-öffnen). |
 | `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`, und das nur in AudioARR und Filmarr. |
 | `arr connect` meldet eine Verbindung als „offen“ (`!`) | der eine Dienst läuft noch nicht oder hat noch keinen API-Key (nie gestartet, Seerr nicht eingerichtet). `arr connect --list` sagt bei jeder, warum; wenn der Dienst soweit ist, `arr connect` noch einmal. |
 | `arr connect` meldet Prowlarr → Radarr als Fehler, obwohl Prowlarr im VPN läuft | ein Dienst im VPN findet keinen außerhalb beim Namen. `arr` nimmt die Adresse des Servers im Docker-Netz (`172.29.60.1:7878`); geht die bei dir nicht, eine andere mit `arr connect radarr --in prowlarr --url radarr=http://…` vorgeben. |

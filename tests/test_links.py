@@ -54,7 +54,8 @@ class Stack:
                 f"auth:\n  apikey: {KEYS[name]}\ngeneral:\n  port: 6767\n"
             )
         elif name == "seerr":
-            (folder / "settings.json").write_text(json.dumps({"main": {"apiKey": KEYS[name]}}))
+            settings = {"main": {"apiKey": KEYS[name]}, "public": {"initialized": True}}
+            (folder / "settings.json").write_text(json.dumps(settings))
 
     def start(self, name: str) -> FakeServer:
         if name in ("radarr", "radarr4k"):
@@ -461,12 +462,24 @@ def test_seerr_gets_the_servers_and_the_4k_one_is_marked(make: Any) -> None:
 
 
 def test_seerr_needs_its_setup_first(make: Any) -> None:
-    stack = make(["radarr", "seerr"])
-    stack.start("seerr")
-    (stack.root / "seerr" / "settings.json").write_text(json.dumps({"main": {}}))
+    """A fresh Seerr has a key in its file already and refuses it: that is no failure."""
+    stack = make(["radarr", "jellyfin", "seerr"])
+    seerr = stack.start("seerr")
+    assert isinstance(seerr, FakeSeerr)
+    seerr.initialized = False
+    fresh = {"main": {"apiKey": KEYS["seerr"]}, "public": {"initialized": False}}
+    (stack.root / "seerr" / "settings.json").write_text(json.dumps(fresh))
     report = stack.run()
+    assert not report.failed, _texts(report)
     assert _states(report)["radarr→seerr"] == "blocked"
-    assert "Einrichtung von Seerr" in _texts(report)
+    assert _states(report)["jellyfin→seerr"] == "manual"
+    assert "Radarr → Seerr (Server): Seerr: noch nicht eingerichtet" in _texts(report)
+
+
+def test_seerr_with_its_setup_done_needs_nobody_any_more(make: Any) -> None:
+    stack = make(["radarr", "jellyfin", "seerr"])
+    stack.start("seerr"), stack.start("radarr")
+    assert _states(stack.run())["jellyfin→seerr"] == "already"
 
 
 # --- choosing and showing ----------------------------------------------------------------------

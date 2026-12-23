@@ -95,6 +95,9 @@ class State:
     """Services that are offered under their own name (``<service>.<domain>``)."""
     proxy_hosts: Dict[str, str] = field(default_factory=dict)
     """Names that differ from ``<service>.<domain>``."""
+    proxy_waiting: List[str] = field(default_factory=list)
+    """Offered services that nobody has set up yet (``firstrun.py``): Caddy keeps their names
+    closed until then."""
     nas: Dict[str, str] = field(default_factory=dict)
     """The media folder is a NAS share (``arr nas``): ``protocol`` (nfs, smb or extern),
     ``source`` and ``mount``, never a login. While it is set, arr starts no container unless

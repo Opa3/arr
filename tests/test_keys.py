@@ -3,6 +3,8 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from arrcli.connect import keys
 
 RADARR_XML = """<?xml version="1.0" encoding="utf-8"?>
@@ -101,8 +103,13 @@ def test_seerr_json(tmp_path: Path) -> None:
     path = tmp_path / "settings.json"
     path.write_text('{"main": {"apiKey": "seerr-test-key"}}', encoding="utf-8")
     assert keys.read_seerr("seerr", path).api_key == "seerr-test-key"
+    done = '{"main": {"apiKey": "seerr-test-key"}, "public": {"initialized": %s}}'
+    path.write_text(done % "true", encoding="utf-8")
+    assert keys.read_seerr("seerr", path).api_key == "seerr-test-key"
+    path.write_text(done % "false", encoding="utf-8")  # it has a key from the start, but refuses it
+    assert "noch nicht eingerichtet" in keys.read_seerr("seerr", path).problem
     path.write_text('{"main": {}}', encoding="utf-8")
-    assert "Einrichtung" in keys.read_seerr("seerr", path).problem
+    assert "noch nicht eingerichtet" in keys.read_seerr("seerr", path).problem
     path.write_text("{nope", encoding="utf-8")
     assert "nicht lesbar" in keys.read_seerr("seerr", path).problem
 
@@ -138,6 +145,14 @@ def test_jellyfin_without_keys_or_database(tmp_path: Path) -> None:
     _jellyfin_db(path, [])
     assert "noch keinen API-Key" in keys.read_jellyfin("jellyfin", path).problem
     assert "nicht gefunden" in keys.read_jellyfin("jellyfin", tmp_path / "x.db").problem
+
+
+@pytest.mark.parametrize("place", ["data/data", "data"])
+def test_jellyfin_database_is_found_in_both_images(tmp_path: Path, place: str) -> None:
+    """linuxserver/jellyfin, which arr installs, keeps it one folder deeper than Jellyfin's own."""
+    _jellyfin_db(tmp_path / "jellyfin" / place / "jellyfin.db", [("arr", "the-key", "2026-12-01")])
+    found = keys.discover(tmp_path, ["jellyfin"])["jellyfin"]
+    assert found.ok and found.api_key == "the-key"
 
 
 def test_jellyfin_other_schema_is_reported_not_raised(tmp_path: Path) -> None:

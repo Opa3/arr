@@ -37,6 +37,7 @@ class Calls:
         self.envs: Dict[str, Dict[str, str]] = {}  # container -> its environment
         self.ips: Dict[str, str] = {}  # container -> the address it shows to the internet
         self.host_ip = "203.0.113.5"  # the address of the server itself
+        self.set_up: Dict[str, bool] = {}  # Jellyfin, … : has it had its first setup?
         self.forwarded_port = ""
 
 
@@ -73,6 +74,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
     monkeypatch.setattr(Docker, "exec", exec_in)
     monkeypatch.setattr("arrcli.vpn.host_public_ip", lambda: seen.host_ip)
+    monkeypatch.setattr("arrcli.firstrun.is_set_up", lambda name, url="": seen.set_up.get(name))
     monkeypatch.setattr("arrcli.connect.apps.time.sleep", lambda _s: None)
     monkeypatch.setattr("arrcli.commands.time.sleep", lambda _s: None)
     monkeypatch.setattr("arrcli.install.time.sleep", lambda _s: None)
@@ -1384,6 +1386,7 @@ def test_caddy_reaches_a_service_in_the_tunnel_on_the_tunnel_port(
 ) -> None:
     monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
     monkeypatch.setenv("ARR_VPN_WIREGUARD_ADDRESSES", "10.2.0.2/32")
+    calls.set_up["jellyfin"] = True
     install(
         home, tmp_path, "movies,movies4k,audiobooks", "--domain", "media.example.com",
         "--vpn-provider", "mullvad", "--vpn-services", "all",

@@ -472,19 +472,24 @@ class FakeBazarr(FakeServer):
 
 
 class FakeSeerr(FakeServer):
-    """Seerr: the radarr and sonarr server lists, and the test that lists profiles and folders."""
+    """Seerr: the radarr and sonarr server lists, and the test that lists profiles and folders.
+    Until a person has set it up (``initialized``) it refuses its own API key."""
 
     def __init__(self, api_key: str) -> None:
         super().__init__()
         self.api_key = api_key
+        self.initialized = True
         self.servers: Dict[str, List[Dict[str, Any]]] = {"radarr": [], "sonarr": []}
         self.profiles = [{"id": 4, "name": "HD - 1080p"}, {"id": 5, "name": "Ultra-HD"}]
         self.folders = [{"id": 1, "path": "/data/movies"}, {"id": 2, "path": "/data/tv"}]
 
     def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
-        if headers.get("X-Api-Key") != self.api_key:
-            return 403, {"message": "forbidden"}, {}
         parts = urlparse(path).path.strip("/").split("/")  # api v1 settings <kind> [test]
+        if parts == ["api", "v1", "settings", "public"]:
+            return 200, {"initialized": self.initialized, "applicationTitle": "Seerr"}, {}
+        if not self.initialized or headers.get("X-Api-Key") != self.api_key:
+            message = "You do not have permission to access this endpoint"
+            return 403, {"status": 403, "error": message}, {}
         if parts[:3] != ["api", "v1", "settings"] or len(parts) < 4 or parts[3] not in self.servers:
             return 404, {"detail": "not found"}, {}
         kind = parts[3]

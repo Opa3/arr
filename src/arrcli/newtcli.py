@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 from typing import Dict, List, Tuple
 
-from arrcli import install, newt, prepare
+from arrcli import firstrun, install, newt, prepare
 from arrcli.catalog import GLUETUN, NEWT, SERVICES
 from arrcli.config import State
 from arrcli.context import Context
@@ -46,6 +46,8 @@ def _apply(
         ctx.docker.compose("stop", *stop_first)
     ctx.docker.compose("up", "-d")
     c.ok("Übernommen. Newt sieht jetzt genau diese Dienste.")
+    for text in firstrun.notes(state):
+        c.warn(text)
 
 
 def status(ctx: Context, a: argparse.Namespace) -> int:
