@@ -33,7 +33,12 @@ def is_set_up(name: str, url: str = "") -> Optional[bool]:
         # Refused or still starting. Any other status is not what a fresh service says: somebody
         # has been at its settings (another base path).
         return None if error.status == 0 or error.status >= 500 else True
-    return bool(answer[key]) if isinstance(answer, dict) and key in answer else True
+    if not isinstance(answer, dict):
+        return True
+    # While Jellyfin starts, a small server answers in its place, and that one writes the names
+    # with a small first letter: `startupWizardCompleted`.
+    said = {str(name).lower(): value for name, value in answer.items()}
+    return bool(said.get(key.lower(), True))
 
 
 def offered(state: State) -> List[str]:
