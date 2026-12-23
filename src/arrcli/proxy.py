@@ -139,7 +139,7 @@ def offer_new(state: State, names: List[str]) -> List[str]:
 
 def exposable(name: str) -> bool:
     """Has a web interface that a proxy can reach."""
-    return name in SERVICES and SERVICES[name].port > 0
+    return name in SERVICES and SERVICES[name].published_port > 0
 
 
 # --- whom the apps believe -------------------------------------------------------------------

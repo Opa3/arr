@@ -68,11 +68,12 @@ sprechen sich mit dem Namen des Containers und dem Port im Container an, und mit
 | ein Dienst außerhalb des VPN | einen außerhalb | `radarr:7878` (Name und Port im Container) |
 | ein Dienst außerhalb | einen im VPN | `gluetun:8081` (gluetun veröffentlicht die Ports des Tunnels) |
 | ein Dienst im VPN | einen im VPN | `localhost:8191` (beide teilen sich das Netz von gluetun) |
-| ein Dienst im VPN | einen außerhalb | der Server im Docker-Netz, `172.29.60.1:7878` (die erste Adresse von `ARR_SUBNET`, dazu der Port, den der Server veröffentlicht): ein Dienst im Tunnel findet andere nicht beim Namen |
+| ein Dienst im VPN | einen außerhalb | der Server im Docker-Netz, `172.29.60.1:7878` (die erste Adresse von `ARR_SUBNET`, dazu der Port, den der Server veröffentlicht), mit gluetun ab 3.41 auch der Name, `radarr:7878` |
 
-Die letzte Zeile ist die unsichere: gebaut nach den Regeln von Docker und gluetun, aber nicht an
-einem echten Server probiert. Geht die Adresse bei dir nicht, steht im Ergebnis, welche `arr`
-genommen hat; eine andere gibst du mit `--url radarr=http://…` vor.
+In der letzten Zeile trägt `arr` die Adresse des Servers ein, die geht mit jedem gluetun. Sperrt sie
+eine Firewall auf dem Server (zum Beispiel `ufw`), steht im Ergebnis, welche `arr` genommen hat; dann
+nimm den Namen: `arr connect radarr prowlarr --url radarr=http://radarr:7878`. FlareSolverr hat
+keinen Port auf dem Server und bekommt deshalb immer seinen Namen.
 
 ```bash
 arr connect --list

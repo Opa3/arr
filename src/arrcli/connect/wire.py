@@ -143,7 +143,7 @@ def service_url(name: str, found: Found, options: Options) -> str:
         return options.urls[name].rstrip("/")
     svc = SERVICES.get(name)
     if options.address_mode == "host":
-        port = svc.published_port if svc else found.port
+        port = (svc.published_port if svc else 0) or found.port
         return f"http://{options.host_ip}:{port}{found.url_base}"
     tunnel = name in options.tunnelled
     # In the tunnel a service that shares its port with another listens on another one.

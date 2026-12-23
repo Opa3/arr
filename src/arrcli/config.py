@@ -152,7 +152,8 @@ class State:
         Newt)."""
         if not self.newt:
             return []
-        return [n for n in self.services() if n in self.newt_services and SERVICES[n].port]
+        allowed = self.newt_services
+        return [n for n in self.services() if n in allowed and SERVICES[n].published_port]
 
     def edge_through_gluetun(self) -> bool:
         """A service that Newt may reach runs in the tunnel: gluetun has to join ``arr_newt``,
@@ -178,7 +179,7 @@ class State:
         if self.proxy == "newt":
             return self.newt_reach()
         installed = self.services()
-        return [n for n in installed if n in self.proxy_services and SERVICES[n].port]
+        return [n for n in installed if n in self.proxy_services and SERVICES[n].published_port]
 
 
 class Home:

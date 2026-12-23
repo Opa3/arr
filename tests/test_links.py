@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -360,8 +361,8 @@ def test_prowlarr_in_the_vpn_is_given_to_radarr_as_gluetun(make: Any) -> None:
 def test_prowlarr_in_the_vpn_reaches_radarr_over_the_server_in_the_docker_network(
     make: Any,
 ) -> None:
-    """A service in the tunnel does not find the ones outside by name: Prowlarr gets the address
-    of the server in arr's network and Radarr's published port."""
+    """An older gluetun does not know the names in the Docker network: Prowlarr gets the address of
+    the server in arr's network and Radarr's published port."""
     stack = make(["radarr", "prowlarr"], ["prowlarr"])
     stack.start("radarr"), stack.start("prowlarr")
     report = stack.run(gateway="172.29.60.1")
@@ -383,6 +384,30 @@ def test_two_services_in_the_vpn_find_each_other_on_localhost(make: Any) -> None
     assert app["prowlarrUrl"] == "http://localhost:9696"
 
 
+def test_prowlarr_in_the_vpn_finds_flaresolverr_outside_by_its_name(make: Any) -> None:
+    """FlareSolverr has no port on the server, so the address of the server leads nowhere."""
+    stack = make(["prowlarr", "flaresolverr"], ["prowlarr"])
+    prowlarr = stack.start("prowlarr")
+    report = stack.run(gateway="172.29.60.1")
+    assert not report.failed, _texts(report)
+    entry = prowlarr.items["indexerproxy"][0]
+    assert _fields(entry)["host"] == "http://flaresolverr:8191/"
+    assert "dort steht" not in _texts(stack.run(gateway="172.29.60.1"))
+    # An older arr had entered the port on the server, which is closed now: said, not changed.
+    next(f for f in entry["fields"] if f["name"] == "host")["value"] = "http://172.29.60.1:8191/"
+    text = _texts(stack.run(gateway="172.29.60.1"))
+    assert "dort steht http://172.29.60.1:8191, jetzt wäre es http://flaresolverr:8191" in text
+
+
+def test_the_table_of_addresses_says_what_has_no_port_on_the_server(make: Any) -> None:
+    stack = make(["prowlarr", "flaresolverr"])
+    rows = {title: (inner, server) for title, inner, server in overview.address_rows(
+        stack.options(host_ip="192.168.1.10"), {}
+    )}  # fmt: skip
+    assert rows["Prowlarr"] == ("prowlarr:9696", "http://192.168.1.10:9696")
+    assert rows["FlareSolverr"] == ("flaresolverr:8191", "(nur im Docker-Netz)")
+
+
 def test_a_refused_entry_for_a_service_in_the_vpn_says_which_address_arr_took(make: Any) -> None:
     stack = make(["radarr", "prowlarr"], ["prowlarr"])
     options = stack.options(gateway="172.29.60.1")
@@ -390,7 +415,9 @@ def test_a_refused_entry_for_a_service_in_the_vpn_says_which_address_arr_took(ma
     link = links.Link("radarr", "prowlarr", "Anwendung", "prowlarr_app")
     hint = net.tunnel_hint(link)
     assert "Prowlarr läuft im VPN" in hint and "http://172.29.60.1:7878" in hint
-    assert "--url radarr=" in hint
+    assert "`arr connect radarr prowlarr --url radarr=http://radarr:7878`" in hint
+    by_name = links.Net(replace(options, urls={"radarr": "http://radarr:7878"}), {}, wire.Report())
+    assert by_name.tunnel_hint(link) == ""  # nothing else left to try
     outside = links.Link("radarr", "sonarr", "Anwendung", "prowlarr_app")
     assert net.tunnel_hint(outside) == ""
 

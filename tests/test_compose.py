@@ -504,9 +504,12 @@ def test_flaresolverr_runs_in_the_tunnel_of_prowlarr_by_default() -> None:
     assert "flaresolverr" in state.tunnelled()
     text = compose.render(state)
     assert 'network_mode: "service:gluetun"' in _block(text, "flaresolverr")
-    assert '"8191:8191"' in _block(text, "gluetun")
-    plain = compose.render(_state(["audiobooks", "flaresolverr"]))
-    assert '"8191:8191"' in _block(plain, "flaresolverr")
+
+
+def test_flaresolverr_has_no_port_on_the_server() -> None:
+    plain = _block(compose.render(_state(["audiobooks", "flaresolverr"])), "flaresolverr")
+    assert "ports:" not in plain and "- arr_network" in plain
+    assert "8191" not in compose.render(_state(["audiobooks", "flaresolverr", "vpn"]))
 
 
 def test_qui_is_a_plain_container_with_its_own_config_folder() -> None:

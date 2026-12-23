@@ -28,7 +28,7 @@ from arrcli.ui import Console, UserError
 
 def reachable(name: str) -> bool:
     """Has a web interface (a port) that Newt could be pointed at."""
-    return name in SERVICES and name != NEWT and SERVICES[name].port > 0
+    return name in SERVICES and name != NEWT and SERVICES[name].published_port > 0
 
 
 def default_services(state: State) -> List[str]:

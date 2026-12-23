@@ -309,13 +309,17 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 | Sonarr | 8989 | Seerr | 5055 |
 | Bazarr | 6767 | Mousehole | 5010 |
 | Radarr 4K | 7879 | Sonarr 4K | 8990 |
-| SearXNG | (nur intern) | FlareSolverr | 8191 |
+| SearXNG | (nur intern) | FlareSolverr | (nur intern) |
 | qui | 7476 | Homarr | 7575 |
 | Dockhand | 3000 | Beszel-Agent | 45876 |
 | Newt, Autoheal, Watchtower | (keiner) | | |
 
 Mit einer Domain kommen die Namen dazu (`jellyfin.media.example.com`, siehe
 [Domain und Reverse Proxy](#6-domain-und-reverse-proxy)); `arr urls` zeigt beides.
+
+**Server mit öffentlicher Adresse** (gemietet, nicht hinter einem Router): dort sind diese Ports aus
+dem Internet erreichbar. `ufw` auf dem Server hält sie nicht zu, Docker leitet an ihm vorbei. Sperr
+sie in der Firewall des Anbieters und lass nur offen, was hinein soll (80 und 443 für Caddy).
 
 Alle Container hängen in einem Docker-Netz `arr_network` (Vorgabe `172.29.60.0/24`, in `.env`
 unter `ARR_SUBNET` änderbar) und sind dort unter ihrem Namen erreichbar: AudioARR spricht Radarr
@@ -355,11 +359,12 @@ normale.
 Alles hier gibt es nur, wenn du es dazunimmst (`arr add NAME`, `--packages …` bei der Installation
 oder die Taste `p` in der Oberfläche). Bazarr für Untertitel gehört schon zu `movies` und `series`.
 
-- **FlareSolverr** (`:8191`) löst Cloudflare-Prüfungen für Indexer. Es läuft im VPN, wenn Prowlarr
-  dort läuft (das Cookie gilt nur für die Adresse, von der es geholt wurde). In Prowlarr unter
-  Settings → Indexers einen Tag und einen Proxy vom Typ FlareSolverr mit `http://flaresolverr:8191`
-  (im VPN: `http://gluetun:8191`) anlegen und den Tag an die Indexer hängen; das macht `arr` nicht.
-  `arr add flaresolverr` sagt es noch einmal.
+- **FlareSolverr** löst Cloudflare-Prüfungen für Indexer. Es läuft im VPN, wenn Prowlarr dort läuft
+  (das Cookie gilt nur für die Adresse, von der es geholt wurde). `arr connect` trägt es in Prowlarr
+  als Proxy mit dem Tag `flaresolverr` ein; von Hand bleibt, diesen Tag in Prowlarr den Indexern zu
+  geben, die hinter Cloudflare sitzen. FlareSolverr ruft jede Seite ab, um die man es bittet, und
+  kennt keine Anmeldung. Deshalb hat es **keinen Port auf dem Server**: nur die anderen Container
+  erreichen es (`http://flaresolverr:8191`, im VPN `http://gluetun:8191`).
 - **qui** (`:7476`) ist eine zweite Oberfläche für qBittorrent; qBittorrent selbst bleibt, wie es
   ist. Beim ersten Öffnen legt man sofort das Konto an. Als qBittorrent-Adresse `http://qbittorrent:8081`
   (im VPN `http://gluetun:8081`) und den Zugang aus `arr credentials`.
@@ -1008,12 +1013,12 @@ die sie installiert haben):
    liest ihn aus Jellyfins Datenbank.
 6. **Seerr** (`:5055`): mit Jellyfin verbinden (Adresse `http://jellyfin:8096`); das ist der eine
    Schritt, den `arr` nicht kann. Vorher lässt Seerr niemanden an seine Einstellungen; ein weiterer
-   `arr connect` trägt dann Radarr und Sonarr ein (4K als 4K-Server).
+   `arr connect` trägt dann Radarr und Sonarr ein (4K als 4K-Server). Mit einer Domain öffnet er
+   auch die Namen von Jellyfin, Audiobookshelf und Seerr, sobald sie eingerichtet sind
+   ([Erst einrichten, dann öffnen](#erst-einrichten-dann-öffnen)).
 7. **qui, Homarr**: beim ersten Öffnen ein Konto anlegen und qBittorrent beziehungsweise die
    Dienste eintragen. Die Adressen dafür zeigt `arr connect --list` (und in der Oberfläche `c`),
    zum Beispiel `qbittorrent:8081` oder, im VPN, `gluetun:8081`.
-   Mit einer Domain öffnet `arr connect` auch die Namen von Jellyfin, Audiobookshelf und Seerr, sobald
-   sie eingerichtet sind ([Erst einrichten, dann öffnen](#erst-einrichten-dann-öffnen)).
 8. **Anmeldung** in AudioARR und Filmarr (zum Beispiel Keycloak) stellst du in deren Einstellungen
    ein. Das ist nicht Sache von `arr`.
 
@@ -1147,7 +1152,7 @@ YAMS und sichert vorher beides.
 | Unter dem Namen steht „Dieser Dienst ist noch nicht eingerichtet“ | Jellyfin, Audiobookshelf oder Seerr hat noch keinen Admin, oder `arr` weiß es noch nicht: im eigenen Netz einrichten, dann `arr connect`. Siehe [Erst einrichten, dann öffnen](#erst-einrichten-dann-öffnen). |
 | `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`, und das nur in AudioARR und Filmarr. |
 | `arr connect` meldet eine Verbindung als „offen“ (`!`) | der eine Dienst läuft noch nicht oder hat noch keinen API-Key (nie gestartet, Seerr nicht eingerichtet). `arr connect --list` sagt bei jeder, warum; wenn der Dienst soweit ist, `arr connect` noch einmal. |
-| `arr connect` meldet Prowlarr → Radarr als Fehler, obwohl Prowlarr im VPN läuft | ein Dienst im VPN findet keinen außerhalb beim Namen. `arr` nimmt die Adresse des Servers im Docker-Netz (`172.29.60.1:7878`); geht die bei dir nicht, eine andere mit `arr connect radarr --in prowlarr --url radarr=http://…` vorgeben. |
+| `arr connect` meldet Prowlarr → Radarr als Fehler, obwohl Prowlarr im VPN läuft | Prowlarr bekommt für einen Dienst außerhalb des VPN die Adresse des Servers im Docker-Netz (`172.29.60.1:7878`). Sperrt sie eine Firewall auf dem Server (zum Beispiel `ufw`), nimm den Namen: `arr connect radarr --in prowlarr --url radarr=http://radarr:7878`. Das braucht gluetun ab 3.41 (`arr update`). |
 | Ich will wissen, welche Adresse ich von Hand eintragen muss | `arr connect --list` (in der Oberfläche `c`): für jeden Dienst `Name:Port`, im VPN `gluetun:Port`. |
 | compose.yaml sieht falsch aus | sie wird bei jedem Lauf neu geschrieben, Änderungen darin gehen verloren. Werte gehören in `.env`, eigene Container in `compose.custom.yaml`, danach `arr config regenerate`. |
 | `arr` sagt, in `/opt/arr` sei nichts eingerichtet, obwohl es läuft | du hast bei der Installation einen anderen Ordner gewählt und `/etc/arr/home` fehlt oder ist nicht lesbar (zum Beispiel anderer Benutzer). `arr --home /dein/ordner status`, oder `export ARR_HOME=/dein/ordner`. |

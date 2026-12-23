@@ -13,6 +13,7 @@ src/arrcli/
   providers.py           VPN-Anbieter und ihre Zugangsdaten: die einzige Liste dafür
   proxy.py               Domain, Namen der Dienste, Caddyfile, Vorlagen für einen eigenen Proxy
   compose.py             erzeugt compose.yaml aus der Auswahl (schreibt, flickt nie)
+  firstrun.py            ob Jellyfin, Audiobookshelf und Seerr schon einen Admin haben
   config.py              Ordner der Installation, arr.json, .env, .arr-secrets.json
   envfile.py             .env lesen und schreiben (Anführungszeichen, Rechte 0600)
   prepare.py             Ordner, Besitzer, Zeitzone, Standardwerte für .env

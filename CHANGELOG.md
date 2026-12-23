@@ -29,6 +29,11 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   eingerichtet sind: wer sie zuerst öffnet, wird dort Admin. Caddy von `arr` hält ihre Namen bis dahin
   zu, `arr connect` öffnet sie. Für einen eigenen Proxy und Pangolin sagt `arr proxy`, was noch nicht
   eingerichtet ist. Namen, die schon offen sind, bleiben es, wenn der Dienst eingerichtet ist.
+- **FlareSolverr** hat keinen Port mehr auf dem Server (bisher 8191): es ruft ohne Anmeldung jede
+  Seite ab, um die man es bittet. Die anderen Container erreichen es weiter unter
+  `http://flaresolverr:8191`, im VPN unter `http://gluetun:8191`. Vorhandene Installationen: mit dem
+  nächsten `arr update`. Lief Prowlarr im VPN und FlareSolverr nicht, danach einmal `arr connect`:
+  es sagt, welche Adresse in Prowlarr einzutragen ist.
 - `arr install` wartet vor dem Verbinden, bis die Dienste antworten, statt fest 15 Sekunden.
 - Das Docker-Netz von Newt heißt `arr_newt` statt `arr_edge` und hat einen festen Adressbereich
   (`ARR_NEWT_SUBNET`). Der Wechsel passiert beim nächsten `arr update`; das alte, leere Netz bleibt
@@ -53,6 +58,8 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 - Ein frisch gestartetes Seerr ist kein Fehler mehr in `arr connect` (`HTTP 403`), sondern „noch nicht
   eingerichtet“.
 - `arr update` lädt eine geänderte Caddyfile auch in den laufenden Caddy.
+- Anleitung zu FlareSolverr: den Proxy und den Tag in Prowlarr legt `arr connect` an. Und ein Dienst
+  im VPN findet die anderen inzwischen auch beim Namen (gluetun ab 3.41).
 - `arr remove` brach ab, wenn ein Dienst aus dem VPN dabei war oder das VPN selbst (`no such
   service`); die alten Container liefen weiter.
 - Anleitung zu Dockhand: ein Konto anzulegen schützt nicht, die Anmeldung muss unter Settings →

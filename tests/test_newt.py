@@ -6,7 +6,7 @@ from typing import List
 
 import pytest
 
-from arrcli import commands, install, newt
+from arrcli import commands, compose, install, newt, proxy
 from arrcli.config import State
 from arrcli.ui import Console, UserError
 
@@ -129,7 +129,7 @@ def test_peer_url_by_where_both_services_run() -> None:
     target_only = _state(["audiobooks", "qui", "vpn"])
     assert commands.peer_url(target_only, "qui", "qbittorrent") == "http://gluetun:8081"
     source_only = _state(["audiobooks", "qui", "vpn"], vpn_services=["qui"])
-    assert commands.peer_url(source_only, "qui", "qbittorrent") == ""
+    assert commands.peer_url(source_only, "qui", "qbittorrent") == "http://qbittorrent:8081"
 
 
 def test_notes_say_what_stays_to_do_by_hand() -> None:
@@ -153,8 +153,36 @@ def test_notes_for_a_single_service_name_only_that_service() -> None:
 
 def test_flaresolverr_outside_the_tunnel_of_prowlarr_is_called_out() -> None:
     state = _state(["audiobooks", "flaresolverr", "vpn"], vpn_services=["prowlarr"])
-    (note,) = commands.notes_extras(state, "192.0.2.10", ["flaresolverr"])
-    assert "nicht im selben Netz" in note and "arr vpn add flaresolverr" in note
+    how, why = commands.notes_extras(state, "192.0.2.10", ["flaresolverr"])
+    assert "http://flaresolverr:8191" in how  # gluetun finds the names in the Docker network
+    assert "verschiedenen Adressen" in why and "arr vpn add flaresolverr" in why
+    assert "arr vpn remove prowlarr" in why
+    other = _state(["audiobooks", "flaresolverr", "vpn"], vpn_services=["flaresolverr"])
+    how, why = commands.notes_extras(other, "192.0.2.10", ["flaresolverr"])
+    assert "http://gluetun:8191" in how
+    assert "arr vpn add prowlarr" in why and "arr vpn remove flaresolverr" in why
+
+
+def test_qui_in_the_tunnel_gets_an_address_of_qbittorrent_outside() -> None:
+    state = _state(["audiobooks", "qui", "vpn"], vpn_services=["qui"])
+    (note,) = commands.notes_extras(state, "192.0.2.10", ["qui"])
+    assert note.endswith("eintragen: http://qbittorrent:8081")
+
+
+def test_flaresolverr_can_be_reached_by_the_other_containers_only() -> None:
+    """It fetches any page for anybody who asks, without a login: no port on the server, no name
+    behind a proxy, no target for Newt."""
+    for packages in (["audiobooks", "flaresolverr", "newt"], ["audiobooks", "flaresolverr", "vpn"]):
+        state = _state(packages)
+        state.newt_services = state.proxy_services = ["flaresolverr", "audiobookshelf"]
+        assert "8191" not in compose.render(state)
+        assert 8191 not in commands._published_ports(state)
+        assert "8191" not in "\n".join(commands._url_lines(state, "192.0.2.10"))
+        assert "flaresolverr" not in state.newt_reach() + newt.not_reached(state)
+        assert not proxy.exposable("flaresolverr")
+    state = _state(["audiobooks", "flaresolverr", "newt"])
+    with pytest.raises(UserError, match="keine Weboberfläche"):
+        newt.check_names(state, ["flaresolverr"])
 
 
 def test_the_beszel_agent_listens_on_the_host() -> None:

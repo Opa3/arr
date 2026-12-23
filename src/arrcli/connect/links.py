@@ -167,8 +167,9 @@ class Net:
     def inner(self, name: str, caller: str = "") -> str:
         """How ``caller`` (empty: any other container) reaches it: ``http://radarr:7878``, in the
         VPN ``http://gluetun:8081`` for those outside. Two services in the tunnel share one
-        network and find each other on ``localhost``; one in the tunnel finds no other by its
-        name, so it gets the address of the server in the Docker network (the published port)."""
+        network and find each other on ``localhost``. For one outside, a service in the tunnel
+        gets the address of the server in the Docker network, which works with every gluetun
+        (names only since 3.41), or its name if it has no port there."""
         options = self.options
         if (
             caller
@@ -180,7 +181,7 @@ class Net:
             if name in options.tunnelled:
                 port = svc.tunnel_port or item.port or svc.port
                 return f"http://localhost:{port}{item.url_base}"
-            if options.gateway and svc.port:
+            if options.gateway and svc.published_port:
                 return f"http://{options.gateway}:{svc.published_port}{item.url_base}"
         return service_url(name, self.item(name), options)
 
@@ -229,16 +230,19 @@ class Net:
             self.say(link, "fail", explain(error) + self.tunnel_hint(link))
 
     def tunnel_hint(self, link: Link) -> str:
-        """Why an address may be wrong: the target is in the VPN, the source is not."""
-        tunnel = self.options.tunnelled
-        if link.source and link.target in tunnel and link.source not in tunnel:
-            return (
-                f" ({self.title(link.target)} läuft im VPN und findet {self.title(link.source)} "
-                f"nicht beim Namen: arr nimmt die Adresse des Servers im Docker-Netz, "
-                f"{self.inner(link.source, link.target)}. Geht die nicht, eine andere mit "
-                f"`--url {link.source}=http://…` vorgeben.)"
-            )
-        return ""
+        """What else to try when a service in the VPN does not get through to one outside."""
+        source, target, tunnel = link.source, link.target, self.options.tunnelled
+        if not source or target not in tunnel or source in tunnel:
+            return ""
+        used = self.inner(source, target)
+        named = service_url(source, self.item(source), self.options)
+        if used == named:
+            return ""
+        return (
+            f" ({self.title(target)} läuft im VPN und bekam für {self.title(source)} die Adresse "
+            f"des Servers im Docker-Netz, {used}. Sperrt sie eine Firewall auf dem Server, geht "
+            f"es mit dem Namen: `arr connect {source} {target} --url {source}={named}`.)"
+        )
 
     def blocked(self, link: Link, name: str) -> None:
         item = self.item(name)
@@ -431,8 +435,10 @@ def indexer_proxy(net: Net, link: Link) -> None:
     host, port, _ = net.hostport(link.source, link.target)
     url = f"http://{host}:{port}/"
     try:
-        if any(p.get("implementation") == "FlareSolverr" for p in prowlarr.list("indexerproxy")):
-            return net.say(link, "already", "FlareSolverr ist schon eingetragen.")
+        for entry in prowlarr.list("indexerproxy"):
+            if entry.get("implementation") == "FlareSolverr":
+                where = moved(norm_url(fields_of(entry).get("host")), norm_url(url))
+                return net.say(link, "already", f"FlareSolverr ist schon eingetragen{where}.")
         if net.options.dry_run:
             return net.say(link, "todo", f"würde {url} eintragen (Trockenlauf).")
         template = prowlarr.template("indexerproxy", "FlareSolverr")

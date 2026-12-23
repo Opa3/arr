@@ -62,12 +62,13 @@ def _published_ports(state: State) -> List[int]:
         svc = SERVICES[name]
         if name in state.tunnelled() or name in (GLUETUN, "searxng"):
             continue
-        if svc.port:
+        if svc.published_port:
             ports.append(svc.published_port)
         ports += [int(p.split(":")[0]) for p in svc.extra_ports if "/udp" not in p]
     for name in state.tunnelled():
         svc = SERVICES[name]
-        ports.append(svc.published_port)
+        if svc.published_port:
+            ports.append(svc.published_port)
         ports += [int(p.split(":")[0]) for p in svc.extra_ports if "/udp" not in p]
     if CADDY in state.services():
         ports += [80, 443]  # Let's Encrypt and the browsers come to these
@@ -387,18 +388,14 @@ def notes_4k(services: List[str]) -> List[str]:
 
 
 def peer_url(state: State, source: str, target: str) -> str:
-    """How ``source`` reaches the web interface of ``target`` (both installed): inside the tunnel
-    on ``localhost``, from outside to the tunnel on ``gluetun``. Empty if it cannot: the services
-    in the tunnel do not find the others by name."""
+    """How ``source`` reaches the web interface of ``target`` (both installed): two in the tunnel
+    on ``localhost``, one outside reaches one in the tunnel on ``gluetun``, and everything outside
+    is found by its name (from the tunnel too: gluetun knows the names since 3.41)."""
     tunnel = state.tunnelled()
     svc = SERVICES[target]
-    if source in tunnel and target in tunnel:
-        return f"http://localhost:{svc.port_in(True)}"
-    if target in tunnel:
-        return f"http://gluetun:{svc.port_in(True)}"
-    if source in tunnel:
-        return ""
-    return f"http://{target}:{svc.port}"
+    if target not in tunnel:
+        return f"http://{target}:{svc.port}"
+    return f"http://{'localhost' if source in tunnel else GLUETUN}:{svc.port_in(True)}"
 
 
 def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> List[str]:
@@ -411,17 +408,22 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
         notes.append(
             f"FlareSolverr: `arr connect` legt in Prowlarr den Proxy an (Adresse {url}, Tag "
             "„flaresolverr“); den Tag gibst du in Prowlarr den Indexern, die ihn brauchen."
-            if url
-            else "FlareSolverr läuft nicht im selben Netz wie Prowlarr (das eine im VPN, das "
-            "andere nicht). Beide zusammen: `arr vpn add flaresolverr` oder "
-            "`arr vpn remove prowlarr`."
         )
+        pair = ["flaresolverr", "prowlarr"]
+        inside = [n for n in pair if n in state.tunnelled()]
+        if len(inside) == 1:
+            outside = next(n for n in pair if n not in inside)
+            notes.append(
+                "FlareSolverr und Prowlarr gehen mit verschiedenen Adressen ins Internet (das eine "
+                "im VPN, das andere nicht): was FlareSolverr bei Cloudflare löst, gilt für "
+                f"Prowlarr dann nicht. Beide zusammen: `arr vpn add {outside}` oder "
+                f"`arr vpn remove {inside[0]}`."
+            )
     if "qui" in names and "qbittorrent" in services:
         url = peer_url(state, "qui", "qbittorrent")
         notes.append(
             f"qui (http://{ip}:{SERVICES['qui'].published_port}): gleich ein Konto anlegen (bis "
-            "dahin kann es jeder im Netz tun) und qBittorrent als Instanz eintragen: "
-            + (url or "qui und qBittorrent sollten beide im VPN laufen oder beide nicht")
+            f"dahin kann es jeder im Netz tun) und qBittorrent als Instanz eintragen: {url}"
         )
     if "homarr" in names:
         notes.append(
@@ -682,7 +684,7 @@ def _url_lines(state: State, ip: str, env: Optional[Dict[str, str]] = None) -> L
     lines = []
     for name in state.services():
         svc = SERVICES[name]
-        if svc.port:
+        if svc.published_port:
             lines.append(f"{svc.title:<15} http://{ip}:{svc.published_port}")
     offered = proxy.entries(state, env or {})
     if offered:
@@ -709,7 +711,7 @@ def cmd_services(ctx: Context, a: argparse.Namespace) -> int:
     for name in SERVICE_ORDER:
         svc = SERVICES[name]
         mark = "✓" if name in installed else " "
-        port = f":{svc.published_port}" if svc.port else ""
+        port = f":{svc.published_port}" if svc.published_port else ""
         ctx.console.say(f"[{mark}] {name:<15}{port:<7} {svc.description}")
     return 0
 

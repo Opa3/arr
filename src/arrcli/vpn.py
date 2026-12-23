@@ -188,7 +188,7 @@ def show_config(ctx: Context, a: argparse.Namespace) -> int:
     ports: List[str] = []
     for name in state.tunnelled():
         svc = SERVICES[name]
-        if svc.port:
+        if svc.published_port:
             ports.append(f"{svc.published_port} ({svc.title})")
     rows = [
         ("Anbieter", env.get("VPN_SERVICE_PROVIDER") or "-"),

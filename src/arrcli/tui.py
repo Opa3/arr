@@ -414,7 +414,7 @@ class App:
             self.descriptions[name] = (
                 svc.description if svc else "eigener Dienst (compose.custom.yaml)"
             )
-            if svc and svc.port:
+            if svc and svc.published_port:
                 self.urls[name] = f"http://{self.host_ip}:{svc.published_port}"
         if self.selected not in self.names:
             self.selected = self.names[0] if self.names else ""

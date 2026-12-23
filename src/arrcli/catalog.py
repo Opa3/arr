@@ -72,6 +72,9 @@ class Service:
     """Port of the web interface inside the container; 0: none."""
     host_port: int = 0
     """Port published on the host; 0: the same as ``port``. Only differs for Audiobookshelf."""
+    internal: bool = False
+    """Only the other services talk to it: ``port`` is not published on the server. For one that
+    does what anybody asks of it, without a login."""
     extra_ports: Tuple[str, ...] = ()
     """More published ports, as compose writes them (``6881:6881/udp``)."""
     config_path: str = "/config"
@@ -116,7 +119,8 @@ class Service:
 
     @property
     def published_port(self) -> int:
-        return self.host_port or self.port
+        """The port on the server; 0: it has none there."""
+        return 0 if self.internal else self.host_port or self.port
 
     def port_in(self, tunnel: bool) -> int:
         """The port the service listens on inside its container, in the tunnel or not."""
@@ -250,6 +254,7 @@ SERVICES: Dict[str, Service] = {
             "Löst Cloudflare-Prüfungen für Indexer in Prowlarr (im VPN, wenn Prowlarr dort läuft)",
             "ghcr.io/flaresolverr/flaresolverr:latest",
             port=8191,
+            internal=True,
             config_path="",
             env=(("LOG_LEVEL", "info"),),
         ),
