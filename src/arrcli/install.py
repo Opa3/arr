@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import compose, firstrun, prepare, providers, proxy
+from arrcli import compose, files, firstrun, prepare, providers, proxy
 from arrcli.catalog import (
     CADDY,
     DEFAULT_TUNNEL,
@@ -24,7 +24,7 @@ from arrcli.catalog import (
     settings_of,
     tunnel_capable,
 )
-from arrcli.config import State
+from arrcli.config import Home, State
 from arrcli.context import Context
 from arrcli.ui import Console, UserError
 
@@ -183,18 +183,18 @@ def pick_type(ctx: Context, state: State, provider_key: str, kind: str, ask: boo
     return current
 
 
-def place_vpn_config(env: Dict[str, str], source: str) -> None:
+def place_vpn_config(home: Home, env: Dict[str, str], source: str) -> None:
     """Copy the OpenVPN file of a provider of your own into the folder of gluetun (mode 0600: such
     a file often carries keys) and point ``.env`` at it."""
     path = Path(source).expanduser()
     if not path.is_file():
         raise UserError(f"Die Datei {source} gibt es nicht.")
-    folder = Path(env["CONFIG_ROOT"]) / "gluetun"
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / providers.CUSTOM_OVPN_NAME
-    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(handle, "wb") as out:
-        out.write(path.read_bytes())
+    target = proxy.config_root(home, env) / GLUETUN / providers.CUSTOM_OVPN_NAME
+    try:
+        files.make_folder(target.parent)
+        files.replace(target, path.read_bytes(), 0o600)
+    except OSError as error:
+        raise UserError(f"{target} lässt sich nicht schreiben: {error}") from None
     env["OPENVPN_CUSTOM_CONFIG"] = providers.CUSTOM_OVPN_IN_CONTAINER
 
 
@@ -262,7 +262,7 @@ def ask_vpn(
                 console.say(f"  {field.hint}")
                 source = console.ask(field.label)
             if source:
-                place_vpn_config(env, source)
+                place_vpn_config(ctx.home, env, source)
             continue
         value = _from_environment(field)
         if not value and console.interactive:

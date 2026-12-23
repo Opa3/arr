@@ -71,7 +71,8 @@ def render(values: Dict[str, str], sections: List[Tuple[str, List[str]]]) -> str
 def write(path: Path, text: str) -> None:
     """Write with mode 0600 from the first byte, so the secrets are never readable by others."""
     tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    tmp.unlink(missing_ok=True)  # left over from a crash: its mode would stay
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(text)
     os.replace(tmp, path)

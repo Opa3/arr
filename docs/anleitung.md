@@ -126,7 +126,8 @@ Was dabei passiert:
    `compose.yaml` (aus der Auswahl erzeugt) und, nur beim ersten Mal, `compose.custom.yaml`.
 2. Es legt die Ordner an (`/srv/media/movies`, `books`, `downloads/torrents` …, und je einen
    Konfigurationsordner unter `/opt/arr/config`) und gibt die neuen Ordner dem Benutzer, der in
-   `PUID:PGID` steht. Ordner, die es schon gibt, fasst es nicht an.
+   `PUID:PGID` steht (`/opt/arr/config` selbst bleibt bei root). Ordner, die es schon gibt, fasst es
+   nicht an.
 3. Es lässt Docker Compose die erzeugte Datei prüfen und lädt die Images.
 4. Es startet alles und wartet, bis die Container laufen. Sind AudioARR oder Filmarr dabei,
    **trägt es die API-Keys ein**: zuerst Admin-Zugang und API-Key für die beiden Apps (siehe

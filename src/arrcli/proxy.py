@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from arrcli import firstrun, newt
+from arrcli import files, firstrun, newt
 from arrcli.catalog import CADDY, SERVICES
 from arrcli.config import DEFAULT_SUBNET, Home, State
 from arrcli.context import Context
@@ -347,8 +347,8 @@ def write_caddyfile(home: Home, state: State, env: Dict[str, str]) -> bool:
     if before == text:
         return False
     try:
-        (target.parent / CUSTOM_DIR).mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        files.make_folder(target.parent / CUSTOM_DIR)
+        files.replace(target, text.encode("utf-8"))
     except OSError as error:
         raise UserError(f"Die Caddyfile {target} lässt sich nicht schreiben: {error}") from None
     return True

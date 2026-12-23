@@ -982,10 +982,10 @@ def test_folders_whose_owner_cannot_be_set_give_a_hint_not_a_crash(
 ) -> None:
     from arrcli import prepare
 
-    def refuse(path: object, uid: int, gid: int) -> None:
+    def refuse(folder: int, uid: int, gid: int) -> None:
         raise PermissionError("squashed")
 
-    monkeypatch.setattr(os, "chown", refuse)
+    monkeypatch.setattr(os, "fchown", refuse)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     created, warning = prepare.create_folders([tmp_path / "m" / "movies"], [], 4242, 4242)
     assert tmp_path / "m" / "movies" in created
@@ -999,17 +999,19 @@ def test_a_nas_that_does_not_let_root_write_gets_the_folders_made_as_the_service
 
     asked: List[str] = []
 
-    def deny(self: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+    really = os.mkdir
+
+    def deny(name: str, mode: int = 0o777, *, dir_fd: int = -1) -> None:
         raise PermissionError("root squashed")
 
     def as_user(cmd: List[str], **kw: object) -> subprocess.CompletedProcess:
         asked.append(f"{cmd[-1]} as {kw['user']}:{kw['group']}")
-        os.makedirs(cmd[-1])
+        really(target.parent)
+        really(target)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(os, "chown", lambda *a: None)
-    monkeypatch.setattr(Path, "mkdir", deny)
+    monkeypatch.setattr(os, "mkdir", deny)
     monkeypatch.setattr(subprocess, "run", as_user)
     target = tmp_path / "nas" / "movies"
     created, _ = prepare.create_folders([target], [], 1000, 1000)

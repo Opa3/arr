@@ -35,6 +35,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   nächsten `arr update`. Lief Prowlarr im VPN und FlareSolverr nicht, danach einmal `arr connect`:
   es sagt, welche Adresse in Prowlarr einzutragen ist.
 - `arr install` wartet vor dem Verbinden, bis die Dienste antworten, statt fest 15 Sekunden.
+- Legt `arr` als root etwas im Medienordner oder bei den Einstellungen der Dienste an, folgt es dort
+  nur noch Links, die root gehören: der Benutzer der Dienste kann root nicht mehr woandershin
+  schicken. In neuen Installationen gehört `config/` selbst root, die Ordner darin wie bisher
+  `PUID:PGID`.
 - Das Docker-Netz von Newt heißt `arr_newt` statt `arr_edge` und hat einen festen Adressbereich
   (`ARR_NEWT_SUBNET`). Der Wechsel passiert beim nächsten `arr update`; das alte, leere Netz bleibt
   liegen: `docker network rm arr_edge`. Läuft Newt schon, danach einmal `arr proxy set --mode newt`,

@@ -1,0 +1,109 @@
+"""Folders and files that root makes where others may write.
+
+The media folder and the settings of the services belong to the user the services run as. Whoever
+may write there could put a link in the place of a folder just while root works on it, and root
+would then give away or overwrite something else. So root goes through folders it has opened, one
+after the other, and follows a link only if that link belongs to root."""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import secrets
+import stat
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+Owner = Tuple[int, int]
+"""User and group."""
+
+MAX_STEPS = 200
+"""More than any real path takes: links that lead in a circle."""
+
+
+def open_folder(path: Path) -> int:
+    """The folder, opened, for the ``dir_fd`` of other calls; the caller closes it."""
+    if os.geteuid() != 0:
+        return os.open(path, os.O_PATH | os.O_DIRECTORY)
+    opened = [os.open("/", os.O_PATH | os.O_DIRECTORY)]
+    here = opened[0]
+    todo = list(reversed(path.absolute().parts[1:]))
+    try:
+        while todo:
+            name = todo.pop()
+            step = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=here)
+            opened.append(step)
+            info = os.fstat(step)
+            if stat.S_ISDIR(info.st_mode):
+                here = step
+                continue
+            if not stat.S_ISLNK(info.st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
+            if info.st_uid != 0:
+                raise PermissionError(
+                    f"„{name}“ ist ein Link und gehört nicht root. Ist er so gewollt, ihn root "
+                    "geben: `sudo chown -h root:root` mit seinem Pfad"
+                )
+            if len(opened) > MAX_STEPS:
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+            target = os.readlink("", dir_fd=step)
+            todo += reversed([part for part in target.split("/") if part not in ("", ".")])
+            if target.startswith("/"):
+                here = opened[0]
+        return os.dup(here)
+    finally:
+        for handle in opened:
+            os.close(handle)
+
+
+def make_folder(path: Path, owner: Optional[Owner] = None, above: bool = True) -> List[Path]:
+    """``mkdir -p``; returns exactly the folders that did not exist before, parents first. They go
+    to ``owner``. With ``above`` False only ``path`` itself does: what had to be made above it
+    stays with whoever runs this."""
+    if path.is_dir():
+        return []
+    missing: List[Path] = []
+    node = path
+    while not node.exists():
+        missing.insert(0, node)
+        node = node.parent
+    here = open_folder(node)
+    try:
+        for folder in missing:
+            os.mkdir(folder.name, 0o775, dir_fd=here)
+            step = os.open(folder.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=here)
+            os.close(here)
+            here = step
+            if owner and (above or folder == path):
+                _give(here, owner)
+    finally:
+        os.close(here)
+    return missing
+
+
+def _give(folder: int, owner: Owner) -> None:
+    """Hand over a folder that was just made (so it is empty). A NAS may not let that happen: it
+    stays as it is then, and the caller has to look."""
+    info = os.fstat(folder)
+    if (info.st_uid, info.st_gid) != owner and not os.listdir(folder):
+        with contextlib.suppress(OSError):
+            os.fchown(folder, *owner)
+
+
+def replace(path: Path, data: bytes, mode: int = 0o644) -> None:
+    """Write a file as a whole: a new one takes the place of what has that name now. A link there
+    is replaced too, not followed."""
+    folder = open_folder(path.parent)
+    name = f".{path.name}.{secrets.token_hex(4)}"
+    try:
+        handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, dir_fd=folder)
+        try:
+            with os.fdopen(handle, "wb") as out:
+                out.write(data)
+            os.replace(name, path.name, src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            os.unlink(name, dir_fd=folder)
+            raise
+    finally:
+        os.close(folder)

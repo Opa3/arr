@@ -83,13 +83,6 @@ def test_audiobookshelf_gets_config_and_metadata_folders(tmp_path: Path) -> None
     assert tmp_path / "c" / "audiobookshelf" / "metadata" in config
 
 
-def test_make_reports_only_what_it_created(tmp_path: Path) -> None:
-    (tmp_path / "exists").mkdir()
-    created = prepare._make(tmp_path / "exists" / "a" / "b")
-    assert created == [tmp_path / "exists" / "a", tmp_path / "exists" / "a" / "b"]
-    assert prepare._make(tmp_path / "exists") == []
-
-
 def test_create_folders_never_touches_existing_ones(tmp_path: Path) -> None:
     keep = tmp_path / "media"
     keep.mkdir()

@@ -16,6 +16,7 @@ src/arrcli/
   firstrun.py            ob Jellyfin, Audiobookshelf und Seerr schon einen Admin haben
   config.py              Ordner der Installation, arr.json, .env, .arr-secrets.json
   envfile.py             .env lesen und schreiben (Anführungszeichen, Rechte 0600)
+  files.py               Ordner und Dateien, die root dort anlegt, wo andere schreiben dürfen
   prepare.py             Ordner, Besitzer, Zeitzone, Standardwerte für .env
   install.py, commands.py, cli.py   die Befehle
   vpn.py                 `arr vpn`: Zustand, Prüfung, Start/Stopp, Einstellung von gluetun
@@ -53,6 +54,9 @@ Regeln, die der Aufbau durchsetzt:
 - **Keine Geheimnisse in Ausgaben.** `Http(..., secrets=[…])` maskiert sie in Fehlern; Schlüssel
   kommen nie in Logs, Berichte oder Tests (die Tests benutzen erfundene).
 - **`.env`, `.arr-secrets.json` und Sicherungen sind `0600`** vom ersten Byte an.
+- **Root arbeitet im Medienordner und unter `CONFIG_ROOT` nur über `files.py`.** Dort schreibt auch
+  der Benutzer der Dienste; ein `mkdir`, `chown` oder `write_text` über den Pfad folgte einem Link,
+  den er im passenden Moment dorthin legt.
 
 ## Prüfen
 

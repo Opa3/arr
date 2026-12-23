@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import providers, proxy
+from arrcli import files, providers, proxy
 from arrcli.catalog import CADDY, GLUETUN, SERVICES, settings_of
 from arrcli.config import DEFAULT_SUBNET, Home, State
 from arrcli.ui import UserError
@@ -189,20 +189,10 @@ def folders(state: State, media_dir: Path, config_root: Path) -> Tuple[List[Path
     return media, config
 
 
-def _make(path: Path) -> List[Path]:
-    """``mkdir -p``; returns exactly the folders that did not exist before, parents first."""
-    missing: List[Path] = []
-    node = path
-    while not node.exists():
-        missing.append(node)
-        node = node.parent
-    path.mkdir(parents=True, mode=0o775, exist_ok=True)
-    return list(reversed(missing))
-
-
 def _make_as(path: Path, puid: int, pgid: int) -> List[Path]:
-    """Like ``_make``, but as ``puid:pgid``: a NAS usually does not let root write (it maps root
-    to nobody), and the services are the ones who have to write there."""
+    """``mkdir -p`` as ``puid:pgid``, where root may not: a NAS usually does not let root write (it
+    maps root to nobody), and the services are the ones who have to write there. A link of that
+    user counts here, as it leads no further than the user gets anyway."""
     missing: List[Path] = []
     node = path
     while not node.exists():
@@ -218,39 +208,42 @@ def _make_as(path: Path, puid: int, pgid: int) -> List[Path]:
     return list(reversed(missing))
 
 
-def _own(path: Path, puid: int, pgid: int) -> bool:
-    """Give ``path`` to ``puid:pgid`` unless it has them already. False if that is not possible
-    (on a NAS the NAS decides who owns what)."""
+def _belongs(path: Path, owner: files.Owner) -> bool:
     try:
-        info = path.stat()
-        if (info.st_uid, info.st_gid) == (puid, pgid):
-            return True
-        os.chown(path, puid, pgid)
+        info = path.lstat()
     except OSError:
         return False
-    return True
+    return (info.st_uid, info.st_gid) == owner
 
 
 def create_folders(
     media: List[Path], config: List[Path], puid: int, pgid: int
 ) -> Tuple[List[Path], Optional[str]]:
-    """Create the folders and give the new ones to ``puid:pgid`` (only possible as root).
-    A folder that exists already, its parents and what is inside it are never touched.
-    Returns the created folders and a warning if their owner could not be set."""
+    """Create the folders and give the new ones to ``puid:pgid`` (only possible as root). What has
+    to be made above a folder with settings stays with root: nobody else can swap that folder for
+    another one before docker mounts it. A folder that exists already, its parents and what is
+    inside it are never touched. Returns the created folders and a warning if their owner could
+    not be set."""
+    owner = (puid, pgid) if os.geteuid() == 0 else None
     created: List[Path] = []
+    theirs: List[Path] = []
     for path in media + config:
         try:
             try:
-                new = _make(path)
-            except PermissionError:
-                if os.geteuid() != 0:
+                new = files.make_folder(path, owner, above=path in media)
+            except PermissionError as why:
+                if owner is None:
                     raise
-                new = _make_as(path, puid, pgid)  # a NAS that does not let root write
-            created += [p for p in new if p not in created]
+                try:
+                    new = _make_as(path, puid, pgid)
+                except PermissionError as error:
+                    raise PermissionError(f"{why}; als {puid}:{pgid}: {error}") from None
         except OSError as error:
             raise UserError(f"Der Ordner {path} lässt sich nicht anlegen: {error}") from None
-    if os.geteuid() == 0:
-        failed = [path for path in created if not _own(path, puid, pgid)]
+        created += new
+        theirs += new if path in media else new[-1:]
+    if owner is not None:
+        failed = [path for path in theirs if not _belongs(path, owner)]
         if failed:
             return created, (
                 f"Bei {len(failed)} Ordnern ließ sich der Besitzer nicht auf {puid}:{pgid} setzen "
