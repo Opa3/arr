@@ -206,8 +206,9 @@ def test_only_the_beszel_agent_and_autoheal_have_a_network_mode_of_their_own() -
             assert not service.vpn_capable and not service.port
 
 
-def test_watchtower_leaves_the_apps_and_the_tunnel_alone() -> None:
-    assert {n for n, s in SERVICES.items() if not s.auto_update} == {"audioarr", "filmarr", GLUETUN}
+def test_watchtower_leaves_the_apps_the_tunnel_and_the_docker_tools_alone() -> None:
+    held = {n for n, s in SERVICES.items() if not s.auto_update}
+    assert held == {"audioarr", "filmarr", GLUETUN, *docker_access(SERVICES)}
     for name in ("audioarr", "filmarr"):
         assert "${" in SERVICES[name].image  # pinned: `arr update` moves it, not Watchtower
 

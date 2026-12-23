@@ -163,20 +163,24 @@ def _bazarr_ini(text: str) -> Dict[str, str]:
 
 def read_seerr(name: str, path: Path) -> Found:
     try:
-        main = json.loads(path.read_text(encoding="utf-8")).get("main", {})
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        main = settings.get("main", {})
     except (OSError, ValueError) as error:
         return Found(name, path=str(path), problem=unreadable(path, error))
     key = str(main.get("apiKey") or "").strip()
-    if not key:
-        return Found(
-            name, path=str(path), problem="noch kein API-Key (die Einrichtung von Seerr fehlt)"
-        )
+    # The key is there from the first start, but Seerr refuses it until a person has gone through
+    # its setup (they become its first user).
+    if not key or settings.get("public", {}).get("initialized") is False:
+        todo = "dort zuerst Jellyfin wählen, dann `arr connect seerr`"
+        return Found(name, path=str(path), problem=f"noch nicht eingerichtet ({todo})")
     return Found(name, api_key=key, path=str(path))
 
 
 def read_jellyfin(name: str, path: Path) -> Found:
-    """Jellyfin's own database. A key made for arr or Filmarr wins, else the newest one.
-    Whether the table and columns are the same in every version is not verified."""
+    """Jellyfin's own database. A key made for arr or Filmarr wins, else the newest one. The image
+    that arr uses (linuxserver) keeps it in ``data/data/``, Jellyfin's own image in ``data/``."""
+    if not path.exists():
+        path = path.parent.parent / path.name
     if not path.exists():
         return Found(name, path=str(path), problem=f"{path.name} nicht gefunden")
     rows = None
@@ -210,7 +214,7 @@ READERS: Dict[str, tuple[str, Callable[[str, Path], Found]]] = {
     "sabnzbd": ("sabnzbd.ini", read_sabnzbd),
     "bazarr": ("config/config.yaml", read_bazarr),
     "seerr": ("settings.json", read_seerr),
-    "jellyfin": ("data/jellyfin.db", read_jellyfin),
+    "jellyfin": ("data/data/jellyfin.db", read_jellyfin),
 }
 
 

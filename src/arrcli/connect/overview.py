@@ -59,6 +59,10 @@ def table(report: Report, symbols: Optional[dict] = None) -> List[str]:
     return out
 
 
+INSIDE = "(nur im Docker-Netz)"
+"""Instead of the address at the server, for a service whose port is not published."""
+
+
 def address_rows(options: Options, found: dict) -> List[Tuple[str, str, str]]:
     """``(service, address in the Docker network, address at the server)`` per installed
     service with a web interface. A service in the VPN is reached as ``gluetun:<port>``."""
@@ -72,7 +76,7 @@ def address_rows(options: Options, found: dict) -> List[Tuple[str, str, str]]:
         inner = f"{host}:{port}{base}"
         if name in options.tunnelled:
             inner += "  (im VPN)"
-        rows.append((svc.title, inner, net.server(name)))
+        rows.append((svc.title, inner, net.server(name) if svc.published_port else INSIDE))
     return rows
 
 
@@ -147,7 +151,7 @@ def address_notes(options: Options) -> List[str]:
     ]
     if options.gateway:
         notes.append(
-            "Ein Dienst im VPN findet keinen außerhalb beim Namen: dorthin geht es über den "
-            f"Server im Docker-Netz, {options.gateway}:<Port des Servers>."
+            "Ein Dienst im VPN erreicht einen außerhalb über den Server im Docker-Netz, "
+            f"{options.gateway}:<Port des Servers>, mit gluetun ab 3.41 auch beim Namen."
         )
     return notes

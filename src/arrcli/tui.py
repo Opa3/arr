@@ -25,7 +25,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from arrcli import commands as cmd
 from arrcli import install, monitor, nas, nascli, prepare, proxy, proxycli, vpn
-from arrcli.catalog import DEFAULT_TUNNEL, GLUETUN, PACKAGES, SERVICES, service_titles
+from arrcli.catalog import DEFAULT_TUNNEL, PACKAGES, SERVICES, service_titles
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.progress import Question, Run, Step, TuiConsole
@@ -268,12 +268,8 @@ def one_line(text: str) -> str:
 
 
 def members(ctx: Context, name: str) -> List[str]:
-    """What an action on ``name`` touches: for gluetun the services in its tunnel too (without
-    gluetun they have no network, and a stopped gluetun leaves them running with nothing)."""
-    state = ctx.home.load_state()
-    if name == GLUETUN and state.vpn_enabled:
-        return [*state.tunnelled(), GLUETUN]
-    return [name]
+    """What an action on ``name`` touches: for gluetun the services in its tunnel too."""
+    return install.with_tunnel(ctx, [name])
 
 
 def act(ctx: Context, action: str, names: List[str]) -> str:
@@ -414,7 +410,7 @@ class App:
             self.descriptions[name] = (
                 svc.description if svc else "eigener Dienst (compose.custom.yaml)"
             )
-            if svc and svc.port:
+            if svc and svc.published_port:
                 self.urls[name] = f"http://{self.host_ip}:{svc.published_port}"
         if self.selected not in self.names:
             self.selected = self.names[0] if self.names else ""
@@ -885,6 +881,8 @@ class App:
 
     def logs(self, name: str) -> None:
         title = self.titles.get(name, name)
+        live = self.monitor.snapshot()[0].get(name)
+        container = (live.container if live else "") or name
         top = 0
         follow = True
         fetched: Optional[float] = None
@@ -893,7 +891,7 @@ class App:
             height, width = self.screen.size()
             area = max(1, height - 3)
             if fetched is None or (time.monotonic() - fetched > 2 and follow):
-                text = self.ctx.docker.logs(name, 300)
+                text = self.ctx.docker.logs(container, 300)
                 text = _CONTROL.sub("", _ANSI.sub("", text.replace("\r", "\n").expandtabs(4)))
                 lines = []
                 for raw in text.splitlines():

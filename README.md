@@ -54,7 +54,7 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `flaresolverr` | FlareSolverr: löst Cloudflare-Prüfungen für Indexer in Prowlarr |
 | `qui` | qui: eine zweite Oberfläche für qBittorrent |
 | `homarr` | Homarr: Startseite mit Kacheln für alle Dienste |
-| `dockhand`, `beszel`, `autoheal`, `watchtower` | Dockhand (Container im Browser), Beszel-Agent (meldet den Server an einen Hub), Autoheal (startet kranke Container neu), Watchtower (lädt nachts neue Images, außer für AudioARR, Filmarr und gluetun). **Diese vier bekommen den Docker-Zugang**, siehe die [Anleitung](docs/anleitung.md#zusatzdienste) |
+| `dockhand`, `beszel`, `autoheal`, `watchtower` | Dockhand (Container im Browser), Beszel-Agent (meldet den Server an einen Hub), Autoheal (startet kranke Container neu), Watchtower (lädt nachts neue Images, außer für AudioARR, Filmarr, gluetun und diese vier). **Diese vier bekommen den Docker-Zugang**, siehe die [Anleitung](docs/anleitung.md#zusatzdienste) |
 
 Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media-dir /srv/media`.
 
@@ -90,14 +90,15 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   alle oder einzelne (`arr connect radarr`, `arr connect qbittorrent --in radarr`), die Adressen für
   das, was von Hand bleibt (`arr connect --list`, in der Oberfläche `c`), und wie du ein vorhandenes
   YAMS anbindest (`arr connect --config-root /opt/yams/config`)
-- [Entwicklung](docs/entwicklung.md): Aufbau, Tests, was noch nicht an einem echten Server lief
+- [Entwicklung](docs/entwicklung.md): Aufbau, Tests, was mit echten Diensten lief und was noch nicht
 
 ## Stand
 
-Gebaut und getestet gegen Nachbauten der Apps und `docker compose config` für jede
-Paket-Kombination (Python 3.9 bis 3.13). **Noch nicht an einem echten Server probiert**: das ist
-der Probebetrieb; das gilt auch für die Verbindungen der Dienste untereinander (gegen die
-veröffentlichte Schnittstelle gebaut, mit Attrappen getestet). Nicht enthalten: Jellyfins
+Automatisch getestet gegen Nachbauten der Apps und mit `docker compose config` für jede
+Paket-Kombination (Python 3.9 bis 3.13). Dazu einmal von Hand mit den echten Diensten in Docker
+durchgespielt: Installation, Verbindungen, VPN, Sicherung, Update. **Noch nicht probiert** sind ein echter
+Download bis in die Bibliothek, ein echter VPN-Anbieter, ein echtes NAS und ein echtes Zertifikat; die
+ganze Liste steht in [Entwicklung](docs/entwicklung.md). Nicht enthalten: Jellyfins
 Einrichtungsassistent, Audiobookshelfs Root-Konto, Indexer in Prowlarr.
 
 MIT-Lizenz, siehe [LICENSE](LICENSE).

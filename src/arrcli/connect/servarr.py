@@ -38,6 +38,13 @@ class Servarr:
     def list(self, resource: str) -> List[Dict[str, Any]]:
         return list(self.http.get(f"{self.base}/{resource}") or [])
 
+    def read(self, resource: str) -> Dict[str, Any]:
+        """A resource there is only one of (``config/host``)."""
+        return dict(self.http.get(f"{self.base}/{resource}") or {})
+
+    def update(self, resource: str, body: Dict[str, Any]) -> None:
+        self.http.put(f"{self.base}/{resource}/{body['id']}", body)
+
     def create(self, resource: str, body: Dict[str, Any]) -> Dict[str, Any]:
         return self.http.post(f"{self.base}/{resource}", body) or {}
 

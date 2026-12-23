@@ -82,9 +82,9 @@ def _owner(ctx: Context, a: argparse.Namespace) -> Tuple[int, int]:
     who ran sudo."""
     env = ctx.home.env() if ctx.home.installed() else {}
     puid, pgid = getattr(a, "puid", None), getattr(a, "pgid", None)
-    if puid is None and env.get("PUID"):
+    if puid is None and env.get("PUID", "").isdigit():
         puid = int(env["PUID"])
-    if pgid is None and env.get("PGID"):
+    if pgid is None and env.get("PGID", "").isdigit():
         pgid = int(env["PGID"])
     if puid is None or pgid is None:
         _, found_uid, found_gid = prepare.detect_owner("")
@@ -573,12 +573,13 @@ def _setup(ctx: Context, system: System, a: argparse.Namespace) -> int:
     state.nas = plan.state_entry(_source_of(system, plan.mount))
     ctx.home.save_state(state)
     moved = bool(old_media) and old_media != plan.mount
+    env["MEDIA_ROOT"] = plan.mount
     if moved:
-        env["MEDIA_ROOT"] = plan.mount
         c.warn(
             f"Der Medienordner ist jetzt {plan.mount} (vorher {old_media}). Was dort lag, ist "
             f"nicht mitgekommen: kopieren mit `rsync -a {old_media}/ {plan.mount}/`."
         )
+    env = prepare.refresh_env(state, ctx.home, env)
     install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)

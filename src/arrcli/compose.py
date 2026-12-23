@@ -167,7 +167,7 @@ def _service(svc: Service, state: State) -> List[str]:
 
 def _ports(svc: Service, tunnel: bool) -> List[str]:
     """The ports published for the service: its own, or, in the tunnel, gluetun's."""
-    ports = [f"{svc.published_port}:{svc.port_in(tunnel)}"] if svc.port else []
+    ports = [f"{svc.published_port}:{svc.port_in(tunnel)}"] if svc.published_port else []
     return ports + list(svc.extra_ports)
 
 

@@ -13,8 +13,10 @@ src/arrcli/
   providers.py           VPN-Anbieter und ihre Zugangsdaten: die einzige Liste dafür
   proxy.py               Domain, Namen der Dienste, Caddyfile, Vorlagen für einen eigenen Proxy
   compose.py             erzeugt compose.yaml aus der Auswahl (schreibt, flickt nie)
+  firstrun.py            ob Jellyfin, Audiobookshelf und Seerr schon einen Admin haben
   config.py              Ordner der Installation, arr.json, .env, .arr-secrets.json
   envfile.py             .env lesen und schreiben (Anführungszeichen, Rechte 0600)
+  files.py               Ordner und Dateien, die root dort anlegt, wo andere schreiben dürfen
   prepare.py             Ordner, Besitzer, Zeitzone, Standardwerte für .env
   install.py, commands.py, cli.py   die Befehle
   vpn.py                 `arr vpn`: Zustand, Prüfung, Start/Stopp, Einstellung von gluetun
@@ -34,6 +36,7 @@ src/arrcli/
   connect/apps.py        AudioARR und Filmarr: Ersteinrichtung, API-Key
   connect/wire.py        in die Apps eintragen, die Apps verknüpfen; Optionen, Bericht, Adressen
   connect/links.py       die Verbindungen der Dienste untereinander (Tabelle und Handler)
+  connect/logins.py      eine Anmeldung einrichten, wo ein Dienst jeden hineinlässt
   connect/servarr.py     Radarr, Sonarr, Prowlarr: Einträge anlegen über das Schema des Dienstes
   connect/overview.py    `arr connect --list` und die Ansicht der Oberfläche: Stand und Adressen
   connect/managed.py     qBittorrent-Zugang; Hostliste, Ordner und Kategorien von SABnzbd
@@ -51,6 +54,9 @@ Regeln, die der Aufbau durchsetzt:
 - **Keine Geheimnisse in Ausgaben.** `Http(..., secrets=[…])` maskiert sie in Fehlern; Schlüssel
   kommen nie in Logs, Berichte oder Tests (die Tests benutzen erfundene).
 - **`.env`, `.arr-secrets.json` und Sicherungen sind `0600`** vom ersten Byte an.
+- **Root arbeitet im Medienordner und unter `CONFIG_ROOT` nur über `files.py`.** Dort schreibt auch
+  der Benutzer der Dienste; ein `mkdir`, `chown` oder `write_text` über den Pfad folgte einem Link,
+  den er im passenden Moment dorthin legt.
 
 ## Prüfen
 
@@ -175,8 +181,8 @@ dort nicht (dem Kernel fehlen die Clients).
   Pflichtwerte stehen in der Compose-Datei als `${NAME:?…}`, `arr start` und `arr config apply`
   prüfen sie vorher (`install.check_settings`).
 - **Etiketten**: `auto_update=False` nimmt einen Dienst aus Watchtower, `autoheal=False` aus Autoheal
-  (gluetun, AudioARR und Filmarr für Watchtower). Ein neuer Dienst bekommt beides, sofern er nichts
-  anderes sagt.
+  (gluetun, AudioARR, Filmarr und alles mit `docker_socket` für Watchtower). Ein neuer Dienst bekommt
+  beides, sofern er nichts anderes sagt.
 - **Newt**: `State.newt_services` (was freigegeben ist), `State.newt_reach()` (dazu gluetun, wenn ein
   Dienst im Tunnel freigegeben ist). `compose._networks` hängt nur diese Dienste an `arr_newt`;
   Newt selbst hängt nur dort. Ein neuer Dienst mit `public=True` wird von `newt.offer_new` freigegeben.
@@ -222,88 +228,65 @@ Eine Verbindung heißt „`source` wird in `target` eingetragen“ (`Link` in `c
    `FakeBazarr`, `FakeSeerr`): angelegt, zweiter Lauf ändert nichts, Trockenlauf legt nichts an,
    Dienst nicht erreichbar ist „blocked“.
 
-## Was bisher nicht gegen echte Dienste lief
+## Was gegen echte Dienste lief
 
-Gebaut und getestet ist gegen Nachbauten und `docker compose config`. Noch nicht an einem echten
-Server probiert (Probebetrieb):
+Im Dezember 2026 einmal von Hand durchgespielt, vor 0.4.0: die echten Images in einem eigenen Docker
+(29.10, Compose 5.8) auf einem Testrechner. Die Container hatten dabei kein Internet.
 
-- das Starten der echten Container und das Laden der Images von AudioARR und Filmarr ohne
-  Anmeldung (geht erst, wenn die Pakete auf `ghcr.io` öffentlich sind)
+- `arr install` und `arr connect` mit Radarr 7.0, Sonarr 4.0, Prowlarr 3.2, Bazarr 1.6, Jellyfin 12.4,
+  Seerr 3.5, SABnzbd 5.2, qBittorrent 5.3, Audiobookshelf 3.0, SearXNG und Mousehole 0.6, auch mit den
+  4K-Instanzen: jeder API-Key gefunden, jede Verbindung eingetragen und vom Dienst selbst geprüft
+- AudioARR 0.16.0 und Filmarr 0.7.0, aus ihrem Quelltext gebaut (AudioARR ohne ffmpeg):
+  Einrichtungscode, Admin-Zugang, API-Key und „Einrichtung prüfen“ in beiden Apps
+- die Anmeldungen, die `arr` einrichtet: ohne Passwort kommt niemand hinein, mit dem aus
+  `arr credentials` schon
+- gluetun 3.41 mit einem eigenen OpenVPN-Server daneben: einzelne Dienste und alles im Tunnel, hinein
+  und hinaus (`arr vpn add | remove`, `arr add vpn`, `arr remove vpn`), `arr restart | stop | start |
+  destroy gluetun`, eigene Dienste im Tunnel, Caddy und Newts Netz vor Diensten im Tunnel
+- Caddy ohne TLS: die Namen öffnen, wenn ein Dienst eingerichtet ist (`caddy reload` im laufenden
+  Container)
+- Pakete dazunehmen und entfernen, `arr update` auf eine andere Version der Apps, ein anderer
+  Benutzer (`PUID`, `PGID`), `arr backup`, Auspacken und `arr config apply`
+- der Umstieg einer Installation von 0.3.0: `arr self-update`, `arr update`, `arr connect`
+- die Oberfläche in `tmux`, und `get.sh` gegen das echte GitHub
+- Watchtower, Autoheal, Dockhand und Newt (mit `cap_drop: ALL`) starten und laufen
+
+## Was noch nicht gegen echte Dienste lief
+
+Gebaut nach Dokumentation und Quellen und mit Nachbauten getestet, aber nicht an der echten Sache
+probiert:
+
+- **ein Download vom Suchen bis in die Bibliothek**, ob Torrent oder Usenet
+- das Laden der veröffentlichten Images von AudioARR und Filmarr, und die Meldung von `ghcr.io`, wenn
+  es ein Image verweigert: `arr` erkennt sie an „denied“, „unauthorized“ oder „authentication“ in
+  der Ausgabe von `docker manifest inspect`
+- ältere Versionen der Dienste: probiert ist von jedem eine, die aktuelle. Offen ist, ob ältere die
+  Felder `useSsl`, `urlBase`, `movieCategory`/`tvCategory` und `syncLevel` unter diesem Namen führen
+  (fehlt eins, steht es in der Ausgabe). Ebenso ältere Versionen von Docker Compose (die Konfiguration
+  von SearXNG steht in `configs:`, das braucht 2.23.1)
+- gluetun mit einem echten Anbieter und mit WireGuard, der HTTP-Proxy für AudioARR, der weitergeleitete
+  Port (`arr vpn status` liest ihn aus `/tmp/gluetun/forwarded_port`) und `arr vpn check` gegen die
+  echten Auskunftsseiten
+- Mousehole mit einem echten MAM-Cookie
 - das NAS: ein echtes Einbinden per NFS und SMB (`mount.nfs`, `mount.cifs`) an einem echten NAS, die
   Meldungen, auf die `explain_mount_error` zielt (aus den Handbüchern und Beispielen, nicht an
   Geräten geprüft), die Auflistung der Freigaben mit `showmount` und `smbclient`, Hardlinks und
   Besitzer über SMB mit `forceuid`, die Reihenfolge beim Hochfahren mit `docker.service` und
   `RequiresMountsFor=`, ein LXC-Container
-- die Ersteinrichtung von AudioARR und Filmarr über `arr connect` an den echten Apps
-- Jellyfins Datenbank als Quelle für den API-Schlüssel (Tabelle `ApiKeys` aus der Dokumentation und
-  den Quellen, nicht an mehreren Versionen geprüft)
-- der qBittorrent-Zugang aus dem vorläufigen Passwort und in SABnzbd die `host_whitelist`, die
-  Ordner und die Kategorien (gebaut nach den Quellen von qBittorrent 5.2 und 5.3 und SABnzbd 5.2; die
-  Nachbauten in `tests/fakes.py` antworten so)
-- gluetun mit einem echten Anbieter, auch der HTTP-Proxy für AudioARR, der weitergeleitete Port
-  (`arr vpn status` liest ihn aus `/tmp/gluetun/forwarded_port`, nicht an einer echten gluetun-
-  Version geprüft) und die Umgebung des laufenden Containers in `arr vpn config`
-- Mousehole: das Image `tmmrtn/mousehole`, sein Zustandsordner (`MOUSEHOLE_STATE_DIR_PATH`, hier
-  `/var/lib/mousehole`), der Lauf als `PUID:PGID`, die Anmeldung mit `MOUSEHOLE_AUTH_PASSWORD`, die
-  Liste `MOUSEHOLE_ALLOWED_HOSTS` und der Lauf im Tunnel. Die Angaben stammen aus der Beschreibung
-  des Images auf Docker Hub, nicht aus einem Lauf
 - die Installation von Docker auf echten Systemen: das Skript von get.docker.com ist bekannt,
   aber von `install.sh` nur im Trockenlauf geprüft; die Pakete für Arch (`docker`,
   `docker-compose`) und openSUSE (`docker`, `docker-compose`) stammen aus den Paketlisten der
   Distributionen, nicht aus einem Lauf
-- Caddy mit einem echten Namen und echtem Zertifikat (Let's Encrypt). Geprüft ist nur, dass die
+- Caddy mit einem echten Namen und echtem Zertifikat (Let's Encrypt). Geprüft ist, dass die
   erzeugte Caddyfile für `auto`, `internal` und `off` mit dem echten `caddy validate` gültig ist,
-  mit und ohne Dateien in `custom/`. Dass ein Dienst im Tunnel (`gluetun:8081`) für Caddy
-  erreichbar ist (Firewall von gluetun), ist nicht probiert; ebenso `caddy reload` im laufenden
-  Container und die Hinweise für Jellyfin und Seerr (aus der Dokumentation, nicht aus einem Lauf)
-- `get.sh` gegen das echte GitHub (die Tests laufen gegen ein lokales Repository und einen
-  nachgebauten `git`)
-- die Meldung von `ghcr.io`, wenn es ein Image verweigert: `arr` erkennt sie an „denied“,
-  „unauthorized“ oder „authentication“ in der Ausgabe von `docker manifest inspect`
+  mit und ohne Dateien in `custom/`
+- Newt gegen ein echtes Pangolin (die Verbindung mit ID und Secret)
+- qui, Homarr (`SECRET_ENCRYPTION_KEY`) und das echte FlareSolverr (probiert ist ein Nachbau an seiner
+  Adresse), der Beszel-Agent mit einem echten Schlüssel und Hub, der nächtliche Lauf von Watchtower und
+  Autoheal bei einem kranken Container
 - die Merkdatei `/etc/arr/home` auf einem echten System (nicht schreibbar, anderer Benutzer)
-- SearXNG mit eingebetteter Konfiguration (`configs:` braucht Docker Compose ab 2.23.1)
-- die Oberfläche gegen ein echtes Docker: sie lief nur in einem Pseudo-Terminal (und in `tmux`)
-  gegen ein erfundenes `docker`. Nicht gesehen: die echte Ausgabe von `docker ps` und
-  `docker stats` auf einem Server (Formate nach der Dokumentation von Docker), das Verhalten bei
-  vielen Containern, andere Terminals (Mac-Terminal, Windows Terminal über SSH, PuTTY) und
-  Farben dort
-- die beiden 4K-Instanzen (`radarr4k`, `sonarr4k`) als echte Container; `docker compose config`
-  nimmt die Datei an, gestartet wurden sie nicht
-- die Wahl, welche Dienste im VPN laufen (`--vpn-services`, `arr vpn add | remove | set --services`,
-  `v` in der Oberfläche): geprüft sind die erzeugten Dateien (`docker compose config` für alle
-  Kombinationen, auch alles im Tunnel) und die Reihenfolge der Befehle (erst stoppen, dann
-  starten). Nicht probiert gegen ein echtes Docker: dass ein Dienst beim Wechsel seinen Port
-  freigibt und gluetun ihn übernimmt (oder umgekehrt), alle Dienste im Tunnel mit einem echten
-  Anbieter, die Ports der 4K-Instanzen (7879/8990) und von SearXNG (8082) im Tunnel
-  (`RADARR__SERVER__PORT`, `SONARR__SERVER__PORT`, `GRANIAN_PORT` aus den Dokumentationen), und
-  dass die Apps die Dienste unter `gluetun:<Port>` erreichen
-
-- Newt gegen ein echtes Pangolin (Verbindung mit ID und Secret, `cap_drop: ALL` und `no-new-privileges`
-  beim Image `fosrl/newt`, Newt ohne `NET_ADMIN` im Userspace-Modus laut Dokumentation, nicht
-  gelaufen), dass Newt `gluetun:<Port>` durch gluetuns Firewall erreicht und dass gluetun dem Netz
-  `arr_newt` beitreten und es verlassen kann, ohne die Dienste im Tunnel zu verlieren (`arr newt
-  allow|deny` stoppt sie dafür vorher)
-- die neuen Dienste als echte Container: Dockhand (Socket als `PUID:PGID`), Beszel-Agent (Schlüssel,
-  Host-Netz), qui, Homarr (`SECRET_ENCRYPTION_KEY`), FlareSolverr im Tunnel von Prowlarr,
-  Watchtower (die Abspaltung `nicholas-fedor/watchtower` mit Etiketten und mit Containern, die am
-  Netz von gluetun hängen) und Autoheal (wirkt nur bei Containern mit Healthcheck)
-- die Image-Namen und Umgebungsvariablen der neuen Dienste stammen aus deren Dokumentation, nicht
-  aus einem Lauf
-
-- die Verbindungen der Dienste untereinander (`connect/links.py`): gebaut gegen die
-  veröffentlichten OpenAPI-Beschreibungen von Radarr, Sonarr und Prowlarr (v3 und v1: Schema holen,
-  Felder nach Namen füllen, anlegen), die Einstellungen von Bazarr (`POST /api/system/settings`,
-  Formularfelder `settings-<bereich>-<name>`) und die Server-Schnittstelle von Seerr
-  (`/api/v1/settings/radarr` und `sonarr`). Getestet gegen Attrappen, die deren Antworten
-  nachsprechen; nicht gegen echte Dienste in mehreren Versionen. Offen: ob jede Version die Felder
-  `useSsl`, `urlBase`, `movieCategory`/`tvCategory` und `syncLevel` unter diesem Namen führt (fehlt
-  eins, steht es in der Ausgabe) und welches Qualitätsprofil Seerr bekommt (nach dem Namen
-  gewählt, sonst das erste)
-- die Adresse, unter der ein Dienst im VPN-Tunnel einen außerhalb erreicht: `arr` nimmt die erste
-  Adresse von `ARR_SUBNET` (den Server im Docker-Netz) mit dem Port, den der Server veröffentlicht,
-  weil ein Dienst im Netz von gluetun andere nicht beim Namen findet. Das folgt aus den Regeln von
-  Docker und gluetuns `FIREWALL_OUTBOUND_SUBNETS`, nicht aus einem Lauf; ob Prowlarr im Tunnel
-  Radarr so erreicht, ist der erste Punkt für den Probebetrieb
+- die Oberfläche bei vielen Containern und in anderen Terminals (Mac-Terminal, Windows Terminal über
+  SSH, PuTTY), und die Farben dort
 
 Nicht gebaut, bewusst: der Einrichtungsassistent von Jellyfin, Audiobookshelfs Root-Konto und
 Bibliothek, Indexer in Prowlarr, Keycloak.

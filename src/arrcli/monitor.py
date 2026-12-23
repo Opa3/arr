@@ -53,6 +53,8 @@ class Live:
     """``running``, ``exited``, ``created``, ``paused``, ``restarting``, ``dead``."""
     status: str
     """The human text: ``Up 3 hours (healthy)``."""
+    container: str = ""
+    """The name of the container, if it is another than that of the service."""
 
     @property
     def health(self) -> str:
@@ -64,12 +66,12 @@ class Live:
 
 
 def parse_ps(text: str) -> Dict[str, Live]:
+    """``Docker.ps_text`` by service."""
     live: Dict[str, Live] = {}
     for line in text.splitlines():
-        name, _, rest = line.partition("|")
-        state, _, status = rest.partition("|")
-        if name.strip():
-            live[name.strip()] = Live(state.strip().lower(), status.strip())
+        name, state, status, container = ([p.strip() for p in line.split("|")] + [""] * 4)[:4]
+        if name:
+            live[name] = Live(state.lower(), status, "" if container == name else container)
     return live
 
 
@@ -284,6 +286,9 @@ class Monitor:
                 if any(item.state == "running" for item in live.values())
                 else {}
             )
+            for name, item in live.items():  # docker stats knows only the names of containers
+                if item.container in usage:
+                    usage[name] = usage.pop(item.container)
         except UserError as error:
             with self._lock:
                 self._error = str(error)

@@ -8,7 +8,7 @@ import os
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from arrcli import envfile
 from arrcli.catalog import CADDY, DEFAULT_TUNNEL, GLUETUN, NEWT, SERVICES, Selection
@@ -95,6 +95,9 @@ class State:
     """Services that are offered under their own name (``<service>.<domain>``)."""
     proxy_hosts: Dict[str, str] = field(default_factory=dict)
     """Names that differ from ``<service>.<domain>``."""
+    proxy_waiting: List[str] = field(default_factory=list)
+    """Offered services that nobody has set up yet (``firstrun.py``): Caddy keeps their names
+    closed until then."""
     nas: Dict[str, str] = field(default_factory=dict)
     """The media folder is a NAS share (``arr nas``): ``protocol`` (nfs, smb or extern),
     ``source`` and ``mount``, never a login. While it is set, arr starts no container unless
@@ -149,7 +152,8 @@ class State:
         Newt)."""
         if not self.newt:
             return []
-        return [n for n in self.services() if n in self.newt_services and SERVICES[n].port]
+        allowed = self.newt_services
+        return [n for n in self.services() if n in allowed and SERVICES[n].published_port]
 
     def edge_through_gluetun(self) -> bool:
         """A service that Newt may reach runs in the tunnel: gluetun has to join ``arr_newt``,
@@ -175,7 +179,27 @@ class State:
         if self.proxy == "newt":
             return self.newt_reach()
         installed = self.services()
-        return [n for n in installed if n in self.proxy_services and SERVICES[n].port]
+        return [n for n in installed if n in self.proxy_services and SERVICES[n].published_port]
+
+
+def owner_of(env: Dict[str, str]) -> Tuple[int, int]:
+    """The user the services run as, from ``.env``."""
+    for key in ("PUID", "PGID"):
+        if not env.get(key, "").isdigit():
+            raise UserError(
+                f"In .env fehlt {key} (eine Zahl: die Benutzer- oder Gruppen-ID, der die Dateien "
+                f"gehören). Eintragen: arr config set {key} 1000"
+            )
+    return int(env["PUID"]), int(env["PGID"])
+
+
+def config_folders(name: str, config_root: Path) -> List[Path]:
+    """The folders below ``CONFIG_ROOT`` that this service gets."""
+    svc = SERVICES[name]
+    found = [config_root / (svc.config_host or name)] if svc.config_path else []
+    if name == "audiobookshelf":
+        found.append(config_root / "audiobookshelf" / "metadata")
+    return found
 
 
 class Home:
@@ -305,7 +329,8 @@ class Home:
 
     def save_env(self, values: Dict[str, str]) -> None:
         self.path.mkdir(parents=True, exist_ok=True)
-        envfile.write(self.env_file, envfile.render(values, ENV_SECTIONS))
+        before = envfile.read_raw(self.env_file)
+        envfile.write(self.env_file, envfile.render(values, ENV_SECTIONS, before))
 
     # --- secrets arr created itself --------------------------------------------------------
 

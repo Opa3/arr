@@ -10,7 +10,7 @@ import argparse
 import socket
 from typing import Any, Dict, List, Tuple
 
-from arrcli import install, newt, prepare, proxy
+from arrcli import firstrun, install, newt, prepare, proxy
 from arrcli.catalog import CADDY, PACKAGES, SERVICES
 from arrcli.config import State
 from arrcli.context import Context
@@ -58,9 +58,7 @@ def _apply(
     """Write the files again and let Docker pick up the change. ``reload``: a Caddy that runs
     already has to read its Caddyfile again (False if it is only just being started)."""
     c = ctx.console
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     changed = install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)
@@ -70,6 +68,8 @@ def _apply(
     ctx.docker.compose("up", "-d", *(["--remove-orphans"] if remove_orphans else []))
     install.reload_proxy(ctx, state, changed and reload)
     c.ok("Übernommen.")
+    for text in firstrun.notes(state):
+        c.warn(text)
 
 
 # --- status ----------------------------------------------------------------------------------
@@ -101,8 +101,9 @@ def status(ctx: Context, a: argparse.Namespace) -> int:
         c.say("")
         c.say("Angeboten unter:")
         for entry in found:
-            tool = "" if entry.public else "   (Verwaltungswerkzeug)"
-            c.say(f"  {_scheme(env)}://{entry.host:<40} {entry.title}{tool}")
+            mark = "" if entry.public else "   (Verwaltungswerkzeug)"
+            mark += "   (noch nicht eingerichtet)" if entry.waiting else ""
+            c.say(f"  {_scheme(env)}://{entry.host:<40} {entry.title}{mark}")
     elif state.proxy == proxy.NONE:
         c.say("")
         c.say("Einrichten: arr proxy setup (fragt), oder zum Beispiel")
@@ -339,6 +340,8 @@ def snippet(ctx: Context, a: argparse.Namespace) -> int:
     if not text:
         raise UserError("Es wird noch nichts angeboten. Dazunehmen: arr proxy add NAME")
     c.say(text.rstrip("\n"))
+    for warning in firstrun.notes(state):
+        c.warn(warning)
     c.dim(
         f"Der Proxy erreicht arr hier unter {a.target or '127.0.0.1'} "
         "(--target ADRESSE, wenn er auf einem anderen Rechner läuft)."

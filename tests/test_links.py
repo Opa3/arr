@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -54,7 +55,8 @@ class Stack:
                 f"auth:\n  apikey: {KEYS[name]}\ngeneral:\n  port: 6767\n"
             )
         elif name == "seerr":
-            (folder / "settings.json").write_text(json.dumps({"main": {"apiKey": KEYS[name]}}))
+            settings = {"main": {"apiKey": KEYS[name]}, "public": {"initialized": True}}
+            (folder / "settings.json").write_text(json.dumps(settings))
 
     def start(self, name: str) -> FakeServer:
         if name in ("radarr", "radarr4k"):
@@ -272,6 +274,18 @@ def test_a_service_that_moved_into_the_vpn_is_not_entered_a_second_time(make: An
     assert len(stack.servers["seerr"].servers["radarr"]) == 1  # type: ignore[attr-defined]
 
 
+def test_bazarr_and_seerr_say_too_that_the_other_one_moved(make: Any) -> None:
+    stack = make(["radarr", "bazarr", "jellyfin", "seerr"])
+    stack.start("bazarr"), stack.start("seerr")
+    assert "jetzt wäre es" not in _texts(stack.run()) + _texts(stack.run())
+    stack.tunnelled = ["radarr", "jellyfin"]
+    report = stack.run()
+    states, text = _states(report), _texts(report)
+    assert states["radarr→bazarr"] == "already" and states["jellyfin→seerr"] == "already"
+    assert "Radarr ist schon eingetragen (dort steht radarr:7878, jetzt wäre es gluetun" in text
+    assert "ist eingerichtet (dort steht jellyfin:8096, jetzt wäre es gluetun:8096" in text
+
+
 def test_dry_run_creates_nothing(make: Any) -> None:
     stack = make(["radarr", "prowlarr", "qbittorrent"])
     stack.start("radarr"), stack.start("prowlarr")
@@ -359,8 +373,8 @@ def test_prowlarr_in_the_vpn_is_given_to_radarr_as_gluetun(make: Any) -> None:
 def test_prowlarr_in_the_vpn_reaches_radarr_over_the_server_in_the_docker_network(
     make: Any,
 ) -> None:
-    """A service in the tunnel does not find the ones outside by name: Prowlarr gets the address
-    of the server in arr's network and Radarr's published port."""
+    """An older gluetun does not know the names in the Docker network: Prowlarr gets the address of
+    the server in arr's network and Radarr's published port."""
     stack = make(["radarr", "prowlarr"], ["prowlarr"])
     stack.start("radarr"), stack.start("prowlarr")
     report = stack.run(gateway="172.29.60.1")
@@ -382,6 +396,30 @@ def test_two_services_in_the_vpn_find_each_other_on_localhost(make: Any) -> None
     assert app["prowlarrUrl"] == "http://localhost:9696"
 
 
+def test_prowlarr_in_the_vpn_finds_flaresolverr_outside_by_its_name(make: Any) -> None:
+    """FlareSolverr has no port on the server, so the address of the server leads nowhere."""
+    stack = make(["prowlarr", "flaresolverr"], ["prowlarr"])
+    prowlarr = stack.start("prowlarr")
+    report = stack.run(gateway="172.29.60.1")
+    assert not report.failed, _texts(report)
+    entry = prowlarr.items["indexerproxy"][0]
+    assert _fields(entry)["host"] == "http://flaresolverr:8191/"
+    assert "dort steht" not in _texts(stack.run(gateway="172.29.60.1"))
+    # An older arr had entered the port on the server, which is closed now: said, not changed.
+    next(f for f in entry["fields"] if f["name"] == "host")["value"] = "http://172.29.60.1:8191/"
+    text = _texts(stack.run(gateway="172.29.60.1"))
+    assert "dort steht http://172.29.60.1:8191, jetzt wäre es http://flaresolverr:8191" in text
+
+
+def test_the_table_of_addresses_says_what_has_no_port_on_the_server(make: Any) -> None:
+    stack = make(["prowlarr", "flaresolverr"])
+    rows = {title: (inner, server) for title, inner, server in overview.address_rows(
+        stack.options(host_ip="192.168.1.10"), {}
+    )}  # fmt: skip
+    assert rows["Prowlarr"] == ("prowlarr:9696", "http://192.168.1.10:9696")
+    assert rows["FlareSolverr"] == ("flaresolverr:8191", "(nur im Docker-Netz)")
+
+
 def test_a_refused_entry_for_a_service_in_the_vpn_says_which_address_arr_took(make: Any) -> None:
     stack = make(["radarr", "prowlarr"], ["prowlarr"])
     options = stack.options(gateway="172.29.60.1")
@@ -389,7 +427,9 @@ def test_a_refused_entry_for_a_service_in_the_vpn_says_which_address_arr_took(ma
     link = links.Link("radarr", "prowlarr", "Anwendung", "prowlarr_app")
     hint = net.tunnel_hint(link)
     assert "Prowlarr läuft im VPN" in hint and "http://172.29.60.1:7878" in hint
-    assert "--url radarr=" in hint
+    assert "`arr connect radarr prowlarr --url radarr=http://radarr:7878`" in hint
+    by_name = links.Net(replace(options, urls={"radarr": "http://radarr:7878"}), {}, wire.Report())
+    assert by_name.tunnel_hint(link) == ""  # nothing else left to try
     outside = links.Link("radarr", "sonarr", "Anwendung", "prowlarr_app")
     assert net.tunnel_hint(outside) == ""
 
@@ -461,12 +501,24 @@ def test_seerr_gets_the_servers_and_the_4k_one_is_marked(make: Any) -> None:
 
 
 def test_seerr_needs_its_setup_first(make: Any) -> None:
-    stack = make(["radarr", "seerr"])
-    stack.start("seerr")
-    (stack.root / "seerr" / "settings.json").write_text(json.dumps({"main": {}}))
+    """A fresh Seerr has a key in its file already and refuses it: that is no failure."""
+    stack = make(["radarr", "jellyfin", "seerr"])
+    seerr = stack.start("seerr")
+    assert isinstance(seerr, FakeSeerr)
+    seerr.initialized = False
+    fresh = {"main": {"apiKey": KEYS["seerr"]}, "public": {"initialized": False}}
+    (stack.root / "seerr" / "settings.json").write_text(json.dumps(fresh))
     report = stack.run()
+    assert not report.failed, _texts(report)
     assert _states(report)["radarr→seerr"] == "blocked"
-    assert "Einrichtung von Seerr" in _texts(report)
+    assert _states(report)["jellyfin→seerr"] == "manual"
+    assert "Radarr → Seerr (Server): Seerr: noch nicht eingerichtet" in _texts(report)
+
+
+def test_seerr_with_its_setup_done_needs_nobody_any_more(make: Any) -> None:
+    stack = make(["radarr", "jellyfin", "seerr"])
+    stack.start("seerr"), stack.start("radarr")
+    assert _states(stack.run())["jellyfin→seerr"] == "already"
 
 
 # --- choosing and showing ----------------------------------------------------------------------

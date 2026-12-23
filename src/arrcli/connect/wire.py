@@ -64,6 +64,9 @@ class Options:
     into: List[str] = field(default_factory=list)
     """Only links that enter something *into* these services (with ``names``: only those
     names, entered into these)."""
+    logins: bool = False
+    """Set a login where a service lets everybody in (``logins.py``). Only for an installation by
+    arr: in a system that somebody else set up it is not arr's business."""
 
     def wants(self, source: str, target: str) -> bool:
         """Is the link "``source`` is entered into ``target``" chosen? ``source`` is empty for
@@ -125,6 +128,11 @@ class SecretStore:
         data[name] = {**data.get(name, {}), **values}
         self._save(data)
 
+    def drop(self, name: str) -> None:
+        data = self._load()
+        if data.pop(name, None) is not None:
+            self._save(data)
+
 
 # --- addresses -----------------------------------------------------------------------------
 
@@ -135,7 +143,7 @@ def service_url(name: str, found: Found, options: Options) -> str:
         return options.urls[name].rstrip("/")
     svc = SERVICES.get(name)
     if options.address_mode == "host":
-        port = svc.published_port if svc else found.port
+        port = (svc.published_port if svc else 0) or found.port
         return f"http://{options.host_ip}:{port}{found.url_base}"
     tunnel = name in options.tunnelled
     # In the tunnel a service that shares its port with another listens on another one.
@@ -196,8 +204,8 @@ def ensure_access(
 
     raise UserError(
         f"{app.title} hat schon einen Admin, und arr kennt keinen gültigen API-Key. In "
-        f"{app.title} unter Einstellungen → Anmeldung → „API-Key erzeugen“ einen holen und "
-        f"mit --{app.name}-key (oder ARR_{app.name.upper()}_KEY) übergeben. "
+        f"{app.title} unter Einstellungen → Anmeldung → „API-Key erzeugen“ einen holen, dann "
+        f"`arr connect --{app.name}-key`: es fragt danach (Skripte: ARR_{app.name.upper()}_KEY). "
         "Mit --rotate-keys macht arr das selbst, wenn es den Admin angelegt hat."
     )
 
@@ -334,8 +342,9 @@ def wire_audioarr(http: Http, found: Dict[str, Found], options: Options, report:
         else:
             report.add(
                 "skip",
-                "AudioARR ← Audiobookshelf: Token fehlt (Audiobookshelf → Einstellungen → "
-                "Benutzer → Konto → API-Token, dann --abs-token).",
+                "AudioARR ← Audiobookshelf: API-Schlüssel fehlt. In Audiobookshelf unter "
+                "Einstellungen → API-Schlüssel einen holen (ältere Versionen: das Token beim "
+                "Benutzer), dann `arr connect --abs-token`.",
                 ("audiobookshelf", "audioarr", "Verbindung"),
                 "blocked",
             )
@@ -468,7 +477,7 @@ def run(
 
     from arrcli.connect import links  # links.py needs this module: import it late
 
-    links.run(options, found, report)
+    links.run(options, found, report, store)
 
     apps: Dict[str, App] = {}
     https: Dict[str, Http] = {}

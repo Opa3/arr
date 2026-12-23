@@ -13,6 +13,7 @@ import shutil
 import subprocess
 from typing import Dict, Tuple
 
+from arrcli import monitor, prepare
 from arrcli.context import Context
 from arrcli.ui import UserError
 
@@ -26,8 +27,12 @@ EXAMPLES: Dict[str, Tuple[str, str]] = {
     image: ghcr.io/gethomepage/homepage:latest
     container_name: homepage
     restart: unless-stopped
+    environment:
+      HOMEPAGE_ALLOWED_HOSTS: "SERVER-IP:3001"  # womit du es öffnest, mit Komma auch mehrere
+    volumes:
+      - "${CONFIG_ROOT}/homepage:/app/config"
     ports:
-      - "3000:3000"
+      - "3001:3000"
 """,
     ),
     "medien": (
@@ -91,7 +96,7 @@ def cmd_custom(ctx: Context, a: argparse.Namespace) -> int:
         if a.name not in EXAMPLES:
             raise UserError(f"Das Beispiel „{a.name}“ gibt es nicht: {', '.join(EXAMPLES)}.")
         c.say(f"# Unter `services:` in {ctx.home.custom_file} einfügen:")
-        c.say(EXAMPLES[a.name][1].rstrip("\n"))
+        c.say(EXAMPLES[a.name][1].rstrip("\n").replace("SERVER-IP", prepare.host_ip()))
         return 0
     if a.action == "edit":
         if not ctx.home.custom_file.exists():
@@ -110,10 +115,7 @@ def cmd_custom(ctx: Context, a: argparse.Namespace) -> int:
         c.say(f"Keine eigenen Dienste in {ctx.home.custom_file}.")
         c.say("Beispiele: arr custom example. Bearbeiten: arr custom edit")
         return 0
+    live = monitor.parse_ps(ctx.docker.ps_text())
     for name in names:
-        found = ctx.docker.container_state(name)
-        shown = (
-            "nicht angelegt" if found is None else ("läuft" if found[0] == "running" else found[0])
-        )
-        c.say(f"{name:<20} {shown}")
+        c.say(f"{name:<20} {monitor.describe(live.get(name))[1]}")
     return 0

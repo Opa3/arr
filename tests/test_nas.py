@@ -302,6 +302,22 @@ def test_nfs_exports_are_read_from_showmount(tmp_path: Path) -> None:
     assert nas.list_nfs_exports(fake, "nas") == []
 
 
+def test_an_nfs_path_may_have_spaces(tmp_path: Path) -> None:
+    fake = FakeSystem(tmp_path)
+    fake.listing["showmount"] = "/volume1/My Media 192.168.1.0/24\n/volume1/tv       (everyone)\n"
+    assert nas.list_nfs_exports(fake, "nas") == ["/volume1/My Media", "/volume1/tv"]
+    assert nas.parse_address("nfs://nas/volume1/My Media").path == "/volume1/My Media"
+
+
+def test_names_with_control_characters_do_not_reach_the_terminal(tmp_path: Path) -> None:
+    fake = FakeSystem(tmp_path)
+    evil = "a\x1b]52;c;Y3VybA==\x07\x1b[2K"
+    fake.listing["showmount"] = f"/volume1/media *\n/{evil} *\n"
+    fake.listing["smbclient"] = f"Disk|{evil}|x\nDisk|Müsik und mehr|\n"
+    assert nas.list_nfs_exports(fake, "nas") == ["/volume1/media"]
+    assert nas.list_smb_shares(fake, "nas", "", "") == ["Müsik und mehr"]
+
+
 def test_smb_shares_are_listed_with_the_password_in_the_environment(tmp_path: Path) -> None:
     fake = FakeSystem(tmp_path)
     fake.listing["smbclient"] = "Disk|medien|Filme\nDisk|IPC$|\nIPC|IPC$|x\nDisk|backup|\n"
@@ -401,6 +417,7 @@ def test_docker_compose_will_not_start_containers_without_the_nas(
     home.save_state(
         State(packages=["audiobooks"], nas={"protocol": NFS, "source": "n:/m", "mount": "/srv/m"})
     )
+    home.save_env({"PUID": "1000", "PGID": "1000"})
     ran: List[List[str]] = []
     monkeypatch.setattr(
         subprocess,
@@ -982,10 +999,10 @@ def test_folders_whose_owner_cannot_be_set_give_a_hint_not_a_crash(
 ) -> None:
     from arrcli import prepare
 
-    def refuse(path: object, uid: int, gid: int) -> None:
+    def refuse(folder: int, uid: int, gid: int) -> None:
         raise PermissionError("squashed")
 
-    monkeypatch.setattr(os, "chown", refuse)
+    monkeypatch.setattr(os, "fchown", refuse)
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     created, warning = prepare.create_folders([tmp_path / "m" / "movies"], [], 4242, 4242)
     assert tmp_path / "m" / "movies" in created
@@ -999,17 +1016,19 @@ def test_a_nas_that_does_not_let_root_write_gets_the_folders_made_as_the_service
 
     asked: List[str] = []
 
-    def deny(self: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+    really = os.mkdir
+
+    def deny(name: str, mode: int = 0o777, *, dir_fd: int = -1) -> None:
         raise PermissionError("root squashed")
 
     def as_user(cmd: List[str], **kw: object) -> subprocess.CompletedProcess:
         asked.append(f"{cmd[-1]} as {kw['user']}:{kw['group']}")
-        os.makedirs(cmd[-1])
+        really(target.parent)
+        really(target)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(os, "chown", lambda *a: None)
-    monkeypatch.setattr(Path, "mkdir", deny)
+    monkeypatch.setattr(os, "mkdir", deny)
     monkeypatch.setattr(subprocess, "run", as_user)
     target = tmp_path / "nas" / "movies"
     created, _ = prepare.create_folders([target], [], 1000, 1000)

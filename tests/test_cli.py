@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import socket
 import stat
 import tarfile
 from pathlib import Path
@@ -15,8 +16,9 @@ import pytest
 
 from arrcli import envfile
 from arrcli.cli import main
-from arrcli.commands import _choose_folders
+from arrcli.commands import _choose_folders, _ports_in_use
 from arrcli.config import Home
+from arrcli.connect import wire
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.ui import Console, UserError
@@ -37,7 +39,12 @@ class Calls:
         self.envs: Dict[str, Dict[str, str]] = {}  # container -> its environment
         self.ips: Dict[str, str] = {}  # container -> the address it shows to the internet
         self.host_ip = "203.0.113.5"  # the address of the server itself
+        self.set_up: Dict[str, bool] = {}  # Jellyfin, … : has it had its first setup?
         self.forwarded_port = ""
+        self.own_in_tunnel: List[str] = []  # services of compose.custom.yaml in gluetun's network
+
+    def running_now(self, home: Home) -> List[str]:
+        return self.running if self.running is not None else home.load_state().services()
 
 
 @pytest.fixture
@@ -55,12 +62,17 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.setattr(Docker, "compose", compose)
     monkeypatch.setattr(Docker, "validate", lambda self: None)
     monkeypatch.setattr(Docker, "logs", lambda self, container, tail=400: seen.logs_text)
+    monkeypatch.setattr(Docker, "running", lambda self: seen.running_now(self.home))
+    monkeypatch.setattr(Docker, "running_services", lambda self: seen.running_now(self.home))
     monkeypatch.setattr(
         Docker,
-        "running",
-        lambda self: (
-            seen.running if seen.running is not None else self.home.load_state().services()
-        ),
+        "sharing_network",
+        lambda self, name: [*self.home.load_state().tunnelled(), *seen.own_in_tunnel],
+    )
+    monkeypatch.setattr(
+        Docker,
+        "ps_text",
+        lambda self: "".join(f"{n}|{s}||arr-{n}-1\n" for n, (s, _) in seen.states.items()),
     )
     monkeypatch.setattr(Docker, "pull_denied", lambda self, image: False)
     monkeypatch.setattr(Docker, "container_state", lambda self, name: seen.states.get(name))
@@ -73,6 +85,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
     monkeypatch.setattr(Docker, "exec", exec_in)
     monkeypatch.setattr("arrcli.vpn.host_public_ip", lambda: seen.host_ip)
+    monkeypatch.setattr("arrcli.firstrun.is_set_up", lambda name, url="": seen.set_up.get(name))
     monkeypatch.setattr("arrcli.connect.apps.time.sleep", lambda _s: None)
     monkeypatch.setattr("arrcli.commands.time.sleep", lambda _s: None)
     monkeypatch.setattr("arrcli.install.time.sleep", lambda _s: None)
@@ -100,6 +113,12 @@ def install(
 
 def state(home: Path) -> Dict[str, Any]:
     return json.loads((home / "arr.json").read_text(encoding="utf-8"))
+
+
+def own_service(home: Path, *names: str) -> None:
+    """Services of the person's own in ``compose.custom.yaml``."""
+    text = "services:\n" + "".join(f"  {n}:\n    image: example\n" for n in names)
+    (home / "compose.custom.yaml").write_text(text, encoding="utf-8")
 
 
 # --- the plain commands ------------------------------------------------------------------------
@@ -269,6 +288,30 @@ def test_install_refuses_busy_ports(
     assert code == 1
     assert "8081" in capsys.readouterr().err
     assert calls.compose == []
+
+
+def test_a_port_is_free_as_soon_as_nobody_listens_any_more() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        assert _ports_in_use([port]) == [port]
+        with socket.create_connection(("127.0.0.1", port)):
+            accepted, _ = server.accept()
+            accepted.close()  # the server hangs up first: its side winds down for a minute
+    assert _ports_in_use([port]) == []
+
+
+def test_ports_that_only_root_may_open_are_free_unless_somebody_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Refused(socket.socket):
+        def bind(self, address: Any) -> None:
+            raise PermissionError(13, "Permission denied")
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        monkeypatch.setattr("arrcli.commands.socket.socket", Refused)
+        assert _ports_in_use([port]) == [port]
+    assert _ports_in_use([port]) == []
 
 
 # --- start, stop, ... --------------------------------------------------------------------------
@@ -464,6 +507,20 @@ def test_remove_a_service_and_a_package(
     assert "audioarr" in text and "qbittorrent" in text  # still needed by audiobooks
 
 
+def test_the_last_service_cannot_be_removed(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """compose does not take a file without a service: after that no command worked any more."""
+    assert install(home, tmp_path, "usenet") == 0
+    for name in ("usenet", "sabnzbd"):
+        assert run(home, "-y", "remove", name) == 1
+        assert "arr destroy" in capsys.readouterr().err
+    assert calls.compose == [] and "sabnzbd" in (home / "compose.yaml").read_text()
+    other = tmp_path / "other"
+    assert install(other, tmp_path, "usenet", "--without", "sabnzbd") == 1
+    assert "kein Dienst" in capsys.readouterr().err and not (other / "arr.json").exists()
+
+
 def test_remove_asks_first(installed: Path, calls: Calls) -> None:
     assert run(installed, "remove", "movies") == 1
     assert calls.compose == []
@@ -495,6 +552,42 @@ def test_regenerate_keeps_hand_edits_to_env(installed: Path, calls: Calls) -> No
     assert envfile.read(installed / ".env")["MY_OWN_SETTING"] == "keep"
 
 
+@pytest.mark.parametrize("name", ["PUID", "PGID", "MEDIA_ROOT"])
+def test_what_only_the_person_knows_stays_in_env(
+    installed: Path, calls: Calls, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(installed, "config", "unset", name) == 1
+    assert f"arr config set {name}" in capsys.readouterr().err
+    env = envfile.read(installed / ".env")
+    del env[name]  # taken out by hand
+    (installed / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()), "utf-8")
+    for args in (("config", "apply"), ("-y", "add", "series"), ("config", "regenerate")):
+        assert run(installed, *args) == 1
+        assert f"arr config set {name}" in capsys.readouterr().err
+    assert calls.compose == []
+
+
+def test_a_line_taken_out_of_env_comes_back_with_its_default(
+    installed: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    for name in ("TZ", "CONFIG_ROOT", "ARR_SUBNET"):
+        assert run(installed, "config", "unset", name) == 0
+    assert run(installed, "config", "apply") == 0
+    env = envfile.read(installed / ".env")
+    assert env["TZ"] == "Asia/Tokyo" and env["CONFIG_ROOT"] == str(installed / "config")
+    assert env["ARR_SUBNET"]
+
+
+def test_another_user_says_what_stays_to_do(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    media = envfile.read(installed / ".env")["MEDIA_ROOT"]
+    group = envfile.read(installed / ".env")["PGID"]
+    assert run(installed, "config", "set", "PUID", "1001") == 0
+    assert f"sudo chown -R 1001:{group} {media}" in capsys.readouterr().out
+
+
 def test_config_show(installed: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert run(installed, "config") == 0
     out = capsys.readouterr().out
@@ -518,7 +611,159 @@ def test_backup_is_private_and_skips_caches(installed: Path, tmp_path: Path, cal
     assert "arr/.env" in names and "arr/arr.json" in names
     assert not any("jellyfin/cache" in n for n in names)
     # Stopped before, started after.
-    assert calls.compose[0] == ("stop",) and calls.compose[-1][:2] == ("up", "-d")
+    assert calls.compose[0] == ("stop",) and calls.compose[-1][0] == "start"
+
+
+def test_whatever_happens_to_gluetun_happens_to_its_tunnel(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Alone, a restarted gluetun leaves the services in its network on the old one, which is dead
+    (seen with real containers), and so do the services of the person's own."""
+    own_service(vpn_installed, "whoami")
+    calls.own_in_tunnel = ["whoami"]
+    everything = ("qbittorrent", "prowlarr", "mousehole", "whoami", "gluetun")
+    assert run(vpn_installed, "restart", "gluetun") == 0
+    assert calls.compose == [("stop", *everything), ("up", "-d", *everything)]
+    assert "qBittorrent, Prowlarr, Mousehole, whoami" in capsys.readouterr().out
+    for command in (["stop"], ["start"], ["-y", "destroy"]):
+        calls.compose.clear()
+        assert run(vpn_installed, *command, "gluetun") == 0
+        assert all(set(everything) <= set(call) for call in calls.compose), calls.compose
+    for action in ("restart", "stop", "start"):
+        calls.compose.clear()
+        assert run(vpn_installed, "vpn", action) == 0
+        assert all(set(everything) <= set(call) for call in calls.compose), calls.compose
+    calls.compose.clear()
+    assert run(vpn_installed, "restart", "audiobookshelf", "gluetun") == 0
+    assert calls.compose[0] == ("stop", "audiobookshelf", *everything)
+    calls.compose.clear()
+    assert run(vpn_installed, "restart", "prowlarr") == 0  # one in the tunnel: only that one
+    assert calls.compose[0] == ("stop", "prowlarr")
+
+
+def test_an_own_service_in_the_tunnel_stops_when_the_tunnel_changes(
+    vpn_installed: Path, calls: Calls
+) -> None:
+    own_service(vpn_installed, "whoami")
+    calls.own_in_tunnel = ["whoami"]
+    assert run(vpn_installed, "vpn", "remove", "mousehole") == 0
+    assert calls.compose[0][0] == "stop" and "whoami" in calls.compose[0]
+
+
+def test_a_service_that_the_own_ones_need_is_not_removed(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """compose would refuse the two files together, and nothing would start any more."""
+    before = (vpn_installed / "arr.json").read_text()
+    own_service(vpn_installed, "whoami")
+    calls.own_in_tunnel = ["whoami"]
+    assert run(vpn_installed, "-y", "remove", "vpn") == 1
+    assert "whoami" in capsys.readouterr().err
+    calls.own_in_tunnel = []
+    own_service(vpn_installed, "mousehole")  # something added to a service of arr
+    assert run(vpn_installed, "-y", "remove", "mam") == 1
+    assert "mousehole" in capsys.readouterr().err
+    assert calls.compose == [] and (vpn_installed / "arr.json").read_text() == before
+
+
+def test_backup_starts_again_what_ran_and_nothing_else(
+    installed: Path, tmp_path: Path, calls: Calls
+) -> None:
+    """The own services too; one that was stopped before stays stopped."""
+    own_service(installed, "whoami")
+    calls.running = ["audiobookshelf", "whoami"]
+    assert run(installed, "backup", str(tmp_path)) == 0
+    assert calls.compose == [("stop",), ("start", "audiobookshelf", "whoami")]
+    calls.compose.clear()
+    calls.running = []
+    later(tmp_path)
+    assert run(installed, "backup", str(tmp_path)) == 0
+    assert calls.compose == []
+    calls.running = ["audiobookshelf"]
+    later(tmp_path)
+    assert run(installed, "backup", "--hot", str(tmp_path)) == 0
+    assert calls.compose == []
+
+
+def later(folder: Path) -> None:
+    """Backups are named by the second: move the ones that are there out of the way."""
+    for file in folder.glob("arr-backup-*.tar.gz"):
+        file.unlink()
+
+
+def test_backup_takes_settings_that_are_kept_elsewhere(
+    installed: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    elsewhere = tmp_path / "ssd" / "settings"
+    (elsewhere / "radarr").mkdir(parents=True)
+    (elsewhere / "radarr" / "radarr.db").write_text("films")
+    (elsewhere / "jellyfin" / "cache").mkdir(parents=True)
+    (elsewhere / "jellyfin" / "cache" / "big.bin").write_text("x")
+    env = envfile.read(installed / ".env")
+    Home(installed).save_env({**env, "CONFIG_ROOT": str(elsewhere)})
+    target = tmp_path / "backups"
+    target.mkdir()
+    assert run(installed, "backup", str(target)) == 0
+    assert str(elsewhere) in capsys.readouterr().out
+    with tarfile.open(next(target.glob("*.tar.gz"))) as tar:
+        names = tar.getnames()
+    assert "arr/.env" in names and "arr-config/radarr/radarr.db" in names
+    assert not any("jellyfin/cache" in n for n in names)
+    later(target)
+    Home(installed).save_env({**env, "CONFIG_ROOT": str(tmp_path / "gone")})
+    calls.compose.clear()
+    assert run(installed, "backup", str(target)) == 1  # not "done" without a single database
+    assert "CONFIG_ROOT" in capsys.readouterr().err
+    assert calls.compose == [] and not list(target.iterdir())
+
+
+def test_a_backup_in_the_folder_of_arr_does_not_pack_the_older_ones(
+    installed: Path, calls: Calls
+) -> None:
+    folder = installed / "backups"
+    folder.mkdir()
+    (folder / "arr-backup-2026-01-01-000000.tar.gz").write_text("old")
+    (folder / "notes.txt").write_text("keep")
+    assert run(installed, "backup", str(folder)) == 0
+    newest = max(folder.glob("arr-backup-*.tar.gz"))
+    with tarfile.open(newest) as tar:
+        names = [n for n in tar.getnames() if n.startswith("arr/backups")]
+    assert sorted(names) == ["arr/backups", "arr/backups/notes.txt"]
+
+
+def test_backup_says_when_others_can_read_it(
+    installed: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """An SMB share gives every file the same rights, whatever is asked for."""
+    assert run(installed, "backup", str(tmp_path)) == 0
+    assert "Dateirechte" not in capsys.readouterr().out
+    later(tmp_path)
+    real_open = os.open
+
+    def open_on_a_share(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        fd = real_open(path, flags, mode, **kwargs)
+        if str(path).endswith(".tar.gz"):
+            os.fchmod(fd, 0o664)
+        return fd
+
+    monkeypatch.setattr("arrcli.commands.os.open", open_on_a_share)
+    assert run(installed, "backup", str(tmp_path)) == 0
+    assert "Dateirechte" in capsys.readouterr().out
+
+
+def test_half_a_backup_is_thrown_away_and_the_services_start_again(
+    installed: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    def full(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(tarfile.TarFile, "add", full)
+    assert run(installed, "backup", str(tmp_path)) == 1
+    assert "No space left" in capsys.readouterr().err
+    assert not list(tmp_path.glob("arr-backup-*"))
+    assert calls.compose[-1][0] == "start"
 
 
 def test_backup_into_a_missing_folder(
@@ -623,9 +868,11 @@ def test_connect_dry_run_writes_nothing(home: Path, yams: Path, calls: Calls) ->
 
 
 def test_connect_managed_install_uses_container_names(
-    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
+    installed: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
     # arr's own install: keys come from <home>/config/<service>/config.xml.
+    monkeypatch.setenv("ARR_QBITTORRENT_PASSWORD", "pw")
     for name, port in (("radarr", 7878), ("prowlarr", 9696)):
         folder = installed / "config" / name
         (folder / "config.xml").write_text(
@@ -635,7 +882,7 @@ def test_connect_managed_install_uses_container_names(
     with FakeApp("audioarr") as audioarr, FakeApp("filmarr") as filmarr:
         code = run(
             installed, "connect", "--audioarr-url", audioarr.url, "--filmarr-url", filmarr.url,
-            "--qbittorrent-user", "arr", "--qbittorrent-password", "pw",
+            "--qbittorrent-user", "arr",
         )  # fmt: skip
         assert code == 0, capsys.readouterr()
         kinds = {c["kind"]: c["base_url"] for c in filmarr.connections}
@@ -649,6 +896,7 @@ def test_connect_with_everything_in_the_vpn_uses_gluetun_for_every_address(
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
     monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    monkeypatch.setenv("ARR_QBITTORRENT_PASSWORD", "pw")
     code = install(
         home, tmp_path, "audiobooks,movies,audioarr,filmarr", "--vpn-provider", "protonvpn",
         "--vpn-services", "all",
@@ -662,7 +910,7 @@ def test_connect_with_everything_in_the_vpn_uses_gluetun_for_every_address(
     with FakeApp("audioarr") as audioarr, FakeApp("filmarr") as filmarr:
         code = run(
             home, "connect", "--audioarr-url", audioarr.url, "--filmarr-url", filmarr.url,
-            "--qbittorrent-user", "arr", "--qbittorrent-password", "pw",
+            "--qbittorrent-user", "arr",
         )  # fmt: skip
         assert code == 0, capsys.readouterr()
         kinds = {c["kind"]: c["base_url"] for c in filmarr.connections}
@@ -792,6 +1040,57 @@ def test_config_set_takes_secrets_from_standard_input(
     assert run(home, "-y", "config", "set", "MOUSEHOLE_AUTH_PASSWORD", "-") == 1  # not empty
 
 
+def test_connect_refuses_secrets_on_the_command_line(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for option in ("--audioarr-key", "--filmarr-key", "--qbittorrent-password", "--abs-token"):
+        for given in ([option, "typed-on-the-line"], [f"{option}=typed-on-the-line"]):
+            assert run(installed, "connect", "sonarr", *given) == 1
+            err = capsys.readouterr().err
+            assert "Befehlszeile" in err and "typed-on-the-line" not in err
+            assert f"ARR_{option[2:].replace('-', '_').upper()}" in err  # how else
+
+
+def _chosen(home: Path, monkeypatch: pytest.MonkeyPatch, *args: str) -> Tuple[int, wire.Options]:
+    """``arr connect`` up to the point where the services would be asked."""
+    seen: List[wire.Options] = []
+
+    def fake_run(options: wire.Options, *_rest: Any) -> wire.Report:
+        seen.append(options)
+        return wire.Report()
+
+    monkeypatch.setattr(wire, "run", fake_run)
+    code = run(home, "connect", *args)
+    return code, (seen or [wire.Options(config_root=home, installed=[])])[0]
+
+
+def test_connect_asks_for_secrets_without_echo(
+    installed: Path, calls: Calls, interactive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_AUDIOARR_KEY", "from-the-environment")
+    asked = interactive(secrets=["token-1", "password-1"][::-1])
+    code, options = _chosen(
+        installed, monkeypatch, "--abs-token", "--qbittorrent-password", "--dry-run"
+    )
+    assert code == 0 and len(asked.secret_prompts) == 2
+    assert "Audiobookshelf" in asked.secret_prompts[1]
+    assert (options.abs_token, options.qbittorrent_password) == ("token-1", "password-1")
+    assert options.keys == {"audioarr": "from-the-environment", "filmarr": ""}
+
+    interactive(secrets=[""])
+    assert _chosen(installed, monkeypatch, "--abs-token", "--dry-run")[0] == 1  # nothing typed
+
+
+def test_connect_takes_secrets_from_standard_input_line_by_line(
+    installed: Path, calls: Calls, stdin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stdin("key-1\nkey-2\n")
+    code, options = _chosen(
+        installed, monkeypatch, "--audioarr-key", "--filmarr-key", "-", "--dry-run"
+    )
+    assert code == 0 and options.keys == {"audioarr": "key-1", "filmarr": "key-2"}
+
+
 def test_config_set_asks_for_secrets_without_echo(
     home: Path, tmp_path: Path, calls: Calls, interactive
 ) -> None:
@@ -881,6 +1180,18 @@ def test_vpn_check_compares_every_service_with_the_server(
     calls.states["prowlarr"] = ("exited", "")
     assert run(vpn_installed, "vpn", "check") == 1
     assert "prowlarr läuft nicht" in capsys.readouterr().out
+
+
+def test_vpn_check_says_nothing_good_without_the_address_of_the_server(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("gluetun", "qbittorrent", "prowlarr", "mousehole"):
+        calls.states[name] = ("running", "")
+        calls.ips[name] = "198.51.100.7"
+    calls.host_ip = ""  # a DNS filter on the server blocks the pages that tell it
+    assert run(vpn_installed, "vpn", "check") == 1
+    out = capsys.readouterr().out
+    assert "Nicht prüfbar" in out and "geht über das VPN" not in out
 
 
 def test_check_vpn_is_the_same_check(
@@ -1070,6 +1381,18 @@ def test_start_stops_before_gluetun_when_the_provider_has_no_such_type(
         err = capsys.readouterr().err
         assert "Mullvad kennt kein openvpn" in err, args
     assert calls.compose == []  # nothing was started
+
+
+def test_config_set_switches_port_forwarding_as_a_whole(vpn_installed: Path, calls: Calls) -> None:
+    assert run(vpn_installed, "config", "set", "VPN_PORT_FORWARDING", "on") == 0
+    assert envfile.read(vpn_installed / ".env")["PORT_FORWARD_ONLY"] == "on"  # Proton VPN
+    assert run(vpn_installed, "config", "set", "VPN_PORT_FORWARDING", "off") == 0
+    env = envfile.read(vpn_installed / ".env")
+    assert "PORT_FORWARD_ONLY" not in env
+    env["VPN_PORT_FORWARDING"] = "on"  # by hand
+    (vpn_installed / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()), "utf-8")
+    assert run(vpn_installed, "config", "apply") == 0
+    assert envfile.read(vpn_installed / ".env")["PORT_FORWARD_ONLY"] == "on"
 
 
 def test_vpn_set_port_forwarding_follows_the_provider(vpn_installed: Path, calls: Calls) -> None:
@@ -1270,6 +1593,39 @@ def test_adding_one_service_when_everything_is_in_keeps_everything_in(
     assert state(vpn_installed)["vpn_all"] is True
 
 
+def test_who_moves_has_another_address_for_the_others(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    moves = (
+        (("add", "audiobookshelf"), "Audiobookshelf läuft jetzt im VPN."),
+        (("remove", "audiobookshelf", "prowlarr"), "Prowlarr, Audiobookshelf laufen nicht mehr"),
+        (("set", "--services", "all"), "Dienste im Tunnel"),
+    )
+    for command, said in moves:
+        assert run(vpn_installed, "vpn", *command) == 0
+        out = capsys.readouterr().out
+        assert said in out and "arr connect --force" in out
+    for command in (("add", "prowlarr"), ("set", "--countries", "Germany")):
+        assert run(vpn_installed, "vpn", *command) == 0
+        assert "arr connect" not in capsys.readouterr().out  # nobody moved
+
+
+def test_adding_or_removing_the_vpn_says_that_the_others_moved(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for words, moved in (
+        (("remove", "mam"), False),  # who is gone needs no address
+        (("remove", "vpn"), True),
+        (("add", "mam"), False),
+        (("add", "vpn"), True),
+        (("add", "flaresolverr"), False),
+    ):
+        capsys.readouterr()
+        assert run(vpn_installed, "-y", *words) == 0, words
+        assert ("arr connect --force" in capsys.readouterr().out) is moved, words
+
+
 def test_vpn_add_says_what_is_wrong(
     vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1384,6 +1740,7 @@ def test_caddy_reaches_a_service_in_the_tunnel_on_the_tunnel_port(
 ) -> None:
     monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
     monkeypatch.setenv("ARR_VPN_WIREGUARD_ADDRESSES", "10.2.0.2/32")
+    calls.set_up["jellyfin"] = True
     install(
         home, tmp_path, "movies,movies4k,audiobooks", "--domain", "media.example.com",
         "--vpn-provider", "mullvad", "--vpn-services", "all",
@@ -1472,13 +1829,14 @@ def test_custom_list_example_and_edit(
     (installed / "compose.custom.yaml").write_text(
         'name: arr\nservices:\n  whoami:\n    image: "traefik/whoami"\n', encoding="utf-8"
     )
-    calls.states["whoami"] = ("running", "")
     monkeypatch.setenv("EDITOR", "true")  # an "editor" that changes nothing
     assert run(installed, "custom", "edit") == 0
     capsys.readouterr()
     assert run(installed, "custom") == 0
-    out = capsys.readouterr().out
-    assert "whoami" in out and "läuft" in out
+    assert re.search(r"whoami +nicht angelegt", capsys.readouterr().out)
+    calls.states["whoami"] = ("running", "")  # its container is called arr-whoami-1
+    assert run(installed, "custom") == 0
+    assert re.search(r"whoami +läuft", capsys.readouterr().out)
 
 
 def test_custom_edit_reports_what_docker_compose_refuses(
@@ -1690,7 +2048,7 @@ def test_packages_without_the_apps_do_not_touch_their_images(
 def test_connect_with_nothing_that_belongs_together_says_there_is_nothing_to_do(
     home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert install(home, tmp_path, "audiobooks") == 0
+    assert install(home, tmp_path, "watchtower") == 0
     capsys.readouterr()
     assert run(home, "connect") == 0
     assert "nichts zu verbinden" in capsys.readouterr().out

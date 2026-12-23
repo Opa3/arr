@@ -36,7 +36,8 @@ ab. Gibt es zu einer Auswahl keine Verbindung, sagt es das.
 
 | Verbindung | Was `arr` einträgt |
 |---|---|
-| Stammordner in Radarr, Sonarr (auch 4K) | `/data/movies`, `/data/tv`, `/data/movies-4k`, `/data/tv-4k` – nur, wenn der Dienst noch keinen Stammordner hat |
+| Anmeldung in Radarr, Sonarr (auch 4K), Prowlarr, Bazarr, SABnzbd | Benutzer „arr“ mit einem zufälligen Passwort (`arr credentials`) – nur bei einer Installation von `arr` und nur, wo es noch keine Anmeldung gibt |
+| Stammordner in Radarr, Sonarr (auch 4K) | `/data/movies`, `/data/tv`, `/data/movies-4k`, `/data/tv-4k` – nur, wenn der Dienst noch keinen Stammordner hat (mit `--force` auch neben einem anderen) |
 | qBittorrent, SABnzbd in Radarr, Sonarr | Download-Client mit Adresse und Zugang, Kategorie `radarr`, `tv-sonarr`, `radarr4k`, `sonarr4k`. Fehlt die Kategorie in SABnzbd, legt `arr` sie dort an |
 | Radarr, Sonarr in Prowlarr | als Anwendung mit Adresse und Schlüssel, Indexer werden vollständig weitergegeben |
 | FlareSolverr in Prowlarr | als Indexer-Proxy mit dem Tag `flaresolverr`; nur Indexer mit diesem Tag gehen darüber |
@@ -67,11 +68,12 @@ sprechen sich mit dem Namen des Containers und dem Port im Container an, und mit
 | ein Dienst außerhalb des VPN | einen außerhalb | `radarr:7878` (Name und Port im Container) |
 | ein Dienst außerhalb | einen im VPN | `gluetun:8081` (gluetun veröffentlicht die Ports des Tunnels) |
 | ein Dienst im VPN | einen im VPN | `localhost:8191` (beide teilen sich das Netz von gluetun) |
-| ein Dienst im VPN | einen außerhalb | der Server im Docker-Netz, `172.29.60.1:7878` (die erste Adresse von `ARR_SUBNET`, dazu der Port, den der Server veröffentlicht): ein Dienst im Tunnel findet andere nicht beim Namen |
+| ein Dienst im VPN | einen außerhalb | der Server im Docker-Netz, `172.29.60.1:7878` (die erste Adresse von `ARR_SUBNET`, dazu der Port, den der Server veröffentlicht), mit gluetun ab 3.41 auch der Name, `radarr:7878` |
 
-Die letzte Zeile ist die unsichere: gebaut nach den Regeln von Docker und gluetun, aber nicht an
-einem echten Server probiert. Geht die Adresse bei dir nicht, steht im Ergebnis, welche `arr`
-genommen hat; eine andere gibst du mit `--url radarr=http://…` vor.
+In der letzten Zeile trägt `arr` die Adresse des Servers ein, die geht mit jedem gluetun. Sperrt sie
+eine Firewall auf dem Server (zum Beispiel `ufw`), steht im Ergebnis, welche `arr` genommen hat; dann
+nimm den Namen: `arr connect radarr prowlarr --url radarr=http://radarr:7878`. FlareSolverr hat
+keinen Port auf dem Server und bekommt deshalb immer seinen Namen.
 
 ```bash
 arr connect --list
@@ -108,10 +110,10 @@ Dienste mit gleichem Port im Tunnel (Radarr und Radarr 4K), hört der zweite auf
 | Radarr, Sonarr, Prowlarr | `config.xml` | `<ApiKey>`, `<Port>`, `<UrlBase>` |
 | SABnzbd | `sabnzbd.ini` | `[misc]` `api_key`, `port`, `url_base` |
 | Bazarr | `config/config.yaml` (älter: `config/config.ini`) | `auth: apikey`, `general: port`, `base_url` |
-| Seerr | `settings.json` | `main.apiKey` (erst nach der Einrichtung von Seerr da) |
-| Jellyfin | `data/jellyfin.db` (SQLite, nur lesend) | ein API-Schlüssel mit dem Namen „arr“ oder „Filmarr“, sonst der neueste |
+| Seerr | `settings.json` | `main.apiKey`; er gilt erst, wenn Seerr eingerichtet ist (`public.initialized`) |
+| Jellyfin | `data/data/jellyfin.db`, beim Image von Jellyfin selbst `data/jellyfin.db` (SQLite, nur lesend) | ein API-Schlüssel mit dem Namen „arr“ oder „Filmarr“, sonst der neueste |
 | qBittorrent | – | hat keinen lesbaren Schlüssel: Benutzer und Passwort, siehe unten |
-| Audiobookshelf | – | den API-Schlüssel gibst du mit `--abs-token` oder `ARR_ABS_TOKEN` |
+| Audiobookshelf | – | nach dem API-Schlüssel fragt `arr connect --abs-token` (oder `ARR_ABS_TOKEN`) |
 
 Die Dateien werden nur gelesen, nie geändert. Fehlt eine Datei oder steht kein Schlüssel darin (ein
 Dienst, der noch nie gestartet war, Seerr vor der Einrichtung), steht im Ergebnis, warum, und
@@ -154,20 +156,27 @@ Hast du den Admin schon selbst angelegt, kennt `arr` keinen Schlüssel und sagt 
 unter Einstellungen → Anmeldung → „API-Key erzeugen“ einen holen und übergeben:
 
 ```bash
-arr connect --audioarr-key <Key> --filmarr-key <Key>     # oder ARR_AUDIOARR_KEY, ARR_FILMARR_KEY
+arr connect --audioarr-key --filmarr-key     # fragt nach beiden, ohne sie anzuzeigen
 ```
 
-Der Key wird nicht in `arr` gespeichert, wenn du ihn so übergibst. Die Befehlszeile ist in der
-Prozessliste sichtbar; auf einem Server mit mehreren Benutzern lieber die Umgebungsvariablen nehmen.
+Der Key wird nicht in `arr` gespeichert, wenn du ihn so übergibst. Hinter die Option gehört er
+nicht, das lehnt `arr` ab: dort sähe ihn jeder auf dem Server in der Prozessliste. Ein Skript setzt
+`ARR_AUDIOARR_KEY` und `ARR_FILMARR_KEY` in der Umgebung oder schickt die Werte über die
+Standardeingabe, einen pro Zeile. Dasselbe gilt für `--qbittorrent-password` und `--abs-token`.
 
 ## qBittorrent und SABnzbd
 
 **qBittorrent** zeigt bei einem frischen Start ein vorläufiges Passwort im Log. Bei einer
 Installation von `arr` nimmt `arr connect` es, legt den Zugang „arr“ mit zufälligem Passwort an,
 setzt den Download-Ordner auf `/data/downloads/torrents` und speichert den Zugang. Ist qBittorrent
-schon eingerichtet (kein vorläufiges Passwort mehr im Log), gibst du ihn selbst:
-`--qbittorrent-user` und `--qbittorrent-password` (oder `ARR_QBITTORRENT_USER` und
-`ARR_QBITTORRENT_PASSWORD`).
+schon eingerichtet (kein vorläufiges Passwort mehr im Log), gibst du ihn selbst: mit
+`arr connect --qbittorrent-user NAME --qbittorrent-password` fragt es nach dem Passwort (oder
+`ARR_QBITTORRENT_USER` und `ARR_QBITTORRENT_PASSWORD` in der Umgebung).
+
+Die Anmeldungen von Radarr, Sonarr, Prowlarr, Bazarr und SABnzbd richtet `arr connect` ebenfalls ein,
+wo noch jeder im Netz hineinkommt, siehe
+[Die Anmeldungen der Verwaltungswerkzeuge](anleitung.md#die-anmeldungen-der-verwaltungswerkzeuge). In
+einem vorhandenen System, das `arr` nicht eingerichtet hat (`--config-root`), lässt es sie in Ruhe.
 
 **SABnzbd** antwortet auf Namen, die es nicht kennt, mit „Hostname verification failed“. Die Apps
 sprechen es als `sabnzbd` an, also trägt `arr connect` bei einer Installation von `arr` diesen Namen
@@ -201,8 +210,12 @@ Ist qBittorrent in einem VPN-Container, gib die Adresse vor, unter der die Apps 
   `arr`. Was `arr` selbst erzeugt, liegt in `.arr-secrets.json` (`0600`).
 - Schon Eingetragenes bleibt: war eine Verbindung oder ein Abschnitt in den Apps schon gesetzt,
   überspringt `arr` ihn. Nur `--force` überschreibt, und nur Einträge in AudioARR und Filmarr; was
-  in Radarr, Sonarr, Prowlarr, Bazarr und Seerr steht, ändert `arr` nie. `--rotate-keys` erzeugt
-  einen neuen API-Key für eine App, deren Admin `arr` angelegt hat (der alte gilt dann nicht mehr).
+  in Radarr, Sonarr, Prowlarr, Bazarr und Seerr eingetragen ist, ändert `arr` nie. Dort trägt
+  `--force` nur etwas dazu ein: den Stammordner von `arr` neben deinem, und die Anmeldung von `arr`,
+  wenn du sie ausgeschaltet hattest. Willst du das nicht überall, nenne den Dienst:
+  `arr connect --force filmarr`.
+- `--rotate-keys` erzeugt einen neuen API-Key für eine App, deren Admin `arr` angelegt hat (der alte
+  gilt dann nicht mehr).
 - `--dry-run` liest und plant, legt aber keinen Zugang an und ändert nichts.
 - Die Apps verraten gespeicherte Geheimnisse nie zurück; ob eine Verbindung „schon eingetragen“ ist,
   erkennt `arr` am Haken „gesetzt“ in deren Einstellungen, nicht am Wert.
@@ -216,10 +229,12 @@ legt keine Indexer in Prowlarr an: welche du nutzt, und mit welchem Konto, ist d
 Reihenfolge für das, was bleibt, steht in der
 [Anleitung](anleitung.md#7-nach-der-installation-was-von-hand-bleibt).
 
-## Noch nicht an echten Diensten geprüft
+## Womit es geprüft ist
 
-Die Verbindungen der Dienste untereinander sind gegen die veröffentlichte Schnittstelle von Radarr,
-Sonarr, Prowlarr, Bazarr und Seerr gebaut und mit Attrappen getestet, die deren Antworten
-nachsprechen, nicht gegen die echten Dienste in jeder Version. Fehlt ein Feld in einer neueren
-Version, steht es als „Felder, die es nicht gibt“ in der Ausgabe, und was sich nicht eintragen
-lässt, zeigt `arr connect --list` als offen. Meld dich, wenn ein Typ in deiner Version abweicht.
+Alle Verbindungen dieser Seite sind im Dezember 2026 einmal mit den echten Diensten gelaufen, mit und
+ohne VPN: Radarr 7.0, Sonarr 4.0, Prowlarr 3.2, Bazarr 1.6, Jellyfin 12.4, Seerr 3.5, SABnzbd 5.2,
+qBittorrent 5.3, Audiobookshelf 3.0, AudioARR 0.16.0 und Filmarr 0.7.0. Nicht probiert sind andere
+Versionen, das echte FlareSolverr (nur ein Nachbau an seiner Adresse) und ein Download vom Suchen bis in
+die Bibliothek. Fehlt ein Feld in einer anderen Version, steht es als „Felder, die es nicht gibt“ in
+der Ausgabe, und was sich nicht eintragen lässt, zeigt `arr connect --list` als offen. Meld dich, wenn
+ein Typ in deiner Version abweicht.

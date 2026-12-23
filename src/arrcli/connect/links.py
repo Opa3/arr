@@ -14,14 +14,16 @@ without a key is skipped with the reason, ``dry_run`` only reads.
 
 from __future__ import annotations
 
+import secrets
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from arrcli.catalog import SERVICES
+from arrcli.connect import logins
 from arrcli.connect.keys import Found
 from arrcli.connect.managed import sabnzbd_category
 from arrcli.connect.servarr import Servarr, explain, fields_of, fill, norm_url, tag_id
-from arrcli.connect.wire import Options, Report, service_url
+from arrcli.connect.wire import Options, Report, SecretStore, service_url
 from arrcli.http import Http, HttpError
 
 MOVIES = ("radarr", "radarr4k")
@@ -42,12 +44,13 @@ CATEGORIES = {
 }
 CLIENTS = {"qbittorrent": "QBittorrent", "sabnzbd": "Sabnzbd"}
 FLARESOLVERR_TAG = "flaresolverr"
+LOGIN = "Anmeldung"
 
 
 @dataclass(frozen=True)
 class Link:
     source: str
-    """What is entered; empty for a step that only concerns the target (a root folder)."""
+    """What is entered; empty for a step that only concerns the target (a login, a root folder)."""
     target: str
     """Where it is entered."""
     what: str
@@ -61,7 +64,8 @@ class Link:
 
 
 def _service_links() -> List[Link]:
-    links: List[Link] = [Link("", a, "Stammordner", "root_folder") for a in ARRS]
+    links: List[Link] = [Link("", s, LOGIN, "login") for s in logins.SERVICES_WITH_LOGIN]
+    links += [Link("", a, "Stammordner", "root_folder") for a in ARRS]
     links += [
         Link(client, a, "Download-Client", "download_client") for a in ARRS for client in CLIENTS
     ]
@@ -110,10 +114,22 @@ def selected(options: Options) -> List[Link]:
             continue
         if link.target not in options.installed:
             continue
+        if link.kind == "login" and not options.logins:
+            continue
         if link.source and link.source not in options.installed:
             continue
         out.append(link)
     return out
+
+
+def involved(options: Options) -> Set[str]:
+    """The services that the chosen links have something to do with. With nothing chosen in
+    particular the download clients count too, even if there is nothing to enter them into: their
+    login and their folders are arr's to set."""
+    names = {n for link in selected(options) for n in (link.source, link.target)}
+    if not options.filtered:
+        names |= {n for n in CLIENTS if n in options.installed}
+    return names - {"", "*"}
 
 
 def apps_needed(options: Options, wanted: List[str]) -> List[str]:
@@ -130,8 +146,16 @@ def apps_needed(options: Options, wanted: List[str]) -> List[str]:
 class Net:
     """The addresses, keys and the report for one run."""
 
-    def __init__(self, options: Options, found: Dict[str, Found], report: Report) -> None:
+    def __init__(
+        self,
+        options: Options,
+        found: Dict[str, Found],
+        report: Report,
+        store: Optional[SecretStore] = None,
+    ) -> None:
         self.options, self.found, self.report = options, found, report
+        self.store = store
+        """Where the logins go that arr sets; without it arr sets none."""
 
     def title(self, name: str) -> str:
         return SERVICES[name].title if name in SERVICES else name
@@ -143,8 +167,9 @@ class Net:
     def inner(self, name: str, caller: str = "") -> str:
         """How ``caller`` (empty: any other container) reaches it: ``http://radarr:7878``, in the
         VPN ``http://gluetun:8081`` for those outside. Two services in the tunnel share one
-        network and find each other on ``localhost``; one in the tunnel finds no other by its
-        name, so it gets the address of the server in the Docker network (the published port)."""
+        network and find each other on ``localhost``. For one outside, a service in the tunnel
+        gets the address of the server in the Docker network, which works with every gluetun
+        (names only since 3.41), or its name if it has no port there."""
         options = self.options
         if (
             caller
@@ -156,7 +181,7 @@ class Net:
             if name in options.tunnelled:
                 port = svc.tunnel_port or item.port or svc.port
                 return f"http://localhost:{port}{item.url_base}"
-            if options.gateway and svc.port:
+            if options.gateway and svc.published_port:
                 return f"http://{options.gateway}:{svc.published_port}{item.url_base}"
         return service_url(name, self.item(name), options)
 
@@ -205,16 +230,19 @@ class Net:
             self.say(link, "fail", explain(error) + self.tunnel_hint(link))
 
     def tunnel_hint(self, link: Link) -> str:
-        """Why an address may be wrong: the target is in the VPN, the source is not."""
-        tunnel = self.options.tunnelled
-        if link.source and link.target in tunnel and link.source not in tunnel:
-            return (
-                f" ({self.title(link.target)} läuft im VPN und findet {self.title(link.source)} "
-                f"nicht beim Namen: arr nimmt die Adresse des Servers im Docker-Netz, "
-                f"{self.inner(link.source, link.target)}. Geht die nicht, eine andere mit "
-                f"`--url {link.source}=http://…` vorgeben.)"
-            )
-        return ""
+        """What else to try when a service in the VPN does not get through to one outside."""
+        source, target, tunnel = link.source, link.target, self.options.tunnelled
+        if not source or target not in tunnel or source in tunnel:
+            return ""
+        used = self.inner(source, target)
+        named = service_url(source, self.item(source), self.options)
+        if used == named:
+            return ""
+        return (
+            f" ({self.title(target)} läuft im VPN und bekam für {self.title(source)} die Adresse "
+            f"des Servers im Docker-Netz, {used}. Sperrt sie eine Firewall auf dem Server, geht "
+            f"es mit dem Namen: `arr connect {source} {target} --url {source}={named}`.)"
+        )
 
     def blocked(self, link: Link, name: str) -> None:
         item = self.item(name)
@@ -230,6 +258,56 @@ def moved(have: str, now: str) -> str:
     if have == now:
         return ""
     return f" (dort steht {have}, jetzt wäre es {now}: bei Bedarf dort ändern)"
+
+
+# --- a login where there is none -------------------------------------------------------------
+
+
+def login(net: Net, link: Link) -> None:
+    """Set a login where everybody gets in. One that is there stays. If arr set one before and it
+    is gone, a person took it out: arr only says so (``force`` sets it again)."""
+    name, store = link.target, net.store
+    item = net.item(name)
+    if not item.ok:
+        return net.blocked(link, name)
+    if store is None:
+        return None
+    saved = store.get(name)
+    password = saved.get("password") or secrets.token_urlsafe(18)
+    door = logins.door(name, net.control(name), item.api_key, [password])
+    try:
+        if door.locked():
+            return net.say(link, "already", "ist schon eingestellt.")
+        if saved.get("locked") and not net.options.force:
+            return net.say(
+                link,
+                "blocked",
+                "die von arr ist dort wieder ausgeschaltet, jeder im Netz kommt hinein. Neu "
+                f"einrichten: `arr connect {name} --force`.",
+                level="warn",
+            )
+        if net.options.dry_run:
+            return net.say(
+                link, "todo", "fehlt, jeder im Netz kommt hinein; würde eine einrichten "
+                "(Trockenlauf).",
+            )  # fmt: skip
+        # Keep the password first, then set it: the other way round a full disk locks people out.
+        store.put(name, user=logins.USER, password=password)
+        try:
+            door.lock(logins.USER, password)
+        except HttpError as error:
+            if error.status and not saved:  # refused for sure, not just no answer in time
+                store.drop(name)
+            raise
+        if not door.locked():
+            return net.say(link, "fail", "hat der Dienst angenommen, verlangt aber keine.")
+        store.put(name, locked=True)
+    except HttpError as error:
+        return net.error(link, error)
+    net.say(
+        link, "done",
+        f"Benutzer „{logins.USER}“ eingerichtet (Passwort: `arr credentials`).",
+    )  # fmt: skip
 
 
 # --- Radarr, Sonarr: root folder, download client -------------------------------------------
@@ -357,8 +435,10 @@ def indexer_proxy(net: Net, link: Link) -> None:
     host, port, _ = net.hostport(link.source, link.target)
     url = f"http://{host}:{port}/"
     try:
-        if any(p.get("implementation") == "FlareSolverr" for p in prowlarr.list("indexerproxy")):
-            return net.say(link, "already", "FlareSolverr ist schon eingetragen.")
+        for entry in prowlarr.list("indexerproxy"):
+            if entry.get("implementation") == "FlareSolverr":
+                where = moved(norm_url(fields_of(entry).get("host")), norm_url(url))
+                return net.say(link, "already", f"FlareSolverr ist schon eingetragen{where}.")
         if net.options.dry_run:
             return net.say(link, "todo", f"würde {url} eintragen (Trockenlauf).")
         template = prowlarr.template("indexerproxy", "FlareSolverr")
@@ -399,9 +479,8 @@ def bazarr(net: Net, link: Link) -> None:
         have = current.get(section) or {}
         used = (current.get("general") or {}).get(f"use_{section}")
         if used and have.get("apikey") and have.get("ip") not in ("", "127.0.0.1", None):
-            return net.say(
-                link, "already", f"{have.get('ip')}:{have.get('port')} ist schon eingetragen."
-            )
+            where = moved(f"{have.get('ip')}:{have.get('port')}", f"{host}:{port}")
+            return net.say(link, "already", f"{net.title(source)} ist schon eingetragen{where}.")
         if net.options.dry_run:
             return net.say(link, "todo", f"würde {host}:{port} eintragen (Trockenlauf).")
         http.post_form(
@@ -522,12 +601,30 @@ def manual_lines(net: Net, link: Link) -> List[str]:
     return lines
 
 
+def _jellyfin_moved(net: Net) -> str:
+    """Seerr keeps the address of Jellyfin that was typed in at its first setup."""
+    key = net.item("seerr").api_key
+    try:
+        have = Http(net.control("seerr"), {"X-Api-Key": key}, secrets=[key]).get(
+            "/api/v1/settings/jellyfin"
+        )
+    except HttpError:
+        return ""
+    if not (have or {}).get("ip"):
+        return ""
+    host, port, _base = net.hostport("jellyfin", "seerr")
+    return moved(f"{have['ip']}:{have.get('port')}", f"{host}:{port}")
+
+
 def manual(net: Net, link: Link) -> None:
+    if link.target == "seerr" and net.item("seerr").ok:  # its key counts once it is set up
+        return net.say(link, "already", f"ist eingerichtet{_jellyfin_moved(net)}.")
     lines = manual_lines(net, link)
     net.report.add("skip", "\n".join(lines), link.ident, "manual")
 
 
 HANDLERS: Dict[str, Handler] = {
+    "login": login,
     "root_folder": root_folder,
     "download_client": download_client,
     "prowlarr_app": prowlarr_app,
@@ -538,9 +635,14 @@ HANDLERS: Dict[str, Handler] = {
 }
 
 
-def run(options: Options, found: Dict[str, Found], report: Report) -> None:
+def run(
+    options: Options,
+    found: Dict[str, Found],
+    report: Report,
+    store: Optional[SecretStore] = None,
+) -> None:
     """Make the chosen service links. The apps (``kind == "app"``) are done by ``wire.run``."""
-    net = Net(options, found, report)
+    net = Net(options, found, report, store)
     for link in selected(options):
         handler = HANDLERS.get(link.kind)
         if handler is None:

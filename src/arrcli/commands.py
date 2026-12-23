@@ -7,8 +7,10 @@ import base64
 import ipaddress
 import os
 import re
+import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -17,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from arrcli import __version__, install, nascli, newt, prepare, proxy, vpn
+from arrcli import __version__, firstrun, install, nascli, newt, prepare, proxy, vpn
 from arrcli.catalog import (
     CADDY,
     GLUETUN,
@@ -29,7 +31,8 @@ from arrcli.catalog import (
     service_titles,
 )
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
-from arrcli.connect import links, overview, wire
+from arrcli.connect import links, logins, overview, wire
+from arrcli.connect.keys import discover
 from arrcli.connect.managed import (
     SAB_COMPLETE,
     SAB_INCOMPLETE,
@@ -39,6 +42,7 @@ from arrcli.connect.managed import (
 )
 from arrcli.context import Context
 from arrcli.docker import Docker
+from arrcli.http import Http
 from arrcli.ui import UserError
 
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$")
@@ -60,12 +64,13 @@ def _published_ports(state: State) -> List[int]:
         svc = SERVICES[name]
         if name in state.tunnelled() or name in (GLUETUN, "searxng"):
             continue
-        if svc.port:
+        if svc.published_port:
             ports.append(svc.published_port)
         ports += [int(p.split(":")[0]) for p in svc.extra_ports if "/udp" not in p]
     for name in state.tunnelled():
         svc = SERVICES[name]
-        ports.append(svc.published_port)
+        if svc.published_port:
+            ports.append(svc.published_port)
         ports += [int(p.split(":")[0]) for p in svc.extra_ports if "/udp" not in p]
     if CADDY in state.services():
         ports += [80, 443]  # Let's Encrypt and the browsers come to these
@@ -75,11 +80,17 @@ def _published_ports(state: State) -> List[int]:
 
 
 def _ports_in_use(ports: List[int]) -> List[int]:
+    """The ports somebody listens on. After a service stopped (``arr destroy``, or YAMS a moment
+    ago) its last connections keep winding down for a minute: the port is free all the same."""
     busy: List[int] = []
     for port in ports:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind(("0.0.0.0", port))
+            except PermissionError:  # 80 and 443 are not for this user, but for Docker they are
+                if sock.connect_ex(("127.0.0.1", port)) == 0:
+                    busy.append(port)
             except OSError:
                 busy.append(port)
     return busy
@@ -217,6 +228,8 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     if a.vpn_type:
         state.vpn_type = a.vpn_type
     problems = state.selection().problems()
+    if not state.services():
+        problems = ["Damit bliebe kein Dienst übrig (--without)."]
     if problems:
         raise UserError(" ".join(problems))
     if state.vpn_enabled:
@@ -330,18 +343,39 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     late = install.wait_for_containers(ctx, state.services())
     if late:
         c.warn(f"Noch nicht gestartet: {', '.join(late)}. `arr status` und `arr logs <Dienst>`.")
+    report: Optional[wire.Report] = None
     if not a.no_connect and _connectable(state):
         c.head("Dienste verbinden")
-        time.sleep(15)  # the services write their config files and keys right after the start
-        _connect_managed(ctx, state, env, argparse.Namespace(**_connect_defaults()))
-    _final(ctx, state, env)
+        everything = argparse.Namespace(**_connect_defaults())
+        _wait_for_services(_managed_setup(ctx, state, env, everything, save=False)[0])
+        report = _connect(ctx, state, env, everything)[1]
+        if report is not None:
+            _report(ctx, report)
+    install.open_names(ctx, state, env)
+    _final(ctx, state, env, report)
     return 0
 
 
 def _connectable(state: State) -> bool:
-    """Are there two services that ``arr connect`` can enter into one another?"""
-    options = wire.Options(config_root=Path("."), installed=state.services())
+    """Is there something for ``arr connect`` to do: two services that belong together, or one
+    that needs a login?"""
+    options = wire.Options(config_root=Path("."), installed=state.services(), logins=True)
     return any(link.kind != "manual" for link in links.selected(options))
+
+
+def _wait_for_services(options: wire.Options, tries: int = 25) -> None:
+    """Right after the first start the services write their config files and keys, and answer a
+    moment later. Wait for those that need nobody for it. One that takes longer is left out this
+    time, and the next ``arr connect`` does it."""
+    ready = (*logins.SERVICES_WITH_LOGIN, "qbittorrent", "audioarr", "filmarr")
+    names = [n for n in ready if n in options.installed]
+    for _ in range(tries):
+        time.sleep(3)
+        found = discover(options.config_root, names, options.dirs)  # those that have a key file
+        if all(item.ok for item in found.values()) and all(
+            Http(_own_address(options, n), timeout=5).answers() for n in names
+        ):
+            return
 
 
 def notes_4k(services: List[str]) -> List[str]:
@@ -364,18 +398,14 @@ def notes_4k(services: List[str]) -> List[str]:
 
 
 def peer_url(state: State, source: str, target: str) -> str:
-    """How ``source`` reaches the web interface of ``target`` (both installed): inside the tunnel
-    on ``localhost``, from outside to the tunnel on ``gluetun``. Empty if it cannot: the services
-    in the tunnel do not find the others by name."""
+    """How ``source`` reaches the web interface of ``target`` (both installed): two in the tunnel
+    on ``localhost``, one outside reaches one in the tunnel on ``gluetun``, and everything outside
+    is found by its name (from the tunnel too: gluetun knows the names since 3.41)."""
     tunnel = state.tunnelled()
     svc = SERVICES[target]
-    if source in tunnel and target in tunnel:
-        return f"http://localhost:{svc.port_in(True)}"
-    if target in tunnel:
-        return f"http://gluetun:{svc.port_in(True)}"
-    if source in tunnel:
-        return ""
-    return f"http://{target}:{svc.port}"
+    if target not in tunnel:
+        return f"http://{target}:{svc.port}"
+    return f"http://{'localhost' if source in tunnel else GLUETUN}:{svc.port_in(True)}"
 
 
 def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> List[str]:
@@ -388,17 +418,22 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
         notes.append(
             f"FlareSolverr: `arr connect` legt in Prowlarr den Proxy an (Adresse {url}, Tag "
             "„flaresolverr“); den Tag gibst du in Prowlarr den Indexern, die ihn brauchen."
-            if url
-            else "FlareSolverr läuft nicht im selben Netz wie Prowlarr (das eine im VPN, das "
-            "andere nicht). Beide zusammen: `arr vpn add flaresolverr` oder "
-            "`arr vpn remove prowlarr`."
         )
+        pair = ["flaresolverr", "prowlarr"]
+        inside = [n for n in pair if n in state.tunnelled()]
+        if len(inside) == 1:
+            outside = next(n for n in pair if n not in inside)
+            notes.append(
+                "FlareSolverr und Prowlarr gehen mit verschiedenen Adressen ins Internet (das eine "
+                "im VPN, das andere nicht): was FlareSolverr bei Cloudflare löst, gilt für "
+                f"Prowlarr dann nicht. Beide zusammen: `arr vpn add {outside}` oder "
+                f"`arr vpn remove {inside[0]}`."
+            )
     if "qui" in names and "qbittorrent" in services:
         url = peer_url(state, "qui", "qbittorrent")
         notes.append(
             f"qui (http://{ip}:{SERVICES['qui'].published_port}): gleich ein Konto anlegen (bis "
-            "dahin kann es jeder im Netz tun) und qBittorrent als Instanz eintragen: "
-            + (url or "qui und qBittorrent sollten beide im VPN laufen oder beide nicht")
+            f"dahin kann es jeder im Netz tun) und qBittorrent als Instanz eintragen: {url}"
         )
     if "homarr" in names:
         notes.append(
@@ -421,8 +456,9 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
     if "watchtower" in names:
         notes.append(
             "Watchtower sucht jede Nacht um 04:17 nach neuen Images (WATCHTOWER_SCHEDULE) und "
-            "startet die Container damit neu, außer AudioARR, Filmarr und gluetun. Das kann auch "
-            "etwas kaputt machen: vorher `arr backup`."
+            "startet die Container damit neu, außer AudioARR, Filmarr, gluetun und denen mit "
+            "Docker-Zugang (die holt `arr update`). Das kann auch etwas kaputt machen: vorher "
+            "`arr backup`."
         )
     if "autoheal" in names:
         notes.append(
@@ -434,7 +470,19 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
     return notes
 
 
-def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
+def _without_login(state: State, report: Optional[wire.Report]) -> List[str]:
+    """The services that ``arr connect`` did not give a login (all of them if it did not run)."""
+    safe = [
+        line.link[1]
+        for line in (report.lines if report else [])
+        if line.link and line.link[2] == links.LOGIN and line.state in ("done", "already")
+    ]
+    return [n for n in logins.SERVICES_WITH_LOGIN if n in state.services() and n not in safe]
+
+
+def _final(
+    ctx: Context, state: State, env: Dict[str, str], report: Optional[wire.Report] = None
+) -> None:
     c = ctx.console
     ip = prepare.host_ip()
     c.head("Fertig. So erreichst du alles")
@@ -450,6 +498,12 @@ def _final(ctx: Context, state: State, env: Dict[str, str]) -> None:
     c.say("Was von Hand bleibt (Einzelheiten: docs/anleitung.md, „Nach der Installation“):")
     services = state.services()
     todo = []
+    unlocked = _without_login(state, report)
+    if unlocked:
+        todo.append(
+            f"{service_titles(unlocked)}: `arr connect` richtet dort eine Anmeldung ein, wo noch "
+            "keine ist; bis dahin kommt jeder im Netz hinein"
+        )
     first_open = [SERVICES[n].title for n in ("jellyfin", "audiobookshelf") if n in services]
     if first_open:
         todo.append(
@@ -487,8 +541,19 @@ def _services_arg(ctx: Context, names: List[str]) -> List[str]:
     return names
 
 
+def _with_tunnel(ctx: Context, names: List[str]) -> List[str]:
+    """The services of a command; with gluetun come those in its tunnel, and arr says so."""
+    names = _services_arg(ctx, names)
+    found = install.with_tunnel(ctx, names)
+    more = [n for n in found if n not in names]
+    if more:
+        titles = ", ".join(SERVICES[n].title if n in SERVICES else n for n in more)
+        ctx.console.say(f"Mit gluetun auch, was in seinem Netz läuft: {titles}.")
+    return found
+
+
 def cmd_start(ctx: Context, a: argparse.Namespace) -> int:
-    names = _services_arg(ctx, a.services)
+    names = _with_tunnel(ctx, a.services)
     state, env = _load(ctx)
     if state.vpn_enabled:
         install.check_vpn(state, env)  # better to say what is missing than to let gluetun fail
@@ -504,13 +569,13 @@ def cmd_start(ctx: Context, a: argparse.Namespace) -> int:
 
 
 def cmd_stop(ctx: Context, a: argparse.Namespace) -> int:
-    ctx.docker.compose("stop", *_services_arg(ctx, a.services))
+    ctx.docker.compose("stop", *_with_tunnel(ctx, a.services))
     ctx.console.ok("Gestoppt.")
     return 0
 
 
 def cmd_restart(ctx: Context, a: argparse.Namespace) -> int:
-    names = _services_arg(ctx, a.services)
+    names = _with_tunnel(ctx, a.services)
     ctx.docker.compose("stop", *names)
     ctx.docker.compose("up", "-d", *names)
     return 0
@@ -561,19 +626,22 @@ def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
     if not c.confirm("Jetzt alle Container aktualisieren?", default=False):
         c.say("Abgebrochen.")
         return 1
-    install.write_all(ctx, state, env)
+    changed = install.write_all(ctx, state, env)
     install.check_compose(ctx)
     install.check_app_images(ctx, state, env)
     ctx.docker.compose("pull")
     ctx.docker.compose("up", "-d")
     install.wait_for_containers(ctx, state.services(), seconds=90)
+    install.reload_proxy(ctx, state, changed)
     c.ok("Aktualisiert.")
+    for text in firstrun.notes(state):
+        c.warn(text)
     return 0
 
 
 def cmd_destroy(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
-    names = _services_arg(ctx, a.services)
+    names = _with_tunnel(ctx, a.services)
     target = ", ".join(names) if names else "alle Container und das Netz von arr"
     c.warn(f"Das entfernt: {target}. Ordner mit Einstellungen und Medien bleiben.")
     if not c.confirm("Wirklich?", default=False):
@@ -591,36 +659,76 @@ def cmd_destroy(ctx: Context, a: argparse.Namespace) -> int:
 # --- backup ----------------------------------------------------------------------------------
 
 _BACKUP_SKIP = ("config/jellyfin/cache", "config/jellyfin/transcodes", "config/jellyfin/log")
+OUTSIDE_CONFIG = "arr-config"
+"""Where the settings of the services are in the archive if ``CONFIG_ROOT`` is not below the folder
+of arr."""
+
+
+def _in_backup(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
+    """No caches, and no older backups (nor the one being written) kept in the folder of arr."""
+    name = info.name.rsplit("/", 1)[-1]
+    if name.startswith("arr-backup-") and name.endswith(".tar.gz"):
+        return None
+    return None if any(skip in info.name for skip in _BACKUP_SKIP) else info
+
+
+def _backup_sources(home: Home) -> List[Tuple[Path, str]]:
+    """What goes into a backup, with its name in the archive."""
+    sources = [(home.path, "arr")]
+    config = home.config_root
+    if home.path.resolve() not in [config.resolve(), *config.resolve().parents]:
+        if not config.is_dir():
+            raise UserError(
+                f"Den Ordner mit den Einstellungen der Dienste gibt es nicht: {config} "
+                "(CONFIG_ROOT in .env)."
+            )
+        sources.append((config, OUTSIDE_CONFIG))
+    return sources
 
 
 def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
     c, home = ctx.console, ctx.home
-    state, _ = _load(ctx)
+    _load(ctx)
     target = Path(a.destination).resolve()
     if not target.is_dir():
         raise UserError(f"{target} ist kein Ordner.")
     file = target / f"arr-backup-{datetime.now():%Y-%m-%d-%H%M%S}.tar.gz"
-    stopped = not a.hot
-    if stopped:
-        c.say("Stoppe die Dienste, damit die Datenbanken ruhig sind …")
-        ctx.docker.compose("stop")
+    sources = _backup_sources(home)
+    # What ran before runs again afterwards, the person's own services too, and nothing else.
+    running = [] if a.hot else ctx.docker.running_services()
     try:
-        c.say(f"Sichere {home.path} nach {file} …")
-        fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # holds secrets
-        with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as archive:
-            archive.add(
-                home.path,
-                arcname="arr",
-                filter=lambda info: (
-                    None if any(skip in info.name for skip in _BACKUP_SKIP) else info
-                ),
-            )
+        if running:
+            c.say("Stoppe die Dienste, damit die Datenbanken ruhig sind …")
+            ctx.docker.compose("stop")
+        c.say(f"Sichere {' und '.join(str(path) for path, _ in sources)} nach {file} …")
+        private = _write_backup(file, sources)
     finally:
-        if stopped:
-            ctx.docker.compose("up", "-d", *state.services())
+        if running:
+            ctx.docker.compose("start", *running)
     c.ok(f"Fertig: {file}")
     c.warn("Die Sicherung enthält Passwörter und Schlüssel (.env, Konfiguration). Gut verwahren.")
+    if not private:
+        c.warn(
+            f"In {target} gelten keine Dateirechte (eine SMB-Freigabe?): die Sicherung können dort "
+            "auch andere lesen. Besser an einen Ort legen, an den nur du kommst."
+        )
     return 0
+
+
+def _write_backup(file: Path, sources: List[Tuple[Path, str]]) -> bool:
+    """Write the archive. False if others can read it: a share may ignore the rights of a file."""
+    fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # holds secrets
+    try:
+        with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as archive:
+            private = not stat.S_IMODE(os.fstat(raw.fileno()).st_mode) & 0o077
+            for path, name in sources:
+                archive.add(path, arcname=name, filter=_in_backup)
+    except BaseException as error:
+        file.unlink(missing_ok=True)  # half a backup is none
+        if isinstance(error, OSError):
+            raise UserError(f"Die Sicherung ging nicht: {error}") from None
+        raise
+    return private
 
 
 # --- vpn check ------------------------------------------------------------------------------
@@ -638,14 +746,18 @@ def _url_lines(state: State, ip: str, env: Optional[Dict[str, str]] = None) -> L
     lines = []
     for name in state.services():
         svc = SERVICES[name]
-        if svc.port:
+        if svc.published_port:
             lines.append(f"{svc.title:<15} http://{ip}:{svc.published_port}")
     offered = proxy.entries(state, env or {})
     if offered:
         scheme = "http" if proxy.tls_mode(env or {}) == "off" else "https"
         lines.append("")
         lines.append("Unter den Namen:")
-        lines += [f"{entry.title:<15} {scheme}://{entry.host}" for entry in offered]
+        lines += [
+            f"{entry.title:<15} {scheme}://{entry.host}"
+            + ("   (noch nicht eingerichtet)" if entry.waiting else "")
+            for entry in offered
+        ]
     return lines
 
 
@@ -661,7 +773,7 @@ def cmd_services(ctx: Context, a: argparse.Namespace) -> int:
     for name in SERVICE_ORDER:
         svc = SERVICES[name]
         mark = "✓" if name in installed else " "
-        port = f":{svc.published_port}" if svc.port else ""
+        port = f":{svc.published_port}" if svc.published_port else ""
         ctx.console.say(f"[{mark}] {name:<15}{port:<7} {svc.description}")
     return 0
 
@@ -718,7 +830,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
         raise UserError(" ".join(problems))
     added = [n for n in state.services() if n not in before]
     if not added:
-        c.say("Nichts Neues: das ist schon alles installiert.")
+        c.say("Nichts Neues: das ist schon alles installiert. Läuft etwas nicht: `arr start`.")
         return 0
     c.say(f"Kommt dazu: {service_titles(added)}")
     if GLUETUN in added:  # a new VPN: what goes through it?
@@ -762,9 +874,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
         offered = proxy.offer_new(state, added)
         if offered:
             c.say(f"Wird auch unter eigenem Namen angeboten: {service_titles(offered)}")
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     if state.vpn_enabled and prepare.vpn_missing(state, env):
         install.ask_vpn(ctx, state, env, "", "")
     install.ask_settings(ctx, state, env)
@@ -778,8 +888,18 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     in_tunnel = [n for n in added if n in state.tunnelled()]
     if in_tunnel:
         c.say(f"Läuft im VPN: {service_titles(in_tunnel)} (erreichbar als gluetun:<Port>)")
-    c.ok("Eingerichtet und gestartet. `arr connect` verbindet die Dienste miteinander.")
-    for note in notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
+    c.ok(
+        "Eingerichtet und gestartet. `arr connect` verbindet die Dienste miteinander"
+        + (
+            " und richtet eine Anmeldung ein, wo noch keine ist."
+            if set(added) & set(logins.SERVICES_WITH_LOGIN)
+            else "."
+        )
+    )
+    if set(state.tunnelled()) - set(tunnel_before) - set(added):
+        c.say(install.NEW_ADDRESSES)
+    waiting = firstrun.notes(state) if set(added) & set(state.proxy_waiting) else []
+    for note in waiting + notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
         c.say(f"  - {note}")
     return 0
 
@@ -814,6 +934,13 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     if not gone:
         c.say("Nichts zu entfernen (die Dienste gehören noch zu anderen Paketen).")
         return 0
+    if not state.services():
+        raise UserError(
+            "Damit bliebe kein Dienst übrig. Alle Container entfernen: `arr destroy` "
+            "(Einstellungen und Medien bleiben). Etwas anderes an seiner Stelle: erst "
+            "`arr add …`, dann `arr remove …`."
+        )
+    install.check_own_services(ctx, gone)
     c.warn(f"Wird entfernt: {service_titles(gone)}. Ihre Einstellungen in config/ bleiben liegen.")
     leaving = install.leaving_torrents(tunnel_before, state)
     if leaving:
@@ -833,6 +960,8 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     install.apply_tunnel(ctx, tunnel_before, state, remove_orphans=True)
     install.reload_proxy(ctx, state, changed)
     c.ok("Entfernt.")
+    if set(tunnel_before) - set(state.tunnelled()) - set(gone):
+        c.say(install.NEW_ADDRESSES)
     return 0
 
 
@@ -860,15 +989,15 @@ def _check_value(key: str, value: str) -> None:
         raise UserError(f"{key} rechnet arr selbst aus. Wer der Proxy ist: arr proxy set")
 
 
-def _secret_value(ctx: Context, key: str) -> str:
+def _secret_value(ctx: Context, key: str, question: str = "", one_line: bool = False) -> str:
     """A secret from the terminal (no echo) or from standard input, never from the command
     line: that would show it in the process list and the shell history."""
     c = ctx.console
     if c.interactive:
-        return c.ask(f"Wert für {key} (wird nicht angezeigt)", secret=True)
+        return c.ask(f"{question or f'Wert für {key}'} (wird nicht angezeigt)", secret=True)
     if sys.stdin.isatty():
         raise UserError(f"{key} ist ein Geheimnis und braucht ein Terminal oder `echo … | arr …`.")
-    return sys.stdin.read().strip()
+    return (sys.stdin.readline() if one_line else sys.stdin.read()).strip()
 
 
 def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> None:
@@ -901,8 +1030,17 @@ def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> Non
         ctx.console.say(f"{key} hat diesen Wert schon.")
         return
     env[key] = value
+    if key == "VPN_PORT_FORWARDING":
+        install.sync_port_forwarding(ctx.home.load_state(), env)
     ctx.home.save_env(env)
     ctx.console.ok(f"{key} gesetzt. Übernehmen: arr config apply")
+    if key in ("PUID", "PGID"):
+        media = shlex.quote(env.get("MEDIA_ROOT", ""))
+        ctx.console.say(
+            "Die Einstellungen der Dienste gehen dabei mit. Was schon im Medienordner liegt, "
+            "behält seinen Besitzer. Damit die Dienste es weiter ändern können, vorher: "
+            f"sudo chown -R {env.get('PUID')}:{env.get('PGID')} {media}"
+        )
 
 
 def _config_list(ctx: Context, env: Dict[str, str], show_secrets: bool) -> None:
@@ -956,15 +1094,15 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
     if a.action == "unset":
         if not a.key or a.key not in env:
             raise UserError(f"{a.key or 'Dieser Name'} steht nicht in .env (arr config list).")
+        if a.key in prepare.NEEDED:
+            raise UserError(f"Ohne {a.key} geht es nicht. Ändern: arr config set {a.key} WERT")
         del env[a.key]
         ctx.home.save_env(env)
         c.ok(f"{a.key} entfernt. Übernehmen: arr config apply")
         return 0
     # regenerate, apply: write the files again from arr.json and .env; apply also restarts
     install.check_vpn(state, env)
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     install.check_settings(state, env)
     changed = install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
@@ -1026,16 +1164,36 @@ def _service_names(names: Optional[List[str]], what: str) -> List[str]:
     return out
 
 
-def _options(a: argparse.Namespace, base: wire.Options) -> wire.Options:
-    base.keys = {
-        "audioarr": a.audioarr_key or os.environ.get("ARR_AUDIOARR_KEY", ""),
-        "filmarr": a.filmarr_key or os.environ.get("ARR_FILMARR_KEY", ""),
-    }
-    base.qbittorrent_user = a.qbittorrent_user or os.environ.get("ARR_QBITTORRENT_USER", "")
-    base.qbittorrent_password = a.qbittorrent_password or os.environ.get(
-        "ARR_QBITTORRENT_PASSWORD", ""
-    )
-    base.abs_token = a.abs_token or os.environ.get("ARR_ABS_TOKEN", "")
+CONNECT_SECRETS = {
+    "audioarr_key": "API-Key von AudioARR",
+    "filmarr_key": "API-Key von Filmarr",
+    "qbittorrent_password": "Passwort von qBittorrent",
+    "abs_token": "API-Schlüssel von Audiobookshelf",
+}
+"""The options of ``arr connect`` that name a secret. ``ARR_ABS_TOKEN`` and so on in the
+environment do the same without a question."""
+
+
+def _connect_secret(ctx: Context, a: argparse.Namespace, name: str) -> str:
+    """``--abs-token`` says which secret comes, not the secret itself: on the command line
+    everybody on the server could read it."""
+    option, variable = f"--{name.replace('_', '-')}", f"ARR_{name.upper()}"
+    given = getattr(a, name)
+    if given is None:
+        return os.environ.get(variable, "")
+    if given != "-":
+        raise UserError(
+            f"{option}: das Geheimnis nicht auf die Befehlszeile (es stünde in der Prozessliste "
+            f"und im Verlauf der Shell). `arr connect {option}` fragt ohne Echo danach, ein "
+            f"Skript übergibt es als {variable} in der Umgebung."
+        )
+    value = _secret_value(ctx, option, CONNECT_SECRETS[name], one_line=True)
+    if not value:
+        raise UserError(f"{option}: ohne Eingabe ändert arr nichts.")
+    return value
+
+
+def _options(ctx: Context, a: argparse.Namespace, base: wire.Options) -> wire.Options:
     base.abs_url = a.abs_url or ""
     base.urls = _pairs(a.url, "--url")
     base.dirs = {k: Path(v) for k, v in _pairs(a.dir, "--dir").items()}
@@ -1050,6 +1208,10 @@ def _options(a: argparse.Namespace, base: wire.Options) -> wire.Options:
     if a.address:
         base.address_mode = a.address
     base.host_ip = a.host_ip or base.host_ip or prepare.host_ip()
+    given = {name: _connect_secret(ctx, a, name) for name in CONNECT_SECRETS}
+    base.keys = {"audioarr": given["audioarr_key"], "filmarr": given["filmarr_key"]}
+    base.qbittorrent_user = a.qbittorrent_user or os.environ.get("ARR_QBITTORRENT_USER", "")
+    base.qbittorrent_password, base.abs_token = given["qbittorrent_password"], given["abs_token"]
     return base
 
 
@@ -1075,11 +1237,13 @@ def _managed_setup(
     store = wire.SecretStore(ctx.home.secrets, ctx.home.save_secrets if save else lambda _d: None)
     config_root = Path(a.config_root or env.get("CONFIG_ROOT") or ctx.home.path / "config")
     options = _options(
+        ctx,
         a,
         wire.Options(
             config_root=config_root,
             installed=state.services(),
             tunnelled=state.tunnelled(),
+            logins=True,
         ),
     )
     for app in ("audioarr", "filmarr"):  # how the other app reaches it
@@ -1093,19 +1257,32 @@ def _managed_setup(
     return options, store
 
 
-def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
+def _connect(
+    ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace
+) -> Tuple[wire.Options, Optional[wire.Report]]:
+    """Everything that ``arr connect`` does in an installation by arr. No report: there is nothing
+    to do for this choice."""
     options, store = _managed_setup(ctx, state, env, a)
-    chosen = links.selected(options)
-    if not chosen:
-        ctx.console.say(NOTHING_TO_CONNECT if not options.filtered else NOTHING_CHOSEN)
-        return 0
-    sources = {link.source for link in chosen}
-    if "qbittorrent" in sources and not options.qbittorrent_password and not options.dry_run:
+    names = links.involved(options)
+    if not names:
+        return options, None
+    if "qbittorrent" in names and not options.qbittorrent_password and not options.dry_run:
         _bootstrap_qbittorrent(ctx, state, options, store)
-    if "sabnzbd" in sources and not options.dry_run:
+    if "sabnzbd" in names and not options.dry_run:
         _prepare_sabnzbd(ctx, state, options)
-    report = wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
-    return _finish(ctx, options, report, a)
+    return options, wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
+
+
+def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
+    options, report = _connect(ctx, state, env, a)
+    code = 0
+    if report is None:
+        ctx.console.say(NOTHING_TO_CONNECT if not options.filtered else NOTHING_CHOSEN)
+    else:
+        code = _finish(ctx, options, report, a)
+    if not options.dry_run:
+        install.open_names(ctx, state, env)
+    return code
 
 
 def connection_screen(ctx: Context, marks: Dict[str, str]) -> List[Tuple[str, str]]:
@@ -1149,8 +1326,6 @@ def _finish(ctx: Context, options: wire.Options, report: wire.Report, a: argpars
 
 
 def _found(options: wire.Options) -> Dict[str, Any]:
-    from arrcli.connect.keys import discover
-
     names = [n for n in options.installed if n not in ("audioarr", "filmarr")]
     return discover(options.config_root, names, options.dirs)
 
@@ -1161,6 +1336,7 @@ def _connect_adopt(ctx: Context, a: argparse.Namespace) -> int:
         raise UserError(f"{root} ist kein Ordner.")
     names = [n for n in wire_service_names() if (root / n).is_dir() or n in _pairs(a.dir, "--dir")]
     options = _options(
+        ctx,
         a,
         wire.Options(config_root=root, installed=names + ["audioarr", "filmarr"],
                      address_mode="host"),
@@ -1207,6 +1383,9 @@ def _wanted_apps(services: List[str], a: argparse.Namespace, adopt: bool = False
 
 def _own_address(options: wire.Options, name: str) -> str:
     """How arr itself reaches a service of its own installation: the port on this server."""
+    apps = {"audioarr": options.audioarr_url, "filmarr": options.filmarr_url}
+    if name in apps:
+        return apps[name]
     return options.reach.get(name, f"http://127.0.0.1:{SERVICES[name].published_port}")
 
 
@@ -1232,8 +1411,6 @@ def _bootstrap_qbittorrent(
 def _prepare_sabnzbd(ctx: Context, state: State, options: wire.Options) -> None:
     """SABnzbd must know the names the other containers call it by, and download into the media
     folder: by itself it uses its config folder, which Radarr, Sonarr and AudioARR do not see."""
-    from arrcli.connect.keys import discover
-
     c = ctx.console
     found = discover(options.config_root, ["sabnzbd"], options.dirs).get("sabnzbd")
     if not found or not found.ok:

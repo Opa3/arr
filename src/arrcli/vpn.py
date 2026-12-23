@@ -42,11 +42,6 @@ def _load(ctx: Context) -> tuple:
     return state, env
 
 
-def _members(state: State) -> List[str]:
-    """What belongs to the tunnel: the services inside it, then gluetun."""
-    return [*state.tunnelled(), GLUETUN]
-
-
 def host_public_ip() -> str:
     """The address the server itself shows to the internet."""
     for url in IP_ENDPOINTS:
@@ -127,8 +122,14 @@ def check(ctx: Context, a: argparse.Namespace) -> int:
         elif theirs == mine:
             c.fail(f"{name} geht mit der echten Adresse des Servers ins Netz!")
             problems += 1
-        else:
+        elif mine:
             c.ok(f"{name} geht über das VPN.")
+    if not mine:
+        c.warn(
+            "Nicht prüfbar: ohne die Adresse des Servers fehlt der Vergleich. Erreicht er eine "
+            "dieser Seiten nicht (DNS-Filter, Firewall)? " + ", ".join(IP_ENDPOINTS)
+        )
+        problems += 1
     return 1 if problems else 0
 
 
@@ -138,7 +139,7 @@ def check(ctx: Context, a: argparse.Namespace) -> int:
 def start(ctx: Context, a: argparse.Namespace) -> int:
     state, env = _load(ctx)
     install.check_vpn(state, env)
-    ctx.docker.compose("up", "-d", *_members(state))
+    ctx.docker.compose("up", "-d", *install.hang_on_gluetun(ctx, state))
     ctx.console.ok("VPN und die Dienste im Tunnel laufen.")
     return 0
 
@@ -147,7 +148,7 @@ def stop(ctx: Context, a: argparse.Namespace) -> int:
     """The services first: without gluetun they have no network, and stopping gluetun alone
     leaves them running with nothing to connect to."""
     state, _ = _load(ctx)
-    ctx.docker.compose("stop", *_members(state))
+    ctx.docker.compose("stop", *install.hang_on_gluetun(ctx, state))
     ctx.console.ok("VPN und die Dienste im Tunnel sind gestoppt.")
     return 0
 
@@ -188,7 +189,7 @@ def show_config(ctx: Context, a: argparse.Namespace) -> int:
     ports: List[str] = []
     for name in state.tunnelled():
         svc = SERVICES[name]
-        if svc.port:
+        if svc.published_port:
             ports.append(f"{svc.published_port} ({svc.title})")
     rows = [
         ("Anbieter", env.get("VPN_SERVICE_PROVIDER") or "-"),
@@ -269,9 +270,7 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
         install.ask_vpn(
             ctx, state, env, a.provider or "", a.type or "", a.port_forwarding or "", a.ovpn or ""
         )
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     caddyfile_changed = install.write_all(ctx, state, env)
     install.check_compose(ctx)
     c.ok(f"Geändert: {', '.join(changed)}.")
@@ -281,7 +280,12 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
     install.apply_tunnel(ctx, before, state)
     install.reload_proxy(ctx, state, caddyfile_changed)  # who is in the tunnel decides the address
     c.ok("Übernommen. Prüfen: arr vpn status und arr vpn check")
+    if state.tunnelled() != before:
+        c.say(install.NEW_ADDRESSES)
     return 0
+
+
+UNCHANGED = "Am VPN hat sich nichts geändert."
 
 
 def _sentence(state: State, before: List[str]) -> str:
@@ -293,10 +297,12 @@ def _sentence(state: State, before: List[str]) -> str:
     if state.vpn_all and len(entered) > 1:
         parts.append("Alles, was es kann, läuft jetzt im VPN")
     elif entered:
-        parts.append(f"{service_titles(entered)} läuft jetzt im VPN")
+        verb = "läuft" if len(entered) == 1 else "laufen"
+        parts.append(f"{service_titles(entered)} {verb} jetzt im VPN")
     if left:
-        parts.append(f"{service_titles(left)} läuft nicht mehr im VPN")
-    return "; ".join(parts) + "." if parts else "Am VPN hat sich nichts geändert."
+        verb = "läuft" if len(left) == 1 else "laufen"
+        parts.append(f"{service_titles(left)} {verb} nicht mehr im VPN")
+    return "; ".join(parts) + "." if parts else UNCHANGED
 
 
 def change_tunnel(
@@ -336,9 +342,7 @@ def change_tunnel(
     elif not capture:
         install.confirm_real_address(ctx, before, state)
     install.check_vpn(state, env)  # say what is missing before gluetun fails on it
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     caddyfile_changed = install.write_all(ctx, state, env)
     install.check_compose(ctx)
     sentence = _sentence(state, before)
@@ -352,23 +356,23 @@ def tunnel_add(ctx: Context, a: argparse.Namespace) -> int:
     """``arr vpn add radarr sonarr``: these services go through the VPN."""
     if not a.names:
         raise UserError("Welche Dienste? Zum Beispiel: arr vpn add radarr sonarr")
-    c = ctx.console
-    c.ok(change_tunnel(ctx, a.names, [], apply=not a.no_apply))
-    if a.no_apply:
-        c.say("Übernehmen: arr config apply")
-    else:
-        c.say("Die Dienste sind jetzt unter gluetun:<Port> erreichbar (arr connect nachziehen).")
-    return 0
+    return _report(ctx, change_tunnel(ctx, a.names, [], apply=not a.no_apply), a)
 
 
 def tunnel_remove(ctx: Context, a: argparse.Namespace) -> int:
     """``arr vpn remove radarr``: these services leave the VPN."""
     if not a.names:
         raise UserError("Welche Dienste? Zum Beispiel: arr vpn remove radarr")
+    return _report(ctx, change_tunnel(ctx, [], a.names, apply=not a.no_apply), a)
+
+
+def _report(ctx: Context, sentence: str, a: argparse.Namespace) -> int:
     c = ctx.console
-    c.ok(change_tunnel(ctx, [], a.names, apply=not a.no_apply))
+    c.ok(sentence)
     if a.no_apply:
         c.say("Übernehmen: arr config apply")
+    elif sentence != UNCHANGED:
+        c.say(install.NEW_ADDRESSES)
     return 0
 
 

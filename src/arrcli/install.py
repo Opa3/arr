@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import compose, prepare, providers, proxy
+from arrcli import compose, files, firstrun, prepare, providers, proxy
 from arrcli.catalog import (
     CADDY,
     DEFAULT_TUNNEL,
@@ -24,7 +24,7 @@ from arrcli.catalog import (
     settings_of,
     tunnel_capable,
 )
-from arrcli.config import State
+from arrcli.config import Home, State, owner_of
 from arrcli.context import Context
 from arrcli.ui import Console, UserError
 
@@ -34,7 +34,10 @@ def write_all(ctx: Context, state: State, env: Dict[str, str]) -> bool:
     ``compose.custom.yaml`` only if it is not there yet (it is the person's file). Returns True
     if the Caddyfile changed (a running Caddy has to read it again: ``reload_proxy``)."""
     home = ctx.home
+    firstrun.review(state, firstrun.offered(home.load_state()) if home.installed() else [])
     proxy.sync_addresses(state, env)
+    if env.get("VPN_PORT_FORWARDING") == "on":  # switched on in .env by hand, or a new user name
+        sync_port_forwarding(state, env)
     home.save_state(state)
     home.save_env(env)
     home.compose_file.write_text(compose.render(state), encoding="utf-8")
@@ -66,6 +69,22 @@ def reload_proxy(ctx: Context, state: State, changed: bool, say: bool = True) ->
         ctx.console.ok("Caddy hat die neuen Namen geladen.")
 
 
+def open_names(ctx: Context, state: State, env: Dict[str, str]) -> None:
+    """Look again at the services whose public name waits for their first setup, and open those
+    that have it now."""
+    before = list(state.proxy_waiting)
+    if not before:
+        return
+    firstrun.review(state, firstrun.offered(state))
+    ready = [n for n in before if n not in state.proxy_waiting]
+    if not ready:
+        return
+    ctx.home.save_state(state)
+    if state.proxy == proxy.CADDY_MODE:
+        ctx.console.ok(f"Eingerichtet, jetzt auch unter dem Namen offen: {service_titles(ready)}")
+        reload_proxy(ctx, state, proxy.write_caddyfile(ctx.home, state, env))
+
+
 def check_compose(ctx: Context) -> None:
     error = ctx.docker.validate()
     if error:
@@ -76,8 +95,9 @@ def check_compose(ctx: Context) -> None:
 
 
 def ensure_folders(ctx: Context, state: State, env: Dict[str, str]) -> None:
-    media, config = prepare.folders(state, Path(env["MEDIA_ROOT"]), Path(env["CONFIG_ROOT"]))
-    created, warning = prepare.create_folders(media, config, int(env["PUID"]), int(env["PGID"]))
+    root = proxy.config_root(ctx.home, env)
+    media, config = prepare.folders(state, Path(env["MEDIA_ROOT"]), root)
+    created, warning = prepare.create_folders(media, config, *owner_of(env))
     if created:
         ctx.console.ok(f"{len(created)} Ordner angelegt.")
     if warning:
@@ -166,18 +186,18 @@ def pick_type(ctx: Context, state: State, provider_key: str, kind: str, ask: boo
     return current
 
 
-def place_vpn_config(env: Dict[str, str], source: str) -> None:
+def place_vpn_config(home: Home, env: Dict[str, str], source: str) -> None:
     """Copy the OpenVPN file of a provider of your own into the folder of gluetun (mode 0600: such
     a file often carries keys) and point ``.env`` at it."""
     path = Path(source).expanduser()
     if not path.is_file():
         raise UserError(f"Die Datei {source} gibt es nicht.")
-    folder = Path(env["CONFIG_ROOT"]) / "gluetun"
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / providers.CUSTOM_OVPN_NAME
-    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(handle, "wb") as out:
-        out.write(path.read_bytes())
+    target = proxy.config_root(home, env) / GLUETUN / providers.CUSTOM_OVPN_NAME
+    try:
+        files.make_folder(target.parent)
+        files.replace(target, path.read_bytes(), 0o600)
+    except OSError as error:
+        raise UserError(f"{target} lässt sich nicht schreiben: {error}") from None
     env["OPENVPN_CUSTOM_CONFIG"] = providers.CUSTOM_OVPN_IN_CONTAINER
 
 
@@ -245,7 +265,7 @@ def ask_vpn(
                 console.say(f"  {field.hint}")
                 source = console.ask(field.label)
             if source:
-                place_vpn_config(env, source)
+                place_vpn_config(ctx.home, env, source)
             continue
         value = _from_environment(field)
         if not value and console.interactive:
@@ -493,6 +513,42 @@ def confirm_real_address(ctx: Context, before: List[str], state: State) -> None:
         raise UserError("Abgebrochen, es bleibt, wie es war.")
 
 
+def own_in_tunnel(ctx: Context) -> List[str]:
+    """The person's own services (``compose.custom.yaml``) that live in the network of gluetun."""
+    if not ctx.home.custom_services():
+        return []
+    installed = ctx.home.load_state().services()
+    return [n for n in ctx.docker.sharing_network(GLUETUN) if n not in installed]
+
+
+def hang_on_gluetun(ctx: Context, state: State) -> List[str]:
+    """What stops and starts together with gluetun: the services in its tunnel, the person's own
+    ones too, then gluetun itself. Without it they have no network, and if only gluetun starts
+    again they stay on the old one, which is dead."""
+    return [*state.tunnelled(), *own_in_tunnel(ctx), GLUETUN]
+
+
+def with_tunnel(ctx: Context, names: List[str]) -> List[str]:
+    """The services a command was given; if gluetun is one of them, with all that hang on it."""
+    if GLUETUN not in names:
+        return names
+    together = hang_on_gluetun(ctx, ctx.home.load_state())
+    return [n for n in names if n not in together] + together
+
+
+def check_own_services(ctx: Context, gone: List[str]) -> None:
+    """``UserError`` if ``compose.custom.yaml`` builds on a service that is to go: compose would
+    refuse the two files together, and nothing would start any more."""
+    needed = [n for n in ctx.home.custom_services() if n in gone]
+    if GLUETUN in gone:
+        needed += own_in_tunnel(ctx)
+    if needed:
+        raise UserError(
+            f"In {ctx.home.custom_file} steht noch etwas, das davon abhängt: {', '.join(needed)}. "
+            "Erst dort herausnehmen: arr custom edit"
+        )
+
+
 def take_down(ctx: Context, before: List[str], gone: List[str], capture: bool = False) -> None:
     """Stop and remove the containers of services that leave the installation. Call it before
     ``write_all``: compose refuses names that compose.yaml does not have any more. If gluetun is
@@ -502,6 +558,13 @@ def take_down(ctx: Context, before: List[str], gone: List[str], capture: bool = 
         if staying:
             ctx.docker.compose("stop", *staying, capture=capture)
     ctx.docker.compose("rm", "--stop", "--force", *gone, capture=capture)
+
+
+NEW_ADDRESSES = (
+    "Wer ins VPN wechselt oder es verlässt, hat für die anderen Dienste eine andere Adresse: "
+    "`arr connect --force` trägt sie in AudioARR und Filmarr ein und sagt, was du in den übrigen "
+    "selbst änderst."
+)
 
 
 def apply_tunnel(
@@ -518,8 +581,9 @@ def apply_tunnel(
     compose.yaml any more is gone already (``take_down``)."""
     after = state.tunnelled()
     if sorted(before) != sorted(after):
-        installed = state.services()
-        names = [n for n in dict.fromkeys([*before, *after, GLUETUN]) if n in installed]
+        own = own_in_tunnel(ctx)
+        installed = [*state.services(), *own]
+        names = [n for n in dict.fromkeys([*before, *after, *own, GLUETUN]) if n in installed]
         if names:
             ctx.docker.compose("stop", *names, capture=capture)
     args = ["up", "-d"] + (["--remove-orphans"] if remove_orphans else [])

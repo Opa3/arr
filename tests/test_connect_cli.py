@@ -16,7 +16,7 @@ from arrcli import commands
 from arrcli.config import State
 from test_cli import COMMON, Calls, calls, home, run  # noqa: F401  (fixtures)
 
-from fakes import FakeApp, FakeQbittorrent, FakeSabnzbd, FakeServarr, FakeServer
+from fakes import FakeApp, FakeBazarr, FakeQbittorrent, FakeSabnzbd, FakeServarr, FakeServer
 
 # --- arr connect with names, --in and --list ---------------------------------------------------
 
@@ -104,7 +104,8 @@ def test_connect_with_a_service_that_is_not_there_has_nothing_to_do(
 def test_install_does_not_start_connecting_when_there_is_nothing_to_connect() -> None:
     from arrcli.commands import _connectable
 
-    assert _connectable(State(packages=["audiobooks"])) is False
+    assert _connectable(State(packages=["watchtower"])) is False
+    assert _connectable(State(packages=["audiobooks"])) is True  # Prowlarr needs a login
     assert _connectable(State(packages=["audiobooks", "movies"])) is True
     assert _connectable(State(packages=["homarr", "watchtower"])) is False
 
@@ -155,6 +156,12 @@ class Fresh:
             (home / "config" / name / "config.xml").write_text(
                 f"<Config><ApiKey>{name}-key</ApiKey><Port>{port}</Port></Config>"
             )
+        self.bazarr = FakeBazarr("bazarr-key")
+        self.start(stack, "bazarr", self.bazarr)
+        (home / "config" / "bazarr" / "config").mkdir(exist_ok=True)
+        (home / "config" / "bazarr" / "config" / "config.yaml").write_text(
+            "auth:\n  apikey: bazarr-key\ngeneral:\n  port: 6767\n"
+        )
         self.sabnzbd = FakeSabnzbd("sab-key-123")
         self.start(stack, "sabnzbd", self.sabnzbd)
         (home / "config" / "sabnzbd" / "sabnzbd.ini").write_text("[misc]\napi_key = sab-key-123\n")
@@ -179,6 +186,11 @@ class Fresh:
             row["implementation"]: {f["name"]: f.get("value") for f in row["fields"]}
             for row in self.servarr(name).items["downloadclient"]
         }
+
+    def secrets(self) -> Dict[str, Dict[str, Any]]:
+        """What arr keeps for itself."""
+        file = self.home / ".arr-secrets.json"
+        return json.loads(file.read_text()) if file.exists() else {}
 
     def connect(self, *args: str) -> int:
         return run(
@@ -217,7 +229,7 @@ def test_connect_sets_up_the_download_clients_of_a_new_installation(
     # qBittorrent: a login of its own and the folder, although it answers a login with nothing
     prefs = fresh.qbittorrent.preferences
     assert prefs["web_ui_username"] == "arr" and prefs["save_path"] == "/data/downloads/torrents"
-    saved = json.loads((fresh.home / ".arr-secrets.json").read_text())["qbittorrent"]
+    saved = fresh.secrets()["qbittorrent"]
     assert saved == {"user": "arr", "password": prefs["web_ui_password"]}
     # SABnzbd: into the media folder, with the categories Radarr and Sonarr ask for
     assert fresh.sabnzbd.misc["complete_dir"] == "/data/downloads/usenet/complete"
@@ -255,6 +267,9 @@ def test_connect_again_leaves_the_download_clients_alone(
 
 def test_connect_list_sets_nothing_up(fresh: Fresh) -> None:
     assert fresh.connect("--list") == 0
-    assert fresh.qbittorrent.requests == [] and fresh.sabnzbd.requests == []
+    assert fresh.qbittorrent.requests == []
+    assert not [r for r in fresh.sabnzbd.requests if "set_config" in r[1]]
+    for name in ("radarr", "sonarr", "prowlarr", "bazarr"):
+        assert {method for method, _path, _body in fresh.servers[name].requests} <= {"GET"}, name
     assert fresh.clients("radarr") == {}
-    assert not (fresh.home / ".arr-secrets.json").exists()
+    assert fresh.secrets() == {}

@@ -6,6 +6,11 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Neu
 
+- **Anmeldungen für die Verwaltungswerkzeuge**: Radarr, Sonarr, Prowlarr, Bazarr und SABnzbd ließen
+  bis dahin jeden im Netz hinein. `arr connect` (und damit jede neue Installation) richtet dort den
+  Benutzer „arr“ mit einem zufälligen Passwort ein, wo es noch keine Anmeldung gibt; `arr credentials`
+  zeigt die Passwörter. Eigene Anmeldungen bleiben. Vorhandene Installationen: einmal `arr connect`
+  laufen lassen.
 - **Einstellbar, wer der Reverse Proxy ist**: Caddy von `arr`, ein eigener Proxy unter seiner
   **IP-Adresse**, **nur Newt** (Pangolin) oder keiner. AudioARR und Filmarr glauben danach nur noch
   diesem Proxy, wer der Besucher ist und dass er über HTTPS kam (`X-Forwarded-For`,
@@ -20,11 +25,32 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Geändert
 
+- **Jellyfin, Audiobookshelf und Seerr** sind unter ihrer Domain erst erreichbar, wenn sie
+  eingerichtet sind: wer sie zuerst öffnet, wird dort Admin. Caddy von `arr` hält ihre Namen bis dahin
+  zu, `arr connect` öffnet sie. Für einen eigenen Proxy und Pangolin sagt `arr proxy`, was noch nicht
+  eingerichtet ist. Namen, die schon offen sind, bleiben es, wenn der Dienst eingerichtet ist.
+- **FlareSolverr** hat keinen Port mehr auf dem Server (bisher 8191): es ruft ohne Anmeldung jede
+  Seite ab, um die man es bittet. Die anderen Container erreichen es weiter unter
+  `http://flaresolverr:8191`, im VPN unter `http://gluetun:8191`. Vorhandene Installationen: mit dem
+  nächsten `arr update`. Lief Prowlarr im VPN und FlareSolverr nicht, danach einmal `arr connect`:
+  es sagt, welche Adresse in Prowlarr einzutragen ist.
+- `arr install` wartet vor dem Verbinden, bis die Dienste antworten, statt fest 15 Sekunden.
+- Legt `arr` als root etwas im Medienordner oder bei den Einstellungen der Dienste an, folgt es dort
+  nur noch Links, die root gehören: der Benutzer der Dienste kann root nicht mehr woandershin
+  schicken. In neuen Installationen gehört `config/` selbst root, die Ordner darin wie bisher
+  `PUID:PGID`.
 - Das Docker-Netz von Newt heißt `arr_newt` statt `arr_edge` und hat einen festen Adressbereich
   (`ARR_NEWT_SUBNET`). Der Wechsel passiert beim nächsten `arr update`; das alte, leere Netz bleibt
   liegen: `docker network rm arr_edge`. Läuft Newt schon, danach einmal `arr proxy set --mode newt`,
   wenn AudioARR und Filmarr ihm glauben sollen. Darf Newt an einen Dienst im VPN, danach einmal
   `arr vpn restart`.
+- `arr connect` nimmt **Geheimnisse nicht mehr auf der Befehlszeile** (sie stünden in der
+  Prozessliste und im Verlauf der Shell). `--abs-token`, `--audioarr-key`, `--filmarr-key` und
+  `--qbittorrent-password` heißen jetzt „frag mich danach“. Skripte setzen wie bisher `ARR_ABS_TOKEN`,
+  `ARR_AUDIOARR_KEY`, `ARR_FILMARR_KEY` und `ARR_QBITTORRENT_PASSWORD`.
+- **Watchtower** holt für die Dienste mit Docker-Zugang (Dockhand, Beszel-Agent, Autoheal und
+  Watchtower selbst) nachts keine neuen Images mehr: ein schlechtes hätte am nächsten Morgen den ganzen
+  Server. `arr update` lädt sie weiter.
 - Bevor qBittorrent das VPN verlässt, sagt `arr`, dass es danach mit der eigenen IP-Adresse
   weiterlädt, und fragt nach: bei `arr remove vpn`, `arr vpn remove`, `arr vpn set --services` und in
   der Oberfläche.
@@ -38,8 +64,53 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   hinsehen; `arr connect` stellt jetzt die Ordner unter `/data/downloads/usenet` ein. Die Kategorien
   für Radarr und Sonarr legt es in SABnzbd an, ohne sie nahmen beide SABnzbd nicht als
   Download-Client an. Vorhandene Installationen: einmal `arr connect` laufen lassen.
+- Jellyfins API-Key wird gefunden: das Image, das `arr` benutzt, legt die Datenbank einen Ordner
+  tiefer ab. Filmarr bekam Jellyfin deshalb nie eingetragen.
+- Ein frisch gestartetes Seerr ist kein Fehler mehr in `arr connect` (`HTTP 403`), sondern „noch nicht
+  eingerichtet“.
+- `arr update` lädt eine geänderte Caddyfile auch in den laufenden Caddy.
+- Anleitung zu FlareSolverr: den Proxy und den Tag in Prowlarr legt `arr connect` an. Und ein Dienst
+  im VPN findet die anderen inzwischen auch beim Namen (gluetun ab 3.41).
 - `arr remove` brach ab, wenn ein Dienst aus dem VPN dabei war oder das VPN selbst (`no such
   service`); die alten Container liefen weiter.
+- `arr restart gluetun`, `arr stop gluetun`, `arr start gluetun` und `arr destroy gluetun` nehmen die
+  Dienste im VPN mit. Bisher hingen sie danach an einem toten Netz und waren nicht erreichbar.
+  `arr vpn restart` und `arr vpn add | remove` denken jetzt auch an eigene Dienste im VPN.
+- **Eigene Dienste** in `compose.custom.yaml`:
+  - Nach `arr destroy`, auf einem neuen Server oder nach `docker network prune` startete mit ihnen
+    gar nichts mehr (`network arr_network declared as external, but could not be found`).
+  - `arr backup` ließ sie gestoppt zurück. Es startet jetzt genau das wieder, was vorher lief.
+  - `arr custom` und die Oberfläche zeigten einen laufenden Dienst ohne `container_name` als „nicht
+    angelegt“.
+  - Einen Dienst, auf den sich die Datei bezieht, entfernt `arr remove` nicht mehr: danach nahm
+    Docker Compose die Dateien nicht mehr an.
+  - Das Beispiel Homepage lief so nicht (`HOMEPAGE_ALLOWED_HOSTS` fehlte, Port 3000 gehört Dockhand).
+- `arr backup` nimmt die Einstellungen der Dienste auch dann mit, wenn sie nicht unter `/opt/arr`
+  liegen (`CONFIG_ROOT`); bisher fehlten sie ohne ein Wort. Es sagt, wenn andere die Sicherung lesen
+  können (SMB-Freigabe), wirft eine halbe Sicherung weg und packt ältere nicht mit ein. Die Anleitung
+  sagt jetzt, wie man eine zurückspielt.
+- Wechselt ein Dienst ins VPN oder hinaus, erreichen ihn die anderen unter einer anderen Adresse. Das
+  sagt `arr` jetzt auch nach `arr add vpn`, `arr remove vpn` und `arr vpn set`, und was dann zu tun ist
+  (`arr connect --force`). `arr connect` nennt eine veraltete Adresse auch in Bazarr und die von
+  Jellyfin in Seerr.
+- `arr install` hielt Ports noch eine Minute lang für belegt, nachdem der Dienst davor gestoppt war
+  (YAMS, `arr destroy`), und ohne root immer auch 80 und 443.
+- `arr vpn check` sagte „geht über das VPN“, auch wenn es die Adresse des Servers nicht kannte und
+  nichts vergleichen konnte. Jetzt meldet es das als „Nicht prüfbar“, mit Fehlercode 1.
+- **Ein anderer Benutzer** (`arr config set PUID`, `PGID`): Audiobookshelf, Seerr, Mousehole und
+  Jellyfin konnten danach ihre eigenen Einstellungen nicht mehr schreiben. `arr config apply` gibt sie
+  ihm jetzt mit; für den Medienordner nennt `arr` den Befehl.
+- `arr config set VPN_PORT_FORWARDING on` richtet mit ein, was der Anbieter dafür braucht
+  (`PORT_FORWARD_ONLY`, bei Proton mit OpenVPN `+pmp`), wie `arr vpn set --port-forwarding on`.
+- Fehlt in `.env` ein Wert, trägt `arr` die Vorgabe wieder ein oder sagt, was fehlt; bisher brachen
+  viele Befehle mit einer Python-Meldung ab. `PUID`, `PGID` und `MEDIA_ROOT` lässt sich
+  `arr config unset` nicht mehr nehmen.
+- Ein Wert, der mit `\` endet (ein Passwort zum Beispiel), machte `.env` für Docker Compose
+  unlesbar. Eigene Zeilen mit `${…}` darin behalten ihre Bedeutung, wenn `arr` die Datei neu schreibt.
+- Den letzten Dienst nehmen `arr remove` und `arr install --without` nicht mehr weg: danach ging kein
+  Befehl mehr.
+- Der NAS-Assistent zeigt NFS-Freigaben mit Leerzeichen im Namen ganz und lässt Namen mit
+  Steuerzeichen aus.
 - Anleitung zu Dockhand: ein Konto anzulegen schützt nicht, die Anmeldung muss unter Settings →
   Authentication eingeschaltet werden.
 - `arr proxy set --mode …` kommt auch damit zurecht, dass Caddy einzeln dazukam (`arr add caddy`)
@@ -87,7 +158,7 @@ Neue Installationen starten mit AudioARR 0.15.0 und Filmarr 0.6.0.
   Mousehole, jetzt jeder Dienst außer gluetun und Caddy, bis hin zu allen auf einmal.
   - Bei der Installation: mit VPN fragt `arr install` jetzt, ob nur die Downloader (der Vorschlag),
     alles oder eine eigene Auswahl durchs VPN gehen soll; ohne Frage mit `--vpn-services all` oder
-    `--vpn-services qbittorrent,prowlarr,radarr` (setzt `--vpn` voraus).
+    `--vpn-services qbittorrent,prowlarr,radarr` (schaltet das VPN mit ein).
   - Danach: `arr vpn add NAME …`, `arr vpn remove NAME …` und `arr vpn set --services all`. Ist
     „alles“ gewählt, laufen später dazugenommene Dienste ebenfalls im VPN. `arr add vpn` fragt nach
     der Auswahl.

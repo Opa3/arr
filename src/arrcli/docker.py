@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 from collections import deque
-from typing import Deque, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Deque, Dict, List, Optional, Protocol, Tuple
 
-from arrcli import nas
-from arrcli.compose import PROJECT
-from arrcli.config import Home
+from arrcli import files, nas
+from arrcli.catalog import NEWT, SERVICES
+from arrcli.compose import NETWORK, PROJECT
+from arrcli.config import Home, config_folders, owner_of
 from arrcli.ui import UserError
 
 
@@ -70,24 +72,33 @@ class Docker:
 
     # --- compose ----------------------------------------------------------------------------
 
-    def base(self) -> List[str]:
-        cmd = [
+    def _base(self) -> List[str]:
+        """``docker compose`` with the file of arr, without the person's own."""
+        return [
             "docker", "compose",
             "--project-directory", str(self.home.path),
             "-f", str(self.home.compose_file),
         ]  # fmt: skip
+
+    def base(self) -> List[str]:
+        cmd = self._base()
         if self.home.custom_file.exists():
             cmd += ["-f", str(self.home.custom_file)]
         return cmd
 
     STARTING = ("up", "start", "restart", "create", "run")
     """The compose commands that make containers run: not while the NAS is missing."""
+    CREATING = ("up", "create", "run")
+    """The compose commands that make containers, and with them the network."""
 
     def compose(self, *args: str, capture: bool = False, check: bool = True) -> str:
         """Run ``docker compose …``. With ``capture`` the output is returned, else it is shown
         (or, with a ``sink``, handed to it line by line)."""
         if args and args[0] in self.STARTING:
             nas.require_mounted(nas.System(), self.home.load_state().nas)
+        if args and args[0] in self.CREATING:
+            self._make_network()
+            self._settle_owners(args[1:], capture)
         cmd = self.base() + list(args)
         if self.sink is not None and not capture:
             return self._stream(cmd, args, check)
@@ -101,6 +112,72 @@ class Docker:
                 + (f"\n{detail}" if detail else "")
             )
         return result.stdout if capture else ""
+
+    def _make_network(self) -> None:
+        """Own services (``compose.custom.yaml``) join the network of arr as an ``external`` one,
+        and compose looks for those before it makes its own: on a new server, or after ``arr
+        destroy``, nothing at all would start. So the network comes first. Compose makes it itself
+        (with its own labels) from the file of arr alone, for a service scaled to 0: that takes no
+        image and leaves no container."""
+        if not self.home.custom_services():
+            return
+        state = self.home.load_state()
+        inside = [*state.tunnelled(), NEWT]  # these have another network
+        names = [n for n in state.services() if n not in inside and not SERVICES[n].network_mode]
+        if not names or self._network_exists():
+            return
+        cmd = [
+            *self._base(), "up", "--no-start", "--pull", "never", "--scale", f"{names[0]}=0",
+            names[0],
+        ]  # fmt: skip
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, check=False, cwd=str(self.home.path)
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip()
+            raise UserError(f"Docker konnte das Netz {NETWORK} nicht anlegen.\n{detail}")
+
+    def _settle_owners(self, args: Tuple[str, ...], capture: bool) -> None:
+        """After another ``PUID`` or ``PGID`` the settings of the services have to change hands.
+        Most images do that when they start. A service that takes its user from compose
+        (``drop_ids``) cannot, it is the new user right away and could not write any more; and
+        Jellyfin forgets its database. For those (of the ones ``args`` names, else all) arr does
+        it."""
+        state = self.home.load_state()
+        named = [a for a in args if not a.startswith("-")] or state.services()
+        chosen = [SERVICES[n] for n in state.services() if n in named]
+        names = [svc.name for svc in chosen if svc.drop_ids or svc.keeps_owner]
+        if not names or os.geteuid() != 0:
+            return
+        owner = owner_of(self.home.env())
+        root = self.home.config_root
+        wrong = {
+            name: [f for f in config_folders(name, root) if files.wrong_owner(f, owner)]
+            for name in names
+        }
+        if not any(wrong.values()):
+            return
+        services = self._config().get("services") or {}
+
+        def runs_as(name: str) -> str:
+            service = services.get(name) or {}
+            numbers = service.get("environment") or {}
+            return service.get("user") or f"{numbers.get('PUID')}:{numbers.get('PGID')}"
+
+        # Another user in compose.custom.yaml is the choice of the person.
+        moving = [n for n in names if wrong[n] and runs_as(n) == f"{owner[0]}:{owner[1]}"]
+        if moving:
+            self.compose("stop", *moving, capture=capture)
+        for name in moving:
+            for folder in wrong[name]:
+                files.hand_over(folder, owner)
+
+    @staticmethod
+    def _network_exists() -> bool:
+        result = subprocess.run(
+            ["docker", "network", "inspect", NETWORK], capture_output=True, check=False
+        )
+        return result.returncode == 0
 
     def _stream(self, cmd: List[str], args: Tuple[str, ...], check: bool) -> str:
         """``compose`` with the output going to the sink as it comes. Compose prints plain lines
@@ -137,6 +214,21 @@ class Docker:
             )
         return ""
 
+    def sharing_network(self, name: str) -> List[str]:
+        """The services that live in the network of the container ``name`` (``network_mode:
+        "service:gluetun"``), the person's own ones too. Empty if compose cannot say."""
+        services = self._config().get("services") or {}
+        modes = (f"service:{name}", f"container:{name}")
+        return [n for n, service in services.items() if service.get("network_mode") in modes]
+
+    def _config(self) -> Dict[str, Any]:
+        """What compose makes of all files together; empty if it cannot read them."""
+        out = self.compose("config", "--format", "json", capture=True, check=False)
+        try:
+            return dict(json.loads(out))
+        except ValueError:
+            return {}
+
     def validate(self) -> Optional[str]:
         """``docker compose config`` on the generated files: None if fine, else the error."""
         cmd = self.base() + ["config", "--quiet"]
@@ -157,13 +249,21 @@ class Docker:
         out = self.compose("ps", "--format", "{{.Name}}", "--status", "running", capture=True)
         return [line.strip() for line in out.splitlines() if line.strip()]
 
+    def running_services(self) -> List[str]:
+        """The services of this project that run now, the person's own ones too."""
+        out = self.compose("ps", "--services", "--status", "running", capture=True)
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
     def ps_text(self) -> str:
-        """One line per container of this project, stopped ones too: ``name|state|status`` (what
-        ``docker ps`` prints: ``exited|Exited (0) 2 hours ago``, ``running|Up 3 hours (healthy)``).
-        Raises ``UserError`` if docker does not answer."""
+        """One line per container of this project, stopped ones too:
+        ``service|state|status|container`` (state and status as ``docker ps`` prints them:
+        ``exited|Exited (0) 2 hours ago``, ``running|Up 3 hours (healthy)``). An own service
+        without a ``container_name`` runs as ``arr-<service>-1``. Raises ``UserError`` if docker
+        does not answer."""
+        service = '{{.Label "com.docker.compose.service"}}'
         return self._read(
             ["docker", "ps", "--all", "--filter", f"label=com.docker.compose.project={PROJECT}",
-             "--format", "{{.Names}}|{{.State}}|{{.Status}}"],
+             "--format", service + "|{{.State}}|{{.Status}}|{{.Names}}"],
         )  # fmt: skip
 
     def stats_text(self) -> str:

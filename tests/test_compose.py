@@ -470,11 +470,11 @@ def test_beszel_agent_reads_key_hub_and_token_from_the_env_file() -> None:
 
 
 def test_watchtower_updates_only_what_carries_its_label() -> None:
-    state = _state(["audiobooks", "audioarr", "vpn", "proxy", "watchtower"])
+    state = _state(["audiobooks", "audioarr", "vpn", "proxy", "watchtower", "dockhand"])
     text = compose.render(state)
     label = "com.centurylinklabs.watchtower.enable"
     labelled = {n for n in state.services() if label in _block(text, n)}
-    assert labelled == set(state.services()) - {"audioarr", "gluetun"}
+    assert labelled == set(state.services()) - {"audioarr", "gluetun", "watchtower", "dockhand"}
     assert 'WATCHTOWER_LABEL_ENABLE: "true"' in _block(text, "watchtower")
     assert "com.centurylinklabs" not in compose.render(_state(["audiobooks", "audioarr"]))
 
@@ -504,9 +504,12 @@ def test_flaresolverr_runs_in_the_tunnel_of_prowlarr_by_default() -> None:
     assert "flaresolverr" in state.tunnelled()
     text = compose.render(state)
     assert 'network_mode: "service:gluetun"' in _block(text, "flaresolverr")
-    assert '"8191:8191"' in _block(text, "gluetun")
-    plain = compose.render(_state(["audiobooks", "flaresolverr"]))
-    assert '"8191:8191"' in _block(plain, "flaresolverr")
+
+
+def test_flaresolverr_has_no_port_on_the_server() -> None:
+    plain = _block(compose.render(_state(["audiobooks", "flaresolverr"])), "flaresolverr")
+    assert "ports:" not in plain and "- arr_network" in plain
+    assert "8191" not in compose.render(_state(["audiobooks", "flaresolverr", "vpn"]))
 
 
 def test_qui_is_a_plain_container_with_its_own_config_folder() -> None:
