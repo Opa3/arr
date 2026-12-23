@@ -254,6 +254,7 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
         everything, names = install.parse_tunnel(a.services)
         state.set_tunnel(names, everything)
         changed.append("Dienste im Tunnel")
+        install.confirm_real_address(ctx, before, state)
     if a.ovpn:
         changed.append("OpenVPN-Datei")
     if not changed:
@@ -306,10 +307,13 @@ def change_tunnel(
     downloaders: bool = False,
     apply: bool = True,
     capture: bool = False,
+    real_address: bool = False,
 ) -> str:
     """Move services into or out of the tunnel, write the files and (with ``apply``) put the
     containers in line. ``everything`` / ``downloaders`` first set the whole choice. With
-    ``capture`` nothing is printed (the screen calls this from a job); returns a sentence."""
+    ``capture`` nothing is printed (the screen calls this from a job); returns a sentence. A
+    torrent client only leaves the tunnel once the person said yes to its real address: asked
+    here, or before by the screen (``real_address``)."""
     state, env = _load(ctx)
     before = state.tunnelled()
     for name in [*add, *remove]:
@@ -325,6 +329,12 @@ def change_tunnel(
         state.set_tunnel(list(DEFAULT_TUNNEL))
     state.tunnel_add(add)
     state.tunnel_remove(remove)
+    if capture and not real_address:
+        leaving = install.leaving_torrents(before, state)
+        if leaving:
+            raise UserError(install.real_address_warning(leaving))
+    elif not capture:
+        install.confirm_real_address(ctx, before, state)
     install.check_vpn(state, env)  # say what is missing before gluetun fails on it
     env = prepare.default_env(
         state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]

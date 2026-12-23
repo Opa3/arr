@@ -25,9 +25,23 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   liegen: `docker network rm arr_edge`. Läuft Newt schon, danach einmal `arr proxy set --mode newt`,
   wenn AudioARR und Filmarr ihm glauben sollen. Darf Newt an einen Dienst im VPN, danach einmal
   `arr vpn restart`.
+- Bevor qBittorrent das VPN verlässt, sagt `arr`, dass es danach mit der eigenen IP-Adresse
+  weiterlädt, und fragt nach: bei `arr remove vpn`, `arr vpn remove`, `arr vpn set --services` und in
+  der Oberfläche.
 
 ### Behoben
 
+- **qBittorrent wird wieder eingerichtet**: ab Version 5.2 beantwortet es eine Anmeldung ohne Inhalt,
+  und `arr connect` hielt das für eine Absage. Zugang, Download-Ordner und die Einträge in Radarr,
+  Sonarr, AudioARR und Filmarr fehlten deshalb.
+- **Usenet**: SABnzbd lud in seinen Konfigurationsordner, wo Radarr, Sonarr und AudioARR nicht
+  hinsehen; `arr connect` stellt jetzt die Ordner unter `/data/downloads/usenet` ein. Die Kategorien
+  für Radarr und Sonarr legt es in SABnzbd an, ohne sie nahmen beide SABnzbd nicht als
+  Download-Client an. Vorhandene Installationen: einmal `arr connect` laufen lassen.
+- `arr remove` brach ab, wenn ein Dienst aus dem VPN dabei war oder das VPN selbst (`no such
+  service`); die alten Container liefen weiter.
+- Anleitung zu Dockhand: ein Konto anzulegen schützt nicht, die Anmeldung muss unter Settings →
+  Authentication eingeschaltet werden.
 - `arr proxy set --mode …` kommt auch damit zurecht, dass Caddy einzeln dazukam (`arr add caddy`)
   oder einzeln entfernt wurde (`arr remove caddy`).
 

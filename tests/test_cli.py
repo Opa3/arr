@@ -19,9 +19,9 @@ from arrcli.commands import _choose_folders
 from arrcli.config import Home
 from arrcli.context import Context
 from arrcli.docker import Docker
-from arrcli.ui import Console
+from arrcli.ui import Console, UserError
 
-from fakes import FakeApp
+from fakes import FakeApp, unknown_services
 
 COMMON = ["--puid", "1000", "--pgid", "1000", "--tz", "Europe/Berlin"]
 
@@ -46,6 +46,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
     def compose(self: Docker, *args: str, capture: bool = False, check: bool = True) -> str:
         seen.compose.append(args)
+        unknown = unknown_services(self.home, args)
+        if unknown and check:
+            raise UserError(f"no such service: {unknown[0]}")
         return ""
 
     monkeypatch.setattr(Docker, "problems", staticmethod(lambda: []))
@@ -1313,8 +1316,53 @@ def test_removing_the_vpn_takes_the_services_out_and_forgets_everything(
     assert run(vpn_installed, "-y", "remove", "vpn", "mam") == 0
     assert state(vpn_installed)["vpn_all"] is False
     assert "network_mode" not in composed(vpn_installed)
-    assert calls.compose[0][0] == "stop" and "gluetun" in calls.compose[0]
+    # What stays lets go of the tunnel first; then gluetun and the others go, while compose.yaml
+    # still knows them (docker compose refuses names it does not have), then the rest starts.
+    assert calls.compose[0] == ("stop", "audiobookshelf", "prowlarr", "qbittorrent")
+    assert calls.compose[1] == ("rm", "--stop", "--force", "mousehole", "gluetun")
     assert calls.compose[-1] == ("up", "-d", "--remove-orphans")
+
+
+def test_removing_a_service_in_the_tunnel_leaves_the_tunnel_running(
+    vpn_installed: Path, calls: Calls
+) -> None:
+    assert run(vpn_installed, "-y", "remove", "mam") == 0
+    assert calls.compose[0] == ("rm", "--stop", "--force", "mousehole")
+    # gluetun loses a published port, so it and what is left in the tunnel start again
+    assert calls.compose[1][0] == "stop" and "mousehole" not in calls.compose[1]
+    assert {"gluetun", "qbittorrent", "prowlarr"} <= set(calls.compose[1])
+    assert calls.compose[-1] == ("up", "-d", "--remove-orphans")
+    assert tunnelled_in(composed(vpn_installed)) == ["prowlarr", "qbittorrent"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [("remove", "vpn"), ("vpn", "remove", "qbittorrent"), ("vpn", "set", "--services", "prowlarr")],
+    ids=["arr remove vpn", "arr vpn remove", "arr vpn set --services"],
+)
+def test_torrents_leave_the_vpn_only_after_a_yes(
+    vpn_installed: Path, calls: Calls, interactive, words: Tuple[str, ...],
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """Outside of the tunnel qBittorrent goes on with the real address: say it and ask."""
+    before = (state(vpn_installed), composed(vpn_installed))
+    asked = interactive([""])  # Enter is no
+    assert run(vpn_installed, *words) == 1
+    text = "".join(capsys.readouterr())
+    assert "deiner eigenen IP-Adresse" in text and "Abgebrochen" in text
+    assert asked.prompts == ["Wirklich ohne VPN? [j/N]: "]
+    assert (state(vpn_installed), composed(vpn_installed)) == before and calls.compose == []
+    interactive(["j"])
+    assert run(vpn_installed, *words) == 0
+    assert "qbittorrent" not in tunnelled_in(composed(vpn_installed))
+
+
+def test_a_service_without_torrents_leaves_the_vpn_without_a_question(
+    vpn_installed: Path, calls: Calls, interactive
+) -> None:
+    asked = interactive([])
+    assert run(vpn_installed, "vpn", "remove", "prowlarr") == 0
+    assert asked.prompts == []
 
 
 def test_adding_the_vpn_asks_what_goes_through_it(
@@ -2231,7 +2279,8 @@ def test_a_changed_tunnel_changes_the_address_caddy_uses(
     assert run(home, "-y", "proxy", "add", "qbittorrent") == 0
     assert "reverse_proxy gluetun:8081" in caddyfile(home)
     calls.compose.clear()
-    assert run(home, "vpn", "set", "--services", "prowlarr") == 0  # qBittorrent leaves the tunnel
+    code = run(home, "-y", "vpn", "set", "--services", "prowlarr")  # qBittorrent leaves the tunnel
+    assert code == 0
     assert "reverse_proxy qbittorrent:8081" in caddyfile(home) and reloaded(calls)
 
 

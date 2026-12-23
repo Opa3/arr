@@ -30,7 +30,13 @@ from arrcli.catalog import (
 )
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
 from arrcli.connect import links, overview, wire
-from arrcli.connect.managed import qbittorrent_bootstrap, sabnzbd_allow_hosts
+from arrcli.connect.managed import (
+    SAB_COMPLETE,
+    SAB_INCOMPLETE,
+    qbittorrent_bootstrap,
+    sabnzbd_allow_hosts,
+    sabnzbd_folders,
+)
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.ui import UserError
@@ -809,7 +815,10 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
         c.say("Nichts zu entfernen (die Dienste gehören noch zu anderen Paketen).")
         return 0
     c.warn(f"Wird entfernt: {service_titles(gone)}. Ihre Einstellungen in config/ bleiben liegen.")
-    if not c.confirm("Weiter?", default=False):
+    leaving = install.leaving_torrents(tunnel_before, state)
+    if leaving:
+        c.warn(install.real_address_warning(leaving))
+    if not c.confirm("Wirklich ohne VPN?" if leaving else "Weiter?", default=False):
         c.say("Abgebrochen.")
         return 1
     if GLUETUN in gone:
@@ -819,6 +828,7 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     if NEWT in gone:
         state.newt_services = []
         state.proxy_newt = False
+    install.take_down(ctx, tunnel_before, gone)
     changed = install.write_all(ctx, state, env)
     install.apply_tunnel(ctx, tunnel_before, state, remove_orphans=True)
     install.reload_proxy(ctx, state, changed)
@@ -1085,7 +1095,6 @@ def _managed_setup(
 
 def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
     options, store = _managed_setup(ctx, state, env, a)
-    config_root = options.config_root
     chosen = links.selected(options)
     if not chosen:
         ctx.console.say(NOTHING_TO_CONNECT if not options.filtered else NOTHING_CHOSEN)
@@ -1094,7 +1103,7 @@ def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argpars
     if "qbittorrent" in sources and not options.qbittorrent_password and not options.dry_run:
         _bootstrap_qbittorrent(ctx, state, options, store)
     if "sabnzbd" in sources and not options.dry_run:
-        _allow_sabnzbd_hosts(ctx, state, config_root, options)
+        _prepare_sabnzbd(ctx, state, options)
     report = wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
     return _finish(ctx, options, report, a)
 
@@ -1196,6 +1205,11 @@ def _wanted_apps(services: List[str], a: argparse.Namespace, adopt: bool = False
     return [a.only] if a.only else apps
 
 
+def _own_address(options: wire.Options, name: str) -> str:
+    """How arr itself reaches a service of its own installation: the port on this server."""
+    return options.reach.get(name, f"http://127.0.0.1:{SERVICES[name].published_port}")
+
+
 def _bootstrap_qbittorrent(
     ctx: Context, state: State, options: wire.Options, store: wire.SecretStore
 ) -> None:
@@ -1203,10 +1217,10 @@ def _bootstrap_qbittorrent(
 
     c = ctx.console
     user, password = "arr", token_source.token_urlsafe(18)
-    url = f"http://127.0.0.1:{SERVICES['qbittorrent'].published_port}"
     problem = qbittorrent_bootstrap(
-        url, ctx.docker.logs("qbittorrent"), user, password, "/data/downloads/torrents"
-    )
+        _own_address(options, "qbittorrent"), ctx.docker.logs("qbittorrent"), user, password,
+        "/data/downloads/torrents",
+    )  # fmt: skip
     if problem:
         c.warn(f"qBittorrent: {problem}.")
         return
@@ -1215,24 +1229,28 @@ def _bootstrap_qbittorrent(
     c.ok("qBittorrent: Zugang „arr“ eingerichtet, Download-Ordner /data/downloads/torrents.")
 
 
-def _allow_sabnzbd_hosts(
-    ctx: Context, state: State, config_root: Path, options: wire.Options
-) -> None:
+def _prepare_sabnzbd(ctx: Context, state: State, options: wire.Options) -> None:
+    """SABnzbd must know the names the other containers call it by, and download into the media
+    folder: by itself it uses its config folder, which Radarr, Sonarr and AudioARR do not see."""
     from arrcli.connect.keys import discover
 
-    found = discover(config_root, ["sabnzbd"]).get("sabnzbd")
+    c = ctx.console
+    found = discover(options.config_root, ["sabnzbd"], options.dirs).get("sabnzbd")
     if not found or not found.ok:
         return
-    problem = sabnzbd_allow_hosts(
-        f"http://127.0.0.1:{SERVICES['sabnzbd'].published_port}",
-        found.api_key,
-        ["sabnzbd", "gluetun"] if "sabnzbd" in state.tunnelled() else ["sabnzbd"],
-    )
-    if problem:
-        ctx.console.warn(
-            f"SABnzbd: Hostnamen nicht freigegeben ({problem}). In SABnzbd unter Config → "
+    url = _own_address(options, "sabnzbd")
+    names = ["sabnzbd", GLUETUN] if "sabnzbd" in state.tunnelled() else ["sabnzbd"]
+    refused = sabnzbd_allow_hosts(url, found.api_key, names)
+    if refused:
+        c.warn(
+            f"SABnzbd: Hostnamen nicht freigegeben ({refused}). In SABnzbd unter Config → "
             "Special → host_whitelist „sabnzbd“ eintragen."
         )
+    changed, problem = sabnzbd_folders(url, found.api_key, SAB_INCOMPLETE, SAB_COMPLETE)
+    if changed:
+        c.ok(f"SABnzbd: Download-Ordner {SAB_INCOMPLETE} und {SAB_COMPLETE} eingestellt.")
+    if problem and problem != refused:
+        c.warn(f"SABnzbd: {problem}.")
 
 
 _SYMBOLS = {"ok": "ok", "skip": "warn", "warn": "warn", "fail": "fail"}

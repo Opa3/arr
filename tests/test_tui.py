@@ -14,6 +14,8 @@ from arrcli.config import Home, State
 from arrcli.context import Context
 from arrcli.ui import Console, UserError
 
+from fakes import unknown_services
+
 PS = """\
 audioarr|running|Up 3 hours (healthy)
 radarr|running|Up 3 hours
@@ -95,6 +97,7 @@ class StubDocker:
         self.gate: Optional[threading.Event] = None  # while it is closed, compose waits
         self.sink: Optional[Any] = None
         self.output: Dict[str, List[str]] = {}  # compose command -> the lines it prints
+        self.home: Optional[Home] = None  # its compose.yaml decides which names exist
 
     def ps_text(self) -> str:
         return self.ps
@@ -113,6 +116,9 @@ class StubDocker:
             self.sink.end(not self.compose_error)
         if self.compose_error:
             raise UserError(self.compose_error)
+        unknown = unknown_services(self.home, args) if self.home else []
+        if unknown:
+            raise UserError(f"no such service: {unknown[0]}")
         return ""
 
     def with_sink(self, sink: Any) -> StubDocker:
@@ -141,6 +147,7 @@ def sixteen_gigabytes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def installed(home: Home, docker: StubDocker) -> Context:
+    docker.home = home
     home.save_state(State(packages=["audiobooks", "audioarr", "movies", "movies4k"]))
     home.save_env({"PUID": "1000", "PGID": "1000", "TZ": "UTC", "MEDIA_ROOT": "/m"})
     return Context(home, Console(assume_yes=True), docker)  # type: ignore[arg-type]
@@ -916,7 +923,11 @@ def test_the_service_menu_takes_a_service_out_of_the_vpn(
 ) -> None:
     app, screen = make(with_vpn)
     app.selected = "qbittorrent"  # running: Neu starten, Stoppen, Logs ansehen, Aus dem VPN nehmen
-    screen.keys = ["4"]
+    screen.keys = ["4", "ENTER"]  # and "Ohne VPN weiter?" starts at "Nein"
+    app.menu_service()
+    assert "deiner eigenen IP-Adresse" in screen.text()
+    assert app.job is None and docker.compose_calls == []
+    screen.keys = ["4", "2"]
     app.menu_service()
     finish(app)
     assert app.message[0] == "qBittorrent läuft nicht mehr im VPN."
