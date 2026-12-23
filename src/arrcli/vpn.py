@@ -280,7 +280,12 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
     install.apply_tunnel(ctx, before, state)
     install.reload_proxy(ctx, state, caddyfile_changed)  # who is in the tunnel decides the address
     c.ok("Übernommen. Prüfen: arr vpn status und arr vpn check")
+    if state.tunnelled() != before:
+        c.say(install.NEW_ADDRESSES)
     return 0
+
+
+UNCHANGED = "Am VPN hat sich nichts geändert."
 
 
 def _sentence(state: State, before: List[str]) -> str:
@@ -292,10 +297,12 @@ def _sentence(state: State, before: List[str]) -> str:
     if state.vpn_all and len(entered) > 1:
         parts.append("Alles, was es kann, läuft jetzt im VPN")
     elif entered:
-        parts.append(f"{service_titles(entered)} läuft jetzt im VPN")
+        verb = "läuft" if len(entered) == 1 else "laufen"
+        parts.append(f"{service_titles(entered)} {verb} jetzt im VPN")
     if left:
-        parts.append(f"{service_titles(left)} läuft nicht mehr im VPN")
-    return "; ".join(parts) + "." if parts else "Am VPN hat sich nichts geändert."
+        verb = "läuft" if len(left) == 1 else "laufen"
+        parts.append(f"{service_titles(left)} {verb} nicht mehr im VPN")
+    return "; ".join(parts) + "." if parts else UNCHANGED
 
 
 def change_tunnel(
@@ -349,23 +356,23 @@ def tunnel_add(ctx: Context, a: argparse.Namespace) -> int:
     """``arr vpn add radarr sonarr``: these services go through the VPN."""
     if not a.names:
         raise UserError("Welche Dienste? Zum Beispiel: arr vpn add radarr sonarr")
-    c = ctx.console
-    c.ok(change_tunnel(ctx, a.names, [], apply=not a.no_apply))
-    if a.no_apply:
-        c.say("Übernehmen: arr config apply")
-    else:
-        c.say("Die Dienste sind jetzt unter gluetun:<Port> erreichbar (arr connect nachziehen).")
-    return 0
+    return _report(ctx, change_tunnel(ctx, a.names, [], apply=not a.no_apply), a)
 
 
 def tunnel_remove(ctx: Context, a: argparse.Namespace) -> int:
     """``arr vpn remove radarr``: these services leave the VPN."""
     if not a.names:
         raise UserError("Welche Dienste? Zum Beispiel: arr vpn remove radarr")
+    return _report(ctx, change_tunnel(ctx, [], a.names, apply=not a.no_apply), a)
+
+
+def _report(ctx: Context, sentence: str, a: argparse.Namespace) -> int:
     c = ctx.console
-    c.ok(change_tunnel(ctx, [], a.names, apply=not a.no_apply))
+    c.ok(sentence)
     if a.no_apply:
         c.say("Übernehmen: arr config apply")
+    elif sentence != UNCHANGED:
+        c.say(install.NEW_ADDRESSES)
     return 0
 
 

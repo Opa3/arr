@@ -479,9 +479,8 @@ def bazarr(net: Net, link: Link) -> None:
         have = current.get(section) or {}
         used = (current.get("general") or {}).get(f"use_{section}")
         if used and have.get("apikey") and have.get("ip") not in ("", "127.0.0.1", None):
-            return net.say(
-                link, "already", f"{have.get('ip')}:{have.get('port')} ist schon eingetragen."
-            )
+            where = moved(f"{have.get('ip')}:{have.get('port')}", f"{host}:{port}")
+            return net.say(link, "already", f"{net.title(source)} ist schon eingetragen{where}.")
         if net.options.dry_run:
             return net.say(link, "todo", f"würde {host}:{port} eintragen (Trockenlauf).")
         http.post_form(
@@ -602,9 +601,24 @@ def manual_lines(net: Net, link: Link) -> List[str]:
     return lines
 
 
+def _jellyfin_moved(net: Net) -> str:
+    """Seerr keeps the address of Jellyfin that was typed in at its first setup."""
+    key = net.item("seerr").api_key
+    try:
+        have = Http(net.control("seerr"), {"X-Api-Key": key}, secrets=[key]).get(
+            "/api/v1/settings/jellyfin"
+        )
+    except HttpError:
+        return ""
+    if not (have or {}).get("ip"):
+        return ""
+    host, port, _base = net.hostport("jellyfin", "seerr")
+    return moved(f"{have['ip']}:{have.get('port')}", f"{host}:{port}")
+
+
 def manual(net: Net, link: Link) -> None:
     if link.target == "seerr" and net.item("seerr").ok:  # its key counts once it is set up
-        return net.say(link, "already", "ist eingerichtet.")
+        return net.say(link, "already", f"ist eingerichtet{_jellyfin_moved(net)}.")
     lines = manual_lines(net, link)
     net.report.add("skip", "\n".join(lines), link.ident, "manual")
 

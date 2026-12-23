@@ -560,6 +560,13 @@ def take_down(ctx: Context, before: List[str], gone: List[str], capture: bool = 
     ctx.docker.compose("rm", "--stop", "--force", *gone, capture=capture)
 
 
+NEW_ADDRESSES = (
+    "Wer ins VPN wechselt oder es verlässt, hat für die anderen Dienste eine andere Adresse: "
+    "`arr connect --force` trägt sie in AudioARR und Filmarr ein und sagt, was du in den übrigen "
+    "selbst änderst."
+)
+
+
 def apply_tunnel(
     ctx: Context,
     before: List[str],

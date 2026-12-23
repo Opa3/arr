@@ -907,10 +907,9 @@ Was `arr` angeboten hat, steht in `arr.json` (`proxy_services`, `proxy_hosts`).
   glauben, stellt `arr` selbst ein (`FORWARDED_ALLOW_IPS` in der Compose-Datei).
 - **Mousehole:** Wird es angeboten, trägt `arr` seinen Namen in `MOUSEHOLE_ALLOWED_HOSTS` ein.
 
-Alles hier ist nur gegen die erzeugten Dateien getestet (die Caddyfile mit dem echten `caddy`
-geprüft, `docker compose config` für jede Kombination), **noch nicht mit einem echten Zertifikat
-und einem echten Namen**. Wem die Apps glauben, ist mit echten Containern ausprobiert (Caddy, Newt,
-ein Proxy auf dem Server), aber mit einer Attrappe statt AudioARR und ohne echtes Pangolin.
+Ausprobiert ist das mit echten Containern (Caddy, Newt, ein Proxy auf dem Server), auch vor Diensten
+im VPN, aber **noch nicht mit einem echten Zertifikat und einem echten Namen** und ohne echtes
+Pangolin.
 
 ### Pangolin (Newt)
 
@@ -964,9 +963,7 @@ besser den Dienst aus dem Tunnel nehmen (`arr vpn remove NAME`).
 Server selbst veröffentlicht (über die Adresse des Docker-Hosts). Das zu sperren ist eine Regel
 in der Firewall des Servers; `arr` schreibt keine.
 
-Nicht probiert gegen ein echtes Pangolin: die Verbindung selbst, `cap_drop: ALL` beim Image
-`fosrl/newt`, und dass Newt `gluetun:<Port>` durch gluetuns Firewall erreicht
-([Entwicklung](entwicklung.md)).
+Nicht probiert ist die Verbindung selbst, mit einem echten Pangolin ([Entwicklung](entwicklung.md)).
 
 ## 7. Nach der Installation: was von Hand bleibt
 

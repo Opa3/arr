@@ -80,11 +80,17 @@ def _published_ports(state: State) -> List[int]:
 
 
 def _ports_in_use(ports: List[int]) -> List[int]:
+    """The ports somebody listens on. After a service stopped (``arr destroy``, or YAMS a moment
+    ago) its last connections keep winding down for a minute: the port is free all the same."""
     busy: List[int] = []
     for port in ports:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind(("0.0.0.0", port))
+            except PermissionError:  # 80 and 443 are not for this user, but for Docker they are
+                if sock.connect_ex(("127.0.0.1", port)) == 0:
+                    busy.append(port)
             except OSError:
                 busy.append(port)
     return busy
@@ -824,7 +830,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
         raise UserError(" ".join(problems))
     added = [n for n in state.services() if n not in before]
     if not added:
-        c.say("Nichts Neues: das ist schon alles installiert.")
+        c.say("Nichts Neues: das ist schon alles installiert. Läuft etwas nicht: `arr start`.")
         return 0
     c.say(f"Kommt dazu: {service_titles(added)}")
     if GLUETUN in added:  # a new VPN: what goes through it?
@@ -890,6 +896,8 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
             else "."
         )
     )
+    if set(state.tunnelled()) - set(tunnel_before) - set(added):
+        c.say(install.NEW_ADDRESSES)
     waiting = firstrun.notes(state) if set(added) & set(state.proxy_waiting) else []
     for note in waiting + notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
         c.say(f"  - {note}")
@@ -952,6 +960,8 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     install.apply_tunnel(ctx, tunnel_before, state, remove_orphans=True)
     install.reload_proxy(ctx, state, changed)
     c.ok("Entfernt.")
+    if set(tunnel_before) - set(state.tunnelled()) - set(gone):
+        c.say(install.NEW_ADDRESSES)
     return 0
 
 

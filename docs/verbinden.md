@@ -229,10 +229,12 @@ legt keine Indexer in Prowlarr an: welche du nutzt, und mit welchem Konto, ist d
 Reihenfolge für das, was bleibt, steht in der
 [Anleitung](anleitung.md#7-nach-der-installation-was-von-hand-bleibt).
 
-## Noch nicht an echten Diensten geprüft
+## Womit es geprüft ist
 
-Die Verbindungen der Dienste untereinander sind gegen die veröffentlichte Schnittstelle von Radarr,
-Sonarr, Prowlarr, Bazarr und Seerr gebaut und mit Attrappen getestet, die deren Antworten
-nachsprechen, nicht gegen die echten Dienste in jeder Version. Fehlt ein Feld in einer neueren
-Version, steht es als „Felder, die es nicht gibt“ in der Ausgabe, und was sich nicht eintragen
-lässt, zeigt `arr connect --list` als offen. Meld dich, wenn ein Typ in deiner Version abweicht.
+Alle Verbindungen dieser Seite sind im Dezember 2026 einmal mit den echten Diensten gelaufen, mit und
+ohne VPN: Radarr 7.0, Sonarr 4.0, Prowlarr 3.2, Bazarr 1.6, Jellyfin 12.4, Seerr 3.5, SABnzbd 5.2,
+qBittorrent 5.3, Audiobookshelf 3.0, AudioARR 0.16.0 und Filmarr 0.7.0. Nicht probiert sind andere
+Versionen, das echte FlareSolverr (nur ein Nachbau an seiner Adresse) und ein Download vom Suchen bis in
+die Bibliothek. Fehlt ein Feld in einer anderen Version, steht es als „Felder, die es nicht gibt“ in
+der Ausgabe, und was sich nicht eintragen lässt, zeigt `arr connect --list` als offen. Meld dich, wenn
+ein Typ in deiner Version abweicht.

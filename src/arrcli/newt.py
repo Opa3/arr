@@ -117,8 +117,9 @@ def admin_warning(titles: List[str]) -> str:
 
 
 def tunnel_warning(titles: List[str]) -> str:
+    verb = "läuft" if len(titles) == 1 else "laufen"
     return (
-        f"{', '.join(titles)} läuft im VPN-Tunnel. Newt erreicht das über gluetun, und die "
+        f"{', '.join(titles)} {verb} im VPN-Tunnel. Newt erreicht das über gluetun, und die "
         "Dienste im Tunnel teilen sich eine Adresse: damit erreicht Newt alles, was im Tunnel "
         "läuft, nicht nur dies (`arr vpn status`). Lieber den Dienst aus dem Tunnel nehmen "
         "(`arr vpn remove NAME`)."

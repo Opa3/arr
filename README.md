@@ -90,14 +90,15 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   alle oder einzelne (`arr connect radarr`, `arr connect qbittorrent --in radarr`), die Adressen für
   das, was von Hand bleibt (`arr connect --list`, in der Oberfläche `c`), und wie du ein vorhandenes
   YAMS anbindest (`arr connect --config-root /opt/yams/config`)
-- [Entwicklung](docs/entwicklung.md): Aufbau, Tests, was noch nicht an einem echten Server lief
+- [Entwicklung](docs/entwicklung.md): Aufbau, Tests, was mit echten Diensten lief und was noch nicht
 
 ## Stand
 
-Gebaut und getestet gegen Nachbauten der Apps und `docker compose config` für jede
-Paket-Kombination (Python 3.9 bis 3.13). **Noch nicht an einem echten Server probiert**: das ist
-der Probebetrieb; das gilt auch für die Verbindungen der Dienste untereinander (gegen die
-veröffentlichte Schnittstelle gebaut, mit Attrappen getestet). Nicht enthalten: Jellyfins
+Automatisch getestet gegen Nachbauten der Apps und mit `docker compose config` für jede
+Paket-Kombination (Python 3.9 bis 3.13). Dazu einmal von Hand mit den echten Diensten in Docker
+durchgespielt: Installation, Verbindungen, VPN, Sicherung, Update. **Noch nicht probiert** sind ein echter
+Download bis in die Bibliothek, ein echter VPN-Anbieter, ein echtes NAS und ein echtes Zertifikat; die
+ganze Liste steht in [Entwicklung](docs/entwicklung.md). Nicht enthalten: Jellyfins
 Einrichtungsassistent, Audiobookshelfs Root-Konto, Indexer in Prowlarr.
 
 MIT-Lizenz, siehe [LICENSE](LICENSE).

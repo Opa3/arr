@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import socket
 import stat
 import tarfile
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 
 from arrcli import envfile
 from arrcli.cli import main
-from arrcli.commands import _choose_folders
+from arrcli.commands import _choose_folders, _ports_in_use
 from arrcli.config import Home
 from arrcli.connect import wire
 from arrcli.context import Context
@@ -287,6 +288,30 @@ def test_install_refuses_busy_ports(
     assert code == 1
     assert "8081" in capsys.readouterr().err
     assert calls.compose == []
+
+
+def test_a_port_is_free_as_soon_as_nobody_listens_any_more() -> None:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        assert _ports_in_use([port]) == [port]
+        with socket.create_connection(("127.0.0.1", port)):
+            accepted, _ = server.accept()
+            accepted.close()  # the server hangs up first: its side winds down for a minute
+    assert _ports_in_use([port]) == []
+
+
+def test_ports_that_only_root_may_open_are_free_unless_somebody_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Refused(socket.socket):
+        def bind(self, address: Any) -> None:
+            raise PermissionError(13, "Permission denied")
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        monkeypatch.setattr("arrcli.commands.socket.socket", Refused)
+        assert _ports_in_use([port]) == [port]
+    assert _ports_in_use([port]) == []
 
 
 # --- start, stop, ... --------------------------------------------------------------------------
@@ -1566,6 +1591,39 @@ def test_adding_one_service_when_everything_is_in_keeps_everything_in(
     run(vpn_installed, "vpn", "set", "--services", "all")
     assert run(vpn_installed, "vpn", "add", "audiobookshelf") == 0
     assert state(vpn_installed)["vpn_all"] is True
+
+
+def test_who_moves_has_another_address_for_the_others(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    capsys.readouterr()
+    moves = (
+        (("add", "audiobookshelf"), "Audiobookshelf läuft jetzt im VPN."),
+        (("remove", "audiobookshelf", "prowlarr"), "Prowlarr, Audiobookshelf laufen nicht mehr"),
+        (("set", "--services", "all"), "Dienste im Tunnel"),
+    )
+    for command, said in moves:
+        assert run(vpn_installed, "vpn", *command) == 0
+        out = capsys.readouterr().out
+        assert said in out and "arr connect --force" in out
+    for command in (("add", "prowlarr"), ("set", "--countries", "Germany")):
+        assert run(vpn_installed, "vpn", *command) == 0
+        assert "arr connect" not in capsys.readouterr().out  # nobody moved
+
+
+def test_adding_or_removing_the_vpn_says_that_the_others_moved(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for words, moved in (
+        (("remove", "mam"), False),  # who is gone needs no address
+        (("remove", "vpn"), True),
+        (("add", "mam"), False),
+        (("add", "vpn"), True),
+        (("add", "flaresolverr"), False),
+    ):
+        capsys.readouterr()
+        assert run(vpn_installed, "-y", *words) == 0, words
+        assert ("arr connect --force" in capsys.readouterr().out) is moved, words
 
 
 def test_vpn_add_says_what_is_wrong(

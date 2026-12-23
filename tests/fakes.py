@@ -482,6 +482,7 @@ class FakeSeerr(FakeServer):
         self.servers: Dict[str, List[Dict[str, Any]]] = {"radarr": [], "sonarr": []}
         self.profiles = [{"id": 4, "name": "HD - 1080p"}, {"id": 5, "name": "Ultra-HD"}]
         self.folders = [{"id": 1, "path": "/data/movies"}, {"id": 2, "path": "/data/tv"}]
+        self.jellyfin = {"ip": "jellyfin", "port": 8096, "useSsl": False, "urlBase": ""}
 
     def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
         parts = urlparse(path).path.strip("/").split("/")  # api v1 settings <kind> [test]
@@ -490,6 +491,8 @@ class FakeSeerr(FakeServer):
         if not self.initialized or headers.get("X-Api-Key") != self.api_key:
             message = "You do not have permission to access this endpoint"
             return 403, {"status": 403, "error": message}, {}
+        if parts == ["api", "v1", "settings", "jellyfin"]:
+            return 200, self.jellyfin, {}
         if parts[:3] != ["api", "v1", "settings"] or len(parts) < 4 or parts[3] not in self.servers:
             return 404, {"detail": "not found"}, {}
         kind = parts[3]

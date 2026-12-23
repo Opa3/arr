@@ -89,6 +89,12 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   liegen (`CONFIG_ROOT`); bisher fehlten sie ohne ein Wort. Es sagt, wenn andere die Sicherung lesen
   können (SMB-Freigabe), wirft eine halbe Sicherung weg und packt ältere nicht mit ein. Die Anleitung
   sagt jetzt, wie man eine zurückspielt.
+- Wechselt ein Dienst ins VPN oder hinaus, erreichen ihn die anderen unter einer anderen Adresse. Das
+  sagt `arr` jetzt auch nach `arr add vpn`, `arr remove vpn` und `arr vpn set`, und was dann zu tun ist
+  (`arr connect --force`). `arr connect` nennt eine veraltete Adresse auch in Bazarr und die von
+  Jellyfin in Seerr.
+- `arr install` hielt Ports noch eine Minute lang für belegt, nachdem der Dienst davor gestoppt war
+  (YAMS, `arr destroy`), und ohne root immer auch 80 und 443.
 - `arr vpn check` sagte „geht über das VPN“, auch wenn es die Adresse des Servers nicht kannte und
   nichts vergleichen konnte. Jetzt meldet es das als „Nicht prüfbar“, mit Fehlercode 1.
 - **Ein anderer Benutzer** (`arr config set PUID`, `PGID`): Audiobookshelf, Seerr, Mousehole und

@@ -274,6 +274,18 @@ def test_a_service_that_moved_into_the_vpn_is_not_entered_a_second_time(make: An
     assert len(stack.servers["seerr"].servers["radarr"]) == 1  # type: ignore[attr-defined]
 
 
+def test_bazarr_and_seerr_say_too_that_the_other_one_moved(make: Any) -> None:
+    stack = make(["radarr", "bazarr", "jellyfin", "seerr"])
+    stack.start("bazarr"), stack.start("seerr")
+    assert "jetzt wäre es" not in _texts(stack.run()) + _texts(stack.run())
+    stack.tunnelled = ["radarr", "jellyfin"]
+    report = stack.run()
+    states, text = _states(report), _texts(report)
+    assert states["radarr→bazarr"] == "already" and states["jellyfin→seerr"] == "already"
+    assert "Radarr ist schon eingetragen (dort steht radarr:7878, jetzt wäre es gluetun" in text
+    assert "ist eingerichtet (dort steht jellyfin:8096, jetzt wäre es gluetun:8096" in text
+
+
 def test_dry_run_creates_nothing(make: Any) -> None:
     stack = make(["radarr", "prowlarr", "qbittorrent"])
     stack.start("radarr"), stack.start("prowlarr")
