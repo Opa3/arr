@@ -24,7 +24,7 @@ MEDIA_DIRS = {
     "sonarr4k": ["tv-4k"],
     "bazarr": ["movies", "tv"],
     "audiobookshelf": ["books"],
-    "audioarr": ["books"],
+    "audioarr": ["books", "ebooks"],
     "qbittorrent": ["downloads/torrents"],
     "sabnzbd": ["downloads/usenet/complete", "downloads/usenet/incomplete"],
 }

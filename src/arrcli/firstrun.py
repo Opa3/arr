@@ -1,7 +1,8 @@
 """Services whose first visitor becomes the admin: Jellyfin, Audiobookshelf and Seerr.
 
-In the home network that visitor is the person who installed them. Under a public name it can be
-anybody, so such a name has to wait until the service is set up (``State.proxy_waiting``): arr's
+``arr connect`` is that visitor (``connect/setup.py``), or the person in the home network. Under a
+public name it can be anybody, so such a name has to wait until the service is set up
+(``State.proxy_waiting``): arr's
 Caddy answers with a short note instead, and for Newt or a proxy of the person's own arr says to
 wait with it. ``review`` runs with every ``install.write_all``, and ``arr connect`` looks again.
 """
@@ -41,6 +42,20 @@ def is_set_up(name: str, url: str = "") -> Optional[bool]:
     return bool(said.get(key.lower(), True))
 
 
+def answers(name: str, url: str = "") -> bool:
+    """Is the service itself there? (While Jellyfin starts, another server stands in for it.)"""
+    path, key = PROBES[name]
+    try:
+        answer = Http(url or f"http://127.0.0.1:{SERVICES[name].published_port}", timeout=5).get(
+            path
+        )
+    except HttpError as error:
+        return 0 < error.status < 500
+    if not isinstance(answer, dict) or key in answer:
+        return True
+    return key.lower() not in {str(said).lower() for said in answer}
+
+
 def offered(state: State) -> List[str]:
     """What visitors from outside can reach, or will: over the proxy or over Newt."""
     return list(dict.fromkeys([*state.exposed(), *state.newt_reach()]))
@@ -64,22 +79,20 @@ def notes(state: State) -> List[str]:
     """What the person has to know about the services that wait."""
     if not state.proxy_waiting:
         return []
-    first = (
-        "Wer so einen Dienst zuerst öffnet, wird dort Admin. Erst im eigenen Netz einrichten "
-        "(Adressen: `arr urls`), dann"
-    )
+    first = "Wer so einen Dienst zuerst öffnet, wird dort Admin: `arr connect` legt ihn an"
     found = []
     closed = [n for n in state.proxy_waiting if state.proxy == "caddy" and n in state.exposed()]
     if closed:
         found.append(
-            f"Unter dem öffentlichen Namen noch zu: {service_titles(closed)}. {first} öffnet "
-            "`arr connect` die Namen."
+            f"Unter dem öffentlichen Namen noch zu: {service_titles(closed)}. {first} "
+            "und öffnet die Namen."
         )
     through_newt = state.newt_reach()
     by_hand = [n for n in state.proxy_waiting if n not in closed or n in through_newt]
     if by_hand:
         where = "in Pangolin" if set(by_hand) & set(through_newt) else "in deinem Proxy"
         found.append(
-            f"Noch nicht eingerichtet: {service_titles(by_hand)}. {first} {where} eintragen."
+            f"Noch nicht eingerichtet: {service_titles(by_hand)}. {first}. Erst "
+            f"danach {where} eintragen."
         )
     return found

@@ -287,10 +287,7 @@ CADDYFILE_HEADER = (
 )
 
 
-CLOSED = (
-    "Dieser Dienst ist noch nicht eingerichtet. Im eigenen Netz unter der Adresse des Servers "
-    "öffnen und einrichten, danach auf dem Server: arr connect"
-)
+CLOSED = "Dieser Dienst ist noch nicht eingerichtet. Auf dem Server einmal ausführen: arr connect"
 """What Caddy answers for a service that nobody has set up yet."""
 
 
@@ -313,7 +310,7 @@ def render_caddyfile(state: State, env: Dict[str, str]) -> str:
         note = "" if entry.public else " (Admin-Werkzeug, nur auf ausdrücklichen Wunsch)"
         site = [f"\treverse_proxy {entry.upstream}"]
         if entry.waiting:
-            note = " (noch nicht eingerichtet: zu, bis `arr connect` es eingerichtet findet)"
+            note = " (noch nicht eingerichtet: zu, bis `arr connect` es eingerichtet hat)"
             site = [
                 '\theader Content-Type "text/plain; charset=utf-8"',
                 f'\trespond "{CLOSED}" 503',

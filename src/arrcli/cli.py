@@ -293,8 +293,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = add(
         "connect",
         cmd.cmd_connect,
-        "Dienste miteinander verbinden: Radarr, Sonarr, Prowlarr, Download-Clients, Seerr, "
-        "Bazarr, AudioARR, Filmarr",
+        "Dienste einrichten (Konten, Bibliotheken) und miteinander verbinden: Radarr, Sonarr, "
+        "Prowlarr, Download-Clients, Jellyfin, Audiobookshelf, Seerr, Bazarr, AudioARR, Filmarr",
     )
     p.add_argument(
         "services", nargs="*", metavar="Dienst",
@@ -342,7 +342,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--force", action="store_true",
         help="in AudioARR und Filmarr Eingetragenes überschreiben; in den anderen Diensten nur "
              "dazu eintragen: den Stammordner von arr neben deinem, eine ausgeschaltete "
-             "Anmeldung von arr",
+             "Anmeldung von arr, eine gelöschte Bibliothek",
     )  # fmt: skip
     p.add_argument("--dry-run", action="store_true", help="nur zeigen, nichts ändern")
     p.add_argument("--rotate-keys", action="store_true",
