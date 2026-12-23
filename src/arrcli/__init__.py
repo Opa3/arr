@@ -1,3 +1,3 @@
 """arr: install and run the arr stack (audiobooks, films, series) with one command."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
