@@ -85,10 +85,61 @@ def make_folder(path: Path, owner: Optional[Owner] = None, above: bool = True) -
 def _give(folder: int, owner: Owner) -> None:
     """Hand over a folder that was just made (so it is empty). A NAS may not let that happen: it
     stays as it is then, and the caller has to look."""
-    info = os.fstat(folder)
-    if (info.st_uid, info.st_gid) != owner and not os.listdir(folder):
+    if _owner(folder) != owner and not os.listdir(folder):
         with contextlib.suppress(OSError):
             os.fchown(folder, *owner)
+
+
+def _open_itself(path: Path) -> int:
+    """The folder with that name, not one that a link in its place leads to."""
+    above = open_folder(path.parent)
+    try:
+        return os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)
+    finally:
+        os.close(above)
+
+
+def _owner(folder: int) -> Owner:
+    info = os.fstat(folder)
+    return info.st_uid, info.st_gid
+
+
+def wrong_owner(path: Path, owner: Owner) -> bool:
+    """Does the folder belong to somebody else, and may root change that? (A NAS may not let it.
+    Then there is nothing to do here.)"""
+    try:
+        folder = _open_itself(path)
+    except OSError:
+        return False
+    try:
+        before = _owner(folder)
+        if before == owner:
+            return False
+        os.fchown(folder, *owner)
+        changed = _owner(folder) == owner
+        os.fchown(folder, *before)
+        return changed
+    except OSError:
+        return False
+    finally:
+        os.close(folder)
+
+
+def hand_over(path: Path, owner: Owner) -> None:
+    """Give a folder and what is in it to ``owner``: everything that belongs to the user the
+    folder belongs to. The folder itself comes last, so that a run that was cut off starts over
+    the next time."""
+    folder = _open_itself(path)
+    try:
+        old, _group = _owner(folder)
+        for _where, folders, names, here in os.fwalk(".", dir_fd=folder):
+            for name in folders + names:
+                with contextlib.suppress(OSError):
+                    if os.stat(name, dir_fd=here, follow_symlinks=False).st_uid == old:
+                        os.chown(name, *owner, dir_fd=here, follow_symlinks=False)
+        os.fchown(folder, *owner)
+    finally:
+        os.close(folder)
 
 
 def replace(path: Path, data: bytes, mode: int = 0o644) -> None:

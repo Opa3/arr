@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from arrcli import files, providers, proxy
-from arrcli.catalog import CADDY, GLUETUN, SERVICES, settings_of
-from arrcli.config import DEFAULT_SUBNET, Home, State
+from arrcli.catalog import CADDY, GLUETUN, settings_of
+from arrcli.config import DEFAULT_SUBNET, Home, State, config_folders, owner_of
 from arrcli.ui import UserError
 from arrcli.versions import AUDIOARR_VERSION, FILMARR_VERSION
 
@@ -111,7 +111,8 @@ def default_env(
     if "filmarr" in state.services():
         defaults["FILMARR_VERSION"] = FILMARR_VERSION
     for key, value in defaults.items():
-        values.setdefault(key, value)
+        if not values.get(key):
+            values[key] = value
     if "searxng" in state.services():
         values.setdefault("SEARXNG_SECRET", secrets.token_hex(32))
     if GLUETUN in state.services():
@@ -129,6 +130,20 @@ def default_env(
             state, values, values["MOUSEHOLE_ALLOWED_HOSTS"]
         )
     return values
+
+
+NEEDED = ("MEDIA_ROOT", "PUID", "PGID")
+"""What only the person knows (where the media are, and whose): arr has no default for it."""
+
+
+def refresh_env(state: State, home: Home, env: Dict[str, str]) -> Dict[str, str]:
+    """``.env`` of an installation with everything its services need now. A line that was taken
+    out comes back with its default, where there is one."""
+    puid, pgid = owner_of(env)
+    if not env.get("MEDIA_ROOT"):
+        raise UserError("In .env fehlt MEDIA_ROOT, der Medienordner: arr config set MEDIA_ROOT /…")
+    tz = env.get("TZ") or detect_timezone()
+    return default_env(state, home, env, env["MEDIA_ROOT"], puid, pgid, tz)
 
 
 def settings_missing(state: State, env: Dict[str, str]) -> List[str]:
@@ -177,11 +192,7 @@ def folders(state: State, media_dir: Path, config_root: Path) -> Tuple[List[Path
             path = media_dir / sub
             if path not in media:
                 media.append(path)
-        svc = SERVICES[name]
-        if svc.config_path:
-            config.append(config_root / (svc.config_host or name))
-        if name == "audiobookshelf":
-            config.append(config_root / "audiobookshelf" / "metadata")
+        config += config_folders(name, config_root)
     if state.vpn_enabled:
         config.append(config_root / GLUETUN)
     if CADDY in state.services():

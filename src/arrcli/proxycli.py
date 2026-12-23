@@ -58,9 +58,7 @@ def _apply(
     """Write the files again and let Docker pick up the change. ``reload``: a Caddy that runs
     already has to read its Caddyfile again (False if it is only just being started)."""
     c = ctx.console
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     changed = install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)

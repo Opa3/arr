@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 from collections import deque
-from typing import Deque, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Deque, Dict, List, Optional, Protocol, Tuple
 
-from arrcli import nas
+from arrcli import files, nas
 from arrcli.catalog import NEWT, SERVICES
 from arrcli.compose import NETWORK, PROJECT
-from arrcli.config import Home
+from arrcli.config import Home, config_folders, owner_of
 from arrcli.ui import UserError
 
 
@@ -97,6 +98,7 @@ class Docker:
             nas.require_mounted(nas.System(), self.home.load_state().nas)
         if args and args[0] in self.CREATING:
             self._make_network()
+            self._settle_owners(args[1:], capture)
         cmd = self.base() + list(args)
         if self.sink is not None and not capture:
             return self._stream(cmd, args, check)
@@ -134,6 +136,41 @@ class Docker:
         if result.returncode != 0:
             detail = (result.stderr or "").strip()
             raise UserError(f"Docker konnte das Netz {NETWORK} nicht anlegen.\n{detail}")
+
+    def _settle_owners(self, args: Tuple[str, ...], capture: bool) -> None:
+        """After another ``PUID`` or ``PGID`` the settings of the services have to change hands.
+        Most images do that when they start. A service that takes its user from compose
+        (``drop_ids``) cannot, it is the new user right away and could not write any more; and
+        Jellyfin forgets its database. For those (of the ones ``args`` names, else all) arr does
+        it."""
+        state = self.home.load_state()
+        named = [a for a in args if not a.startswith("-")] or state.services()
+        chosen = [SERVICES[n] for n in state.services() if n in named]
+        names = [svc.name for svc in chosen if svc.drop_ids or svc.keeps_owner]
+        if not names or os.geteuid() != 0:
+            return
+        owner = owner_of(self.home.env())
+        root = self.home.config_root
+        wrong = {
+            name: [f for f in config_folders(name, root) if files.wrong_owner(f, owner)]
+            for name in names
+        }
+        if not any(wrong.values()):
+            return
+        services = self._config().get("services") or {}
+
+        def runs_as(name: str) -> str:
+            service = services.get(name) or {}
+            numbers = service.get("environment") or {}
+            return service.get("user") or f"{numbers.get('PUID')}:{numbers.get('PGID')}"
+
+        # Another user in compose.custom.yaml is the choice of the person.
+        moving = [n for n in names if wrong[n] and runs_as(n) == f"{owner[0]}:{owner[1]}"]
+        if moving:
+            self.compose("stop", *moving, capture=capture)
+        for name in moving:
+            for folder in wrong[name]:
+                files.hand_over(folder, owner)
 
     @staticmethod
     def _network_exists() -> bool:
@@ -180,13 +217,17 @@ class Docker:
     def sharing_network(self, name: str) -> List[str]:
         """The services that live in the network of the container ``name`` (``network_mode:
         "service:gluetun"``), the person's own ones too. Empty if compose cannot say."""
-        out = self.compose("config", "--format", "json", capture=True, check=False)
-        try:
-            services = json.loads(out).get("services") or {}
-        except ValueError:
-            return []
+        services = self._config().get("services") or {}
         modes = (f"service:{name}", f"container:{name}")
         return [n for n, service in services.items() if service.get("network_mode") in modes]
+
+    def _config(self) -> Dict[str, Any]:
+        """What compose makes of all files together; empty if it cannot read them."""
+        out = self.compose("config", "--format", "json", capture=True, check=False)
+        try:
+            return dict(json.loads(out))
+        except ValueError:
+            return {}
 
     def validate(self) -> Optional[str]:
         """``docker compose config`` on the generated files: None if fine, else the error."""

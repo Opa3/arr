@@ -122,8 +122,14 @@ def check(ctx: Context, a: argparse.Namespace) -> int:
         elif theirs == mine:
             c.fail(f"{name} geht mit der echten Adresse des Servers ins Netz!")
             problems += 1
-        else:
+        elif mine:
             c.ok(f"{name} geht über das VPN.")
+    if not mine:
+        c.warn(
+            "Nicht prüfbar: ohne die Adresse des Servers fehlt der Vergleich. Erreicht er eine "
+            "dieser Seiten nicht (DNS-Filter, Firewall)? " + ", ".join(IP_ENDPOINTS)
+        )
+        problems += 1
     return 1 if problems else 0
 
 
@@ -264,9 +270,7 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
         install.ask_vpn(
             ctx, state, env, a.provider or "", a.type or "", a.port_forwarding or "", a.ovpn or ""
         )
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     caddyfile_changed = install.write_all(ctx, state, env)
     install.check_compose(ctx)
     c.ok(f"Geändert: {', '.join(changed)}.")
@@ -331,9 +335,7 @@ def change_tunnel(
     elif not capture:
         install.confirm_real_address(ctx, before, state)
     install.check_vpn(state, env)  # say what is missing before gluetun fails on it
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     caddyfile_changed = install.write_all(ctx, state, env)
     install.check_compose(ctx)
     sentence = _sentence(state, before)

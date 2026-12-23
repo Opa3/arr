@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any, List
 
@@ -60,6 +61,7 @@ def installed(tmp_path: Path, packages: List[str], own: str = OWN, **kw: Any) ->
     home = Home(tmp_path)
     state = State(packages=packages, **kw)
     home.save_state(state)
+    home.save_env({"PUID": "1000", "PGID": "1000", "MEDIA_ROOT": str(tmp_path / "media")})
     home.compose_file.write_text(compose.render(state), encoding="utf-8")
     if own:
         home.custom_file.write_text(own, encoding="utf-8")
@@ -111,6 +113,88 @@ def test_a_network_that_docker_refuses_is_reported(tmp_path: Path, shell: Shell)
     shell.refuse_network = "Pool overlaps with other one on this address space"
     with pytest.raises(UserError, match="Pool overlaps"):
         installed(tmp_path, ["movies"]).compose("up", "-d")
+
+
+# --- the settings after another PUID --------------------------------------------------------------
+
+
+@pytest.fixture
+def books(tmp_path: Path, shell: Shell) -> Docker:
+    """Settings of 1000:1000 for Audiobookshelf (its user comes from compose), Jellyfin (does not
+    hand over everything itself) and qBittorrent (does)."""
+    docker = installed(tmp_path, ["audiobooks", "movies"], own="")
+    for name in (
+        "audiobookshelf/config/db", "audiobookshelf/metadata", "jellyfin/data", "qbittorrent",
+    ):  # fmt: skip
+        (tmp_path / "config" / name).mkdir(parents=True)
+    (tmp_path / "config/audiobookshelf/config/db/data.sqlite").write_text("x")
+    for path in sorted((tmp_path / "config").rglob("*")):
+        os.chown(path, 1000, 1000)
+    numbers = {"PUID": "1001", "PGID": "1002"}
+    services = {"audiobookshelf": {"user": "1001:1002"}, "jellyfin": {"environment": numbers}}
+    shell.answer = json.dumps({"services": services})
+    return docker
+
+
+def owners(folder: Path) -> set:
+    return {(p.lstat().st_uid, p.lstat().st_gid) for p in [folder, *folder.rglob("*")]}
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can give files away")
+def test_the_settings_follow_another_user(books: Docker, shell: Shell, tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    books.compose("up", "-d")
+    assert shell.compose_calls()[-1].endswith("up -d") and len(shell.commands) == 1  # all is well
+    books.home.save_env(dict(books.home.env(), PUID="1001", PGID="1002"))
+    foreign = config / "audiobookshelf" / "config" / "of-root"
+    foreign.write_text("x")
+    (config / "audiobookshelf" / "metadata" / "link").symlink_to(tmp_path / "arr.json")
+    os.chown(config / "audiobookshelf" / "metadata" / "link", 1000, 1000, follow_symlinks=False)
+
+    books.compose("up", "-d", "qbittorrent")  # that image does it itself, and nothing else starts
+    books.compose("up", "-d", "my-own-service")
+    assert owners(config / "audiobookshelf" / "metadata") == {(1000, 1000)}
+
+    shell.commands.clear()
+    books.compose("up", "-d")
+    calls = [c.split(" ", 2)[2] for c in shell.compose_calls()]
+    assert calls == ["config --format json", "stop audiobookshelf jellyfin", "up -d"]
+    assert owners(config / "jellyfin") == {(1001, 1002)}
+    assert owners(config / "audiobookshelf" / "metadata") == {(1001, 1002)}
+    assert owners(config / "audiobookshelf" / "config" / "db") == {(1001, 1002)}
+    assert owners(foreign) == {(0, 0)}  # not the old user's: whoever put it there knows why
+    assert owners(tmp_path / "arr.json") == {(0, 0)}  # where the link leads
+    assert owners(config / "qbittorrent") == {(1000, 1000)}
+
+    shell.commands.clear()
+    books.compose("up", "-d")
+    assert len(shell.commands) == 1  # once
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can give files away")
+def test_a_user_of_the_persons_own_choice_keeps_the_settings(
+    books: Docker, shell: Shell, tmp_path: Path
+) -> None:
+    books.home.save_env(dict(books.home.env(), PUID="1001", PGID="1002"))
+    mine = {"PUID": "1000", "PGID": "1000"}
+    services = {"audiobookshelf": {"user": "1000:1000"}, "jellyfin": {"environment": mine}}
+    shell.answer = json.dumps({"services": services})
+    books.compose("up", "-d")
+    assert owners(tmp_path / "config" / "audiobookshelf" / "config") == {(1000, 1000)}
+    assert owners(tmp_path / "config" / "jellyfin") == {(1000, 1000)}
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can give files away")
+def test_a_nas_that_keeps_its_owners_is_left_alone(
+    books: Docker, shell: Shell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(folder: int, uid: int, gid: int) -> None:
+        raise PermissionError("squashed")
+
+    books.home.save_env(dict(books.home.env(), PUID="1001", PGID="1002"))
+    monkeypatch.setattr(os, "fchown", refuse)
+    books.compose("up", "-d")
+    assert len(shell.commands) == 1  # nothing stopped
 
 
 # --- who shares the network of gluetun ------------------------------------------------------------

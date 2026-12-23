@@ -44,6 +44,13 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   liegen: `docker network rm arr_edge`. Läuft Newt schon, danach einmal `arr proxy set --mode newt`,
   wenn AudioARR und Filmarr ihm glauben sollen. Darf Newt an einen Dienst im VPN, danach einmal
   `arr vpn restart`.
+- `arr connect` nimmt **Geheimnisse nicht mehr auf der Befehlszeile** (sie stünden in der
+  Prozessliste und im Verlauf der Shell). `--abs-token`, `--audioarr-key`, `--filmarr-key` und
+  `--qbittorrent-password` heißen jetzt „frag mich danach“. Skripte setzen wie bisher `ARR_ABS_TOKEN`,
+  `ARR_AUDIOARR_KEY`, `ARR_FILMARR_KEY` und `ARR_QBITTORRENT_PASSWORD`.
+- **Watchtower** holt für die Dienste mit Docker-Zugang (Dockhand, Beszel-Agent, Autoheal und
+  Watchtower selbst) nachts keine neuen Images mehr: ein schlechtes hätte am nächsten Morgen den ganzen
+  Server. `arr update` lädt sie weiter.
 - Bevor qBittorrent das VPN verlässt, sagt `arr`, dass es danach mit der eigenen IP-Adresse
   weiterlädt, und fragt nach: bei `arr remove vpn`, `arr vpn remove`, `arr vpn set --services` und in
   der Oberfläche.
@@ -82,6 +89,22 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   liegen (`CONFIG_ROOT`); bisher fehlten sie ohne ein Wort. Es sagt, wenn andere die Sicherung lesen
   können (SMB-Freigabe), wirft eine halbe Sicherung weg und packt ältere nicht mit ein. Die Anleitung
   sagt jetzt, wie man eine zurückspielt.
+- `arr vpn check` sagte „geht über das VPN“, auch wenn es die Adresse des Servers nicht kannte und
+  nichts vergleichen konnte. Jetzt meldet es das als „Nicht prüfbar“, mit Fehlercode 1.
+- **Ein anderer Benutzer** (`arr config set PUID`, `PGID`): Audiobookshelf, Seerr, Mousehole und
+  Jellyfin konnten danach ihre eigenen Einstellungen nicht mehr schreiben. `arr config apply` gibt sie
+  ihm jetzt mit; für den Medienordner nennt `arr` den Befehl.
+- `arr config set VPN_PORT_FORWARDING on` richtet mit ein, was der Anbieter dafür braucht
+  (`PORT_FORWARD_ONLY`, bei Proton mit OpenVPN `+pmp`), wie `arr vpn set --port-forwarding on`.
+- Fehlt in `.env` ein Wert, trägt `arr` die Vorgabe wieder ein oder sagt, was fehlt; bisher brachen
+  viele Befehle mit einer Python-Meldung ab. `PUID`, `PGID` und `MEDIA_ROOT` lässt sich
+  `arr config unset` nicht mehr nehmen.
+- Ein Wert, der mit `\` endet (ein Passwort zum Beispiel), machte `.env` für Docker Compose
+  unlesbar. Eigene Zeilen mit `${…}` darin behalten ihre Bedeutung, wenn `arr` die Datei neu schreibt.
+- Den letzten Dienst nehmen `arr remove` und `arr install --without` nicht mehr weg: danach ging kein
+  Befehl mehr.
+- Der NAS-Assistent zeigt NFS-Freigaben mit Leerzeichen im Namen ganz und lässt Namen mit
+  Steuerzeichen aus.
 - Anleitung zu Dockhand: ein Konto anzulegen schützt nicht, die Anmeldung muss unter Settings →
   Authentication eingeschaltet werden.
 - `arr proxy set --mode …` kommt auch damit zurecht, dass Caddy einzeln dazukam (`arr add caddy`)
@@ -129,7 +152,7 @@ Neue Installationen starten mit AudioARR 0.15.0 und Filmarr 0.6.0.
   Mousehole, jetzt jeder Dienst außer gluetun und Caddy, bis hin zu allen auf einmal.
   - Bei der Installation: mit VPN fragt `arr install` jetzt, ob nur die Downloader (der Vorschlag),
     alles oder eine eigene Auswahl durchs VPN gehen soll; ohne Frage mit `--vpn-services all` oder
-    `--vpn-services qbittorrent,prowlarr,radarr` (setzt `--vpn` voraus).
+    `--vpn-services qbittorrent,prowlarr,radarr` (schaltet das VPN mit ein).
   - Danach: `arr vpn add NAME …`, `arr vpn remove NAME …` und `arr vpn set --services all`. Ist
     „alles“ gewählt, laufen später dazugenommene Dienste ebenfalls im VPN. `arr add vpn` fragt nach
     der Auswahl.

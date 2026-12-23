@@ -17,6 +17,7 @@ from arrcli import envfile
 from arrcli.cli import main
 from arrcli.commands import _choose_folders
 from arrcli.config import Home
+from arrcli.connect import wire
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.ui import Console, UserError
@@ -481,6 +482,20 @@ def test_remove_a_service_and_a_package(
     assert "audioarr" in text and "qbittorrent" in text  # still needed by audiobooks
 
 
+def test_the_last_service_cannot_be_removed(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """compose does not take a file without a service: after that no command worked any more."""
+    assert install(home, tmp_path, "usenet") == 0
+    for name in ("usenet", "sabnzbd"):
+        assert run(home, "-y", "remove", name) == 1
+        assert "arr destroy" in capsys.readouterr().err
+    assert calls.compose == [] and "sabnzbd" in (home / "compose.yaml").read_text()
+    other = tmp_path / "other"
+    assert install(other, tmp_path, "usenet", "--without", "sabnzbd") == 1
+    assert "kein Dienst" in capsys.readouterr().err and not (other / "arr.json").exists()
+
+
 def test_remove_asks_first(installed: Path, calls: Calls) -> None:
     assert run(installed, "remove", "movies") == 1
     assert calls.compose == []
@@ -510,6 +525,42 @@ def test_regenerate_keeps_hand_edits_to_env(installed: Path, calls: Calls) -> No
     assert run(installed, "config", "regenerate") == 0
     assert "garbage" not in (installed / "compose.yaml").read_text()
     assert envfile.read(installed / ".env")["MY_OWN_SETTING"] == "keep"
+
+
+@pytest.mark.parametrize("name", ["PUID", "PGID", "MEDIA_ROOT"])
+def test_what_only_the_person_knows_stays_in_env(
+    installed: Path, calls: Calls, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(installed, "config", "unset", name) == 1
+    assert f"arr config set {name}" in capsys.readouterr().err
+    env = envfile.read(installed / ".env")
+    del env[name]  # taken out by hand
+    (installed / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()), "utf-8")
+    for args in (("config", "apply"), ("-y", "add", "series"), ("config", "regenerate")):
+        assert run(installed, *args) == 1
+        assert f"arr config set {name}" in capsys.readouterr().err
+    assert calls.compose == []
+
+
+def test_a_line_taken_out_of_env_comes_back_with_its_default(
+    installed: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    for name in ("TZ", "CONFIG_ROOT", "ARR_SUBNET"):
+        assert run(installed, "config", "unset", name) == 0
+    assert run(installed, "config", "apply") == 0
+    env = envfile.read(installed / ".env")
+    assert env["TZ"] == "Asia/Tokyo" and env["CONFIG_ROOT"] == str(installed / "config")
+    assert env["ARR_SUBNET"]
+
+
+def test_another_user_says_what_stays_to_do(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    media = envfile.read(installed / ".env")["MEDIA_ROOT"]
+    group = envfile.read(installed / ".env")["PGID"]
+    assert run(installed, "config", "set", "PUID", "1001") == 0
+    assert f"sudo chown -R 1001:{group} {media}" in capsys.readouterr().out
 
 
 def test_config_show(installed: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -792,9 +843,11 @@ def test_connect_dry_run_writes_nothing(home: Path, yams: Path, calls: Calls) ->
 
 
 def test_connect_managed_install_uses_container_names(
-    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
-) -> None:
+    installed: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
     # arr's own install: keys come from <home>/config/<service>/config.xml.
+    monkeypatch.setenv("ARR_QBITTORRENT_PASSWORD", "pw")
     for name, port in (("radarr", 7878), ("prowlarr", 9696)):
         folder = installed / "config" / name
         (folder / "config.xml").write_text(
@@ -804,7 +857,7 @@ def test_connect_managed_install_uses_container_names(
     with FakeApp("audioarr") as audioarr, FakeApp("filmarr") as filmarr:
         code = run(
             installed, "connect", "--audioarr-url", audioarr.url, "--filmarr-url", filmarr.url,
-            "--qbittorrent-user", "arr", "--qbittorrent-password", "pw",
+            "--qbittorrent-user", "arr",
         )  # fmt: skip
         assert code == 0, capsys.readouterr()
         kinds = {c["kind"]: c["base_url"] for c in filmarr.connections}
@@ -818,6 +871,7 @@ def test_connect_with_everything_in_the_vpn_uses_gluetun_for_every_address(
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
     monkeypatch.setenv("ARR_WIREGUARD_KEY", "wg-secret-value-123")
+    monkeypatch.setenv("ARR_QBITTORRENT_PASSWORD", "pw")
     code = install(
         home, tmp_path, "audiobooks,movies,audioarr,filmarr", "--vpn-provider", "protonvpn",
         "--vpn-services", "all",
@@ -831,7 +885,7 @@ def test_connect_with_everything_in_the_vpn_uses_gluetun_for_every_address(
     with FakeApp("audioarr") as audioarr, FakeApp("filmarr") as filmarr:
         code = run(
             home, "connect", "--audioarr-url", audioarr.url, "--filmarr-url", filmarr.url,
-            "--qbittorrent-user", "arr", "--qbittorrent-password", "pw",
+            "--qbittorrent-user", "arr",
         )  # fmt: skip
         assert code == 0, capsys.readouterr()
         kinds = {c["kind"]: c["base_url"] for c in filmarr.connections}
@@ -961,6 +1015,57 @@ def test_config_set_takes_secrets_from_standard_input(
     assert run(home, "-y", "config", "set", "MOUSEHOLE_AUTH_PASSWORD", "-") == 1  # not empty
 
 
+def test_connect_refuses_secrets_on_the_command_line(
+    installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for option in ("--audioarr-key", "--filmarr-key", "--qbittorrent-password", "--abs-token"):
+        for given in ([option, "typed-on-the-line"], [f"{option}=typed-on-the-line"]):
+            assert run(installed, "connect", "sonarr", *given) == 1
+            err = capsys.readouterr().err
+            assert "Befehlszeile" in err and "typed-on-the-line" not in err
+            assert f"ARR_{option[2:].replace('-', '_').upper()}" in err  # how else
+
+
+def _chosen(home: Path, monkeypatch: pytest.MonkeyPatch, *args: str) -> Tuple[int, wire.Options]:
+    """``arr connect`` up to the point where the services would be asked."""
+    seen: List[wire.Options] = []
+
+    def fake_run(options: wire.Options, *_rest: Any) -> wire.Report:
+        seen.append(options)
+        return wire.Report()
+
+    monkeypatch.setattr(wire, "run", fake_run)
+    code = run(home, "connect", *args)
+    return code, (seen or [wire.Options(config_root=home, installed=[])])[0]
+
+
+def test_connect_asks_for_secrets_without_echo(
+    installed: Path, calls: Calls, interactive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_AUDIOARR_KEY", "from-the-environment")
+    asked = interactive(secrets=["token-1", "password-1"][::-1])
+    code, options = _chosen(
+        installed, monkeypatch, "--abs-token", "--qbittorrent-password", "--dry-run"
+    )
+    assert code == 0 and len(asked.secret_prompts) == 2
+    assert "Audiobookshelf" in asked.secret_prompts[1]
+    assert (options.abs_token, options.qbittorrent_password) == ("token-1", "password-1")
+    assert options.keys == {"audioarr": "from-the-environment", "filmarr": ""}
+
+    interactive(secrets=[""])
+    assert _chosen(installed, monkeypatch, "--abs-token", "--dry-run")[0] == 1  # nothing typed
+
+
+def test_connect_takes_secrets_from_standard_input_line_by_line(
+    installed: Path, calls: Calls, stdin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stdin("key-1\nkey-2\n")
+    code, options = _chosen(
+        installed, monkeypatch, "--audioarr-key", "--filmarr-key", "-", "--dry-run"
+    )
+    assert code == 0 and options.keys == {"audioarr": "key-1", "filmarr": "key-2"}
+
+
 def test_config_set_asks_for_secrets_without_echo(
     home: Path, tmp_path: Path, calls: Calls, interactive
 ) -> None:
@@ -1050,6 +1155,18 @@ def test_vpn_check_compares_every_service_with_the_server(
     calls.states["prowlarr"] = ("exited", "")
     assert run(vpn_installed, "vpn", "check") == 1
     assert "prowlarr läuft nicht" in capsys.readouterr().out
+
+
+def test_vpn_check_says_nothing_good_without_the_address_of_the_server(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("gluetun", "qbittorrent", "prowlarr", "mousehole"):
+        calls.states[name] = ("running", "")
+        calls.ips[name] = "198.51.100.7"
+    calls.host_ip = ""  # a DNS filter on the server blocks the pages that tell it
+    assert run(vpn_installed, "vpn", "check") == 1
+    out = capsys.readouterr().out
+    assert "Nicht prüfbar" in out and "geht über das VPN" not in out
 
 
 def test_check_vpn_is_the_same_check(
@@ -1239,6 +1356,18 @@ def test_start_stops_before_gluetun_when_the_provider_has_no_such_type(
         err = capsys.readouterr().err
         assert "Mullvad kennt kein openvpn" in err, args
     assert calls.compose == []  # nothing was started
+
+
+def test_config_set_switches_port_forwarding_as_a_whole(vpn_installed: Path, calls: Calls) -> None:
+    assert run(vpn_installed, "config", "set", "VPN_PORT_FORWARDING", "on") == 0
+    assert envfile.read(vpn_installed / ".env")["PORT_FORWARD_ONLY"] == "on"  # Proton VPN
+    assert run(vpn_installed, "config", "set", "VPN_PORT_FORWARDING", "off") == 0
+    env = envfile.read(vpn_installed / ".env")
+    assert "PORT_FORWARD_ONLY" not in env
+    env["VPN_PORT_FORWARDING"] = "on"  # by hand
+    (vpn_installed / ".env").write_text("".join(f"{k}={v}\n" for k, v in env.items()), "utf-8")
+    assert run(vpn_installed, "config", "apply") == 0
+    assert envfile.read(vpn_installed / ".env")["PORT_FORWARD_ONLY"] == "on"
 
 
 def test_vpn_set_port_forwarding_follows_the_provider(vpn_installed: Path, calls: Calls) -> None:

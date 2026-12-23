@@ -181,8 +181,8 @@ dort nicht (dem Kernel fehlen die Clients).
   Pflichtwerte stehen in der Compose-Datei als `${NAME:?…}`, `arr start` und `arr config apply`
   prüfen sie vorher (`install.check_settings`).
 - **Etiketten**: `auto_update=False` nimmt einen Dienst aus Watchtower, `autoheal=False` aus Autoheal
-  (gluetun, AudioARR und Filmarr für Watchtower). Ein neuer Dienst bekommt beides, sofern er nichts
-  anderes sagt.
+  (gluetun, AudioARR, Filmarr und alles mit `docker_socket` für Watchtower). Ein neuer Dienst bekommt
+  beides, sofern er nichts anderes sagt.
 - **Newt**: `State.newt_services` (was freigegeben ist), `State.newt_reach()` (dazu gluetun, wenn ein
   Dienst im Tunnel freigegeben ist). `compose._networks` hängt nur diese Dienste an `arr_newt`;
   Newt selbst hängt nur dort. Ein neuer Dienst mit `public=True` wird von `newt.offer_new` freigegeben.

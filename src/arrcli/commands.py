@@ -7,6 +7,7 @@ import base64
 import ipaddress
 import os
 import re
+import shlex
 import shutil
 import socket
 import stat
@@ -221,6 +222,8 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     if a.vpn_type:
         state.vpn_type = a.vpn_type
     problems = state.selection().problems()
+    if not state.services():
+        problems = ["Damit bliebe kein Dienst übrig (--without)."]
     if problems:
         raise UserError(" ".join(problems))
     if state.vpn_enabled:
@@ -447,8 +450,9 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
     if "watchtower" in names:
         notes.append(
             "Watchtower sucht jede Nacht um 04:17 nach neuen Images (WATCHTOWER_SCHEDULE) und "
-            "startet die Container damit neu, außer AudioARR, Filmarr und gluetun. Das kann auch "
-            "etwas kaputt machen: vorher `arr backup`."
+            "startet die Container damit neu, außer AudioARR, Filmarr, gluetun und denen mit "
+            "Docker-Zugang (die holt `arr update`). Das kann auch etwas kaputt machen: vorher "
+            "`arr backup`."
         )
     if "autoheal" in names:
         notes.append(
@@ -864,9 +868,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
         offered = proxy.offer_new(state, added)
         if offered:
             c.say(f"Wird auch unter eigenem Namen angeboten: {service_titles(offered)}")
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     if state.vpn_enabled and prepare.vpn_missing(state, env):
         install.ask_vpn(ctx, state, env, "", "")
     install.ask_settings(ctx, state, env)
@@ -924,6 +926,12 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     if not gone:
         c.say("Nichts zu entfernen (die Dienste gehören noch zu anderen Paketen).")
         return 0
+    if not state.services():
+        raise UserError(
+            "Damit bliebe kein Dienst übrig. Alle Container entfernen: `arr destroy` "
+            "(Einstellungen und Medien bleiben). Etwas anderes an seiner Stelle: erst "
+            "`arr add …`, dann `arr remove …`."
+        )
     install.check_own_services(ctx, gone)
     c.warn(f"Wird entfernt: {service_titles(gone)}. Ihre Einstellungen in config/ bleiben liegen.")
     leaving = install.leaving_torrents(tunnel_before, state)
@@ -971,15 +979,15 @@ def _check_value(key: str, value: str) -> None:
         raise UserError(f"{key} rechnet arr selbst aus. Wer der Proxy ist: arr proxy set")
 
 
-def _secret_value(ctx: Context, key: str) -> str:
+def _secret_value(ctx: Context, key: str, question: str = "", one_line: bool = False) -> str:
     """A secret from the terminal (no echo) or from standard input, never from the command
     line: that would show it in the process list and the shell history."""
     c = ctx.console
     if c.interactive:
-        return c.ask(f"Wert für {key} (wird nicht angezeigt)", secret=True)
+        return c.ask(f"{question or f'Wert für {key}'} (wird nicht angezeigt)", secret=True)
     if sys.stdin.isatty():
         raise UserError(f"{key} ist ein Geheimnis und braucht ein Terminal oder `echo … | arr …`.")
-    return sys.stdin.read().strip()
+    return (sys.stdin.readline() if one_line else sys.stdin.read()).strip()
 
 
 def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> None:
@@ -1012,8 +1020,17 @@ def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> Non
         ctx.console.say(f"{key} hat diesen Wert schon.")
         return
     env[key] = value
+    if key == "VPN_PORT_FORWARDING":
+        install.sync_port_forwarding(ctx.home.load_state(), env)
     ctx.home.save_env(env)
     ctx.console.ok(f"{key} gesetzt. Übernehmen: arr config apply")
+    if key in ("PUID", "PGID"):
+        media = shlex.quote(env.get("MEDIA_ROOT", ""))
+        ctx.console.say(
+            "Die Einstellungen der Dienste gehen dabei mit. Was schon im Medienordner liegt, "
+            "behält seinen Besitzer. Damit die Dienste es weiter ändern können, vorher: "
+            f"sudo chown -R {env.get('PUID')}:{env.get('PGID')} {media}"
+        )
 
 
 def _config_list(ctx: Context, env: Dict[str, str], show_secrets: bool) -> None:
@@ -1067,15 +1084,15 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
     if a.action == "unset":
         if not a.key or a.key not in env:
             raise UserError(f"{a.key or 'Dieser Name'} steht nicht in .env (arr config list).")
+        if a.key in prepare.NEEDED:
+            raise UserError(f"Ohne {a.key} geht es nicht. Ändern: arr config set {a.key} WERT")
         del env[a.key]
         ctx.home.save_env(env)
         c.ok(f"{a.key} entfernt. Übernehmen: arr config apply")
         return 0
     # regenerate, apply: write the files again from arr.json and .env; apply also restarts
     install.check_vpn(state, env)
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     install.check_settings(state, env)
     changed = install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)
@@ -1137,16 +1154,36 @@ def _service_names(names: Optional[List[str]], what: str) -> List[str]:
     return out
 
 
-def _options(a: argparse.Namespace, base: wire.Options) -> wire.Options:
-    base.keys = {
-        "audioarr": a.audioarr_key or os.environ.get("ARR_AUDIOARR_KEY", ""),
-        "filmarr": a.filmarr_key or os.environ.get("ARR_FILMARR_KEY", ""),
-    }
-    base.qbittorrent_user = a.qbittorrent_user or os.environ.get("ARR_QBITTORRENT_USER", "")
-    base.qbittorrent_password = a.qbittorrent_password or os.environ.get(
-        "ARR_QBITTORRENT_PASSWORD", ""
-    )
-    base.abs_token = a.abs_token or os.environ.get("ARR_ABS_TOKEN", "")
+CONNECT_SECRETS = {
+    "audioarr_key": "API-Key von AudioARR",
+    "filmarr_key": "API-Key von Filmarr",
+    "qbittorrent_password": "Passwort von qBittorrent",
+    "abs_token": "API-Schlüssel von Audiobookshelf",
+}
+"""The options of ``arr connect`` that name a secret. ``ARR_ABS_TOKEN`` and so on in the
+environment do the same without a question."""
+
+
+def _connect_secret(ctx: Context, a: argparse.Namespace, name: str) -> str:
+    """``--abs-token`` says which secret comes, not the secret itself: on the command line
+    everybody on the server could read it."""
+    option, variable = f"--{name.replace('_', '-')}", f"ARR_{name.upper()}"
+    given = getattr(a, name)
+    if given is None:
+        return os.environ.get(variable, "")
+    if given != "-":
+        raise UserError(
+            f"{option}: das Geheimnis nicht auf die Befehlszeile (es stünde in der Prozessliste "
+            f"und im Verlauf der Shell). `arr connect {option}` fragt ohne Echo danach, ein "
+            f"Skript übergibt es als {variable} in der Umgebung."
+        )
+    value = _secret_value(ctx, option, CONNECT_SECRETS[name], one_line=True)
+    if not value:
+        raise UserError(f"{option}: ohne Eingabe ändert arr nichts.")
+    return value
+
+
+def _options(ctx: Context, a: argparse.Namespace, base: wire.Options) -> wire.Options:
     base.abs_url = a.abs_url or ""
     base.urls = _pairs(a.url, "--url")
     base.dirs = {k: Path(v) for k, v in _pairs(a.dir, "--dir").items()}
@@ -1161,6 +1198,10 @@ def _options(a: argparse.Namespace, base: wire.Options) -> wire.Options:
     if a.address:
         base.address_mode = a.address
     base.host_ip = a.host_ip or base.host_ip or prepare.host_ip()
+    given = {name: _connect_secret(ctx, a, name) for name in CONNECT_SECRETS}
+    base.keys = {"audioarr": given["audioarr_key"], "filmarr": given["filmarr_key"]}
+    base.qbittorrent_user = a.qbittorrent_user or os.environ.get("ARR_QBITTORRENT_USER", "")
+    base.qbittorrent_password, base.abs_token = given["qbittorrent_password"], given["abs_token"]
     return base
 
 
@@ -1186,6 +1227,7 @@ def _managed_setup(
     store = wire.SecretStore(ctx.home.secrets, ctx.home.save_secrets if save else lambda _d: None)
     config_root = Path(a.config_root or env.get("CONFIG_ROOT") or ctx.home.path / "config")
     options = _options(
+        ctx,
         a,
         wire.Options(
             config_root=config_root,
@@ -1284,6 +1326,7 @@ def _connect_adopt(ctx: Context, a: argparse.Namespace) -> int:
         raise UserError(f"{root} ist kein Ordner.")
     names = [n for n in wire_service_names() if (root / n).is_dir() or n in _pairs(a.dir, "--dir")]
     options = _options(
+        ctx,
         a,
         wire.Options(config_root=root, installed=names + ["audioarr", "filmarr"],
                      address_mode="host"),

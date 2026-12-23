@@ -302,6 +302,22 @@ def test_nfs_exports_are_read_from_showmount(tmp_path: Path) -> None:
     assert nas.list_nfs_exports(fake, "nas") == []
 
 
+def test_an_nfs_path_may_have_spaces(tmp_path: Path) -> None:
+    fake = FakeSystem(tmp_path)
+    fake.listing["showmount"] = "/volume1/My Media 192.168.1.0/24\n/volume1/tv       (everyone)\n"
+    assert nas.list_nfs_exports(fake, "nas") == ["/volume1/My Media", "/volume1/tv"]
+    assert nas.parse_address("nfs://nas/volume1/My Media").path == "/volume1/My Media"
+
+
+def test_names_with_control_characters_do_not_reach_the_terminal(tmp_path: Path) -> None:
+    fake = FakeSystem(tmp_path)
+    evil = "a\x1b]52;c;Y3VybA==\x07\x1b[2K"
+    fake.listing["showmount"] = f"/volume1/media *\n/{evil} *\n"
+    fake.listing["smbclient"] = f"Disk|{evil}|x\nDisk|Müsik und mehr|\n"
+    assert nas.list_nfs_exports(fake, "nas") == ["/volume1/media"]
+    assert nas.list_smb_shares(fake, "nas", "", "") == ["Müsik und mehr"]
+
+
 def test_smb_shares_are_listed_with_the_password_in_the_environment(tmp_path: Path) -> None:
     fake = FakeSystem(tmp_path)
     fake.listing["smbclient"] = "Disk|medien|Filme\nDisk|IPC$|\nIPC|IPC$|x\nDisk|backup|\n"
@@ -401,6 +417,7 @@ def test_docker_compose_will_not_start_containers_without_the_nas(
     home.save_state(
         State(packages=["audiobooks"], nas={"protocol": NFS, "source": "n:/m", "mount": "/srv/m"})
     )
+    home.save_env({"PUID": "1000", "PGID": "1000"})
     ran: List[List[str]] = []
     monkeypatch.setattr(
         subprocess,

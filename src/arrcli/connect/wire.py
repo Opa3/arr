@@ -204,8 +204,8 @@ def ensure_access(
 
     raise UserError(
         f"{app.title} hat schon einen Admin, und arr kennt keinen gültigen API-Key. In "
-        f"{app.title} unter Einstellungen → Anmeldung → „API-Key erzeugen“ einen holen und "
-        f"mit --{app.name}-key (oder ARR_{app.name.upper()}_KEY) übergeben. "
+        f"{app.title} unter Einstellungen → Anmeldung → „API-Key erzeugen“ einen holen, dann "
+        f"`arr connect --{app.name}-key`: es fragt danach (Skripte: ARR_{app.name.upper()}_KEY). "
         "Mit --rotate-keys macht arr das selbst, wenn es den Admin angelegt hat."
     )
 
@@ -342,8 +342,9 @@ def wire_audioarr(http: Http, found: Dict[str, Found], options: Options, report:
         else:
             report.add(
                 "skip",
-                "AudioARR ← Audiobookshelf: Token fehlt (Audiobookshelf → Einstellungen → "
-                "Benutzer → Konto → API-Token, dann --abs-token).",
+                "AudioARR ← Audiobookshelf: API-Schlüssel fehlt. In Audiobookshelf unter "
+                "Einstellungen → API-Schlüssel einen holen (ältere Versionen: das Token beim "
+                "Benutzer), dann `arr connect --abs-token`.",
                 ("audiobookshelf", "audioarr", "Verbindung"),
                 "blocked",
             )

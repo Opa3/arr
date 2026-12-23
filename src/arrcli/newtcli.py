@@ -34,9 +34,7 @@ def _apply(
     is created again by ``up``. ``stop_first``: gluetun joining or leaving ``arr_newt`` cuts the
     services in its tunnel off, so they stop before and are created again."""
     c = ctx.console
-    env = prepare.default_env(
-        state, ctx.home, env, env["MEDIA_ROOT"], int(env["PUID"]), int(env["PGID"]), env["TZ"]
-    )
+    env = prepare.refresh_env(state, ctx.home, env)
     install.write_all(ctx, state, env)
     install.check_compose(ctx)
     if no_apply:

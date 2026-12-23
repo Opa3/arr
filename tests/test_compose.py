@@ -470,11 +470,11 @@ def test_beszel_agent_reads_key_hub_and_token_from_the_env_file() -> None:
 
 
 def test_watchtower_updates_only_what_carries_its_label() -> None:
-    state = _state(["audiobooks", "audioarr", "vpn", "proxy", "watchtower"])
+    state = _state(["audiobooks", "audioarr", "vpn", "proxy", "watchtower", "dockhand"])
     text = compose.render(state)
     label = "com.centurylinklabs.watchtower.enable"
     labelled = {n for n in state.services() if label in _block(text, n)}
-    assert labelled == set(state.services()) - {"audioarr", "gluetun"}
+    assert labelled == set(state.services()) - {"audioarr", "gluetun", "watchtower", "dockhand"}
     assert 'WATCHTOWER_LABEL_ENABLE: "true"' in _block(text, "watchtower")
     assert "com.centurylinklabs" not in compose.render(_state(["audiobooks", "audioarr"]))
 

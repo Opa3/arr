@@ -293,7 +293,7 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `dockhand` | Dockhand | Container, Images und Stacks im Browser verwalten; **bekommt den Docker-Zugang**, siehe [Zusatzdienste](#zusatzdienste) |
 | `beszel` | Beszel-Agent | meldet CPU, RAM, Platten und Container dieses Servers an einen Beszel-Hub, der woanders läuft |
 | `autoheal` | Autoheal | startet Container neu, deren Healthcheck fehlschlägt; **bekommt den Docker-Zugang** |
-| `watchtower` | Watchtower | lädt nachts neue Images und startet die Container damit neu, außer AudioARR, Filmarr und gluetun; **bekommt den Docker-Zugang** |
+| `watchtower` | Watchtower | lädt nachts neue Images und startet die Container damit neu, außer AudioARR, Filmarr, gluetun und denen mit Docker-Zugang; **bekommt den Docker-Zugang** |
 
 Einzelne Dienste weglassen: `--without filmarr` beim Installieren, später `arr remove filmarr`.
 Einen einzelnen Dienst dazunehmen geht auch: `arr add sabnzbd`. `arr packages` und `arr services`
@@ -391,13 +391,17 @@ oder die Taste `p` in der Oberfläche). Bazarr für Untertitel gehört schon zu 
   startet die Container damit neu. `arr` benutzt die gepflegte Abspaltung
   `ghcr.io/nicholas-fedor/watchtower` (das Original läuft mit neuen Docker-Versionen nicht mehr
   zuverlässig) und setzt bei jedem Dienst ein Etikett: **ausgenommen sind AudioARR und Filmarr**
-  (ihre Version steht fest in `.env`, `arr update --audioarr X.Y.Z`) **und gluetun** (die Dienste
-  im Tunnel hängen an seinem Netz). Eigene Dienste in `compose.custom.yaml` bleiben unberührt.
+  (ihre Version steht fest in `.env`, `arr update --audioarr X.Y.Z`), **gluetun** (die Dienste
+  im Tunnel hängen an seinem Netz) **und die Dienste mit Docker-Zugang** (siehe unten). Eigene
+  Dienste in `compose.custom.yaml` bleiben unberührt.
 
 **Docker-Zugang.** Dockhand, Autoheal, Watchtower und der Beszel-Agent bekommen den Docker-Socket
-(`/var/run/docker.sock`, der Beszel-Agent nur lesend). Wer ihn hat, kann Container starten und über
-einen neuen Container den ganzen Server übernehmen. `arr` sagt das bei der Installation und beim
-Dazunehmen und fragt nach; mit `-y` entfällt die Frage. Hinter eine Anmeldung gehören sie alle.
+(`/var/run/docker.sock`). Wer ihn hat, kann Container starten und über einen neuen Container den
+ganzen Server übernehmen. Das gilt auch für den Beszel-Agenten, bei dem der Socket nur lesend
+eingebunden ist: das schützt die Datei, nicht vor Befehlen darüber. Neue Images holt Watchtower für
+diese vier deshalb nicht von allein, sondern nur `arr update`. `arr` sagt das bei der Installation
+und beim Dazunehmen und fragt nach; mit `-y` entfällt die Frage. Hinter eine Anmeldung gehören sie
+alle.
 
 ## 4. Befehle
 
@@ -413,7 +417,7 @@ Dazunehmen und fragt nach; mit `-y` entfällt die Frage. Hinter eine Anmeldung g
 | `arr pull [Dienst …]` | neue Images laden, ohne etwas umzustellen |
 | `arr update [--audioarr X.Y.Z] [--filmarr X.Y.Z]` | Images laden und neu starten, auf Wunsch AudioARR und Filmarr auf eine Version stellen |
 | `arr add Paket\|Dienst …` | dazunehmen, starten |
-| `arr remove Paket\|Dienst …` | wegnehmen; die Einstellungen in `config/` bleiben liegen |
+| `arr remove Paket\|Dienst …` | wegnehmen; die Einstellungen in `config/` bleiben liegen. Einen Dienst muss es mindestens geben, alle zusammen entfernt `arr destroy` |
 | `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#9-einstellungen-und-geheimnisse) |
 | `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, `add`, `remove`, `providers`, siehe [VPN](#5-vpn-und-myanonamouse) |
 | `arr proxy …` | Domain und Reverse Proxy: `status`, `setup`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
@@ -638,7 +642,7 @@ Anbieters aus `.env` und fragt die des neuen. Sonst ginge der Schlüssel von Pro
 | Befehl | Was er tut |
 |---|---|
 | `arr vpn` oder `arr vpn status` | Zustand von gluetun und den Diensten im Tunnel, die Adresse im Tunnel, bei Port-Weiterleitung der weitergeleitete Port |
-| `arr vpn check` | fragt eine „Wie ist meine Adresse“-Seite vom Server und aus jedem Dienst im Tunnel; meldet, wenn einer die echte Adresse des Servers zeigt, nicht läuft oder nicht ins Netz kommt. Endet mit Fehlercode 1, taugt also für ein Skript oder einen Cron-Job |
+| `arr vpn check` | fragt eine „Wie ist meine Adresse“-Seite vom Server und aus jedem Dienst im Tunnel; meldet, wenn einer die echte Adresse des Servers zeigt, nicht läuft oder nicht ins Netz kommt. Endet dann mit Fehlercode 1, taugt also für ein Skript oder einen Cron-Job. Ebenso, wenn der Server seine eigene Adresse nicht herausfindet: ohne Vergleich sagt `arr` „Nicht prüfbar“ |
 | `arr vpn start`, `stop`, `restart` | gluetun und die Dienste im Tunnel zusammen (beim Stoppen zuerst die Dienste) |
 | `arr vpn logs [-f] [--tail N]` | das Log von gluetun |
 | `arr vpn config` | die **aktuelle Einstellung von gluetun**: was in `arr.json` und `.env` steht (Anbieter, Art, Länder, Port-Weiterleitung, Dienste im Tunnel, HTTP-Proxy) und was im laufenden Container wirklich eingestellt ist; weichen beide ab, sagt es das und nennt `arr config apply`. Schlüssel und Passwörter zeigt es nie, nur „gesetzt“ oder „FEHLT“ |
@@ -994,8 +998,8 @@ die sie installiert haben):
 1. **Audiobookshelf** (`:13378`): beim ersten Öffnen das Root-Konto anlegen, eine Bibliothek vom Typ
    „Hörbücher“ mit dem Ordner `/data/books` erstellen, dann einen API-Schlüssel des Admin-Kontos holen
    (Einstellungen → API-Schlüssel, in älteren Versionen das Token beim Benutzer). Danach:
-   `arr connect --abs-token <Token>` (oder `ARR_ABS_TOKEN`); es trägt Adresse, Token und die
-   Bibliothek in AudioARR ein.
+   `arr connect --abs-token`; es fragt nach dem Schlüssel (ein Skript übergibt ihn als
+   `ARR_ABS_TOKEN`) und trägt Adresse, Schlüssel und die Bibliothek in AudioARR ein.
 2. **Prowlarr** (`:9696`): **Indexer eintragen.** Das ist deine Sache. Radarr und Sonarr trägt
    `arr connect` als Apps ein (Prowlarr gibt die Indexer dann weiter); hast du FlareSolverr, bekommt
    jeder Indexer, der hinter Cloudflare sitzt, in Prowlarr den Tag `flaresolverr`.
@@ -1077,7 +1081,7 @@ Bedienung dafür:
 | `arr config get NAME` | ein Wert |
 | `arr config set NAME WERT` | einen Wert setzen. `arr` prüft vorher, was sich prüfen lässt (Zahlen für `PUID`, `on`/`off` bei `VPN_PORT_FORWARDING`, Versionen, das Netz) |
 | `arr config set NAME` | ein **Geheimnis** setzen: `arr` fragt ohne Echo. Ohne Terminal: `echo "$WERT" \| arr config set NAME -` |
-| `arr config unset NAME` | einen Wert entfernen |
+| `arr config unset NAME` | einen Wert entfernen. Braucht ihn ein Dienst, trägt der nächste `arr config apply` die Vorgabe wieder ein. `MEDIA_ROOT`, `PUID` und `PGID` haben keine, die lassen sich nur ändern |
 | `arr config apply` | `compose.yaml` neu schreiben, prüfen und die Container neu erstellen, deren Einstellungen sich geändert haben |
 | `arr config regenerate` | nur die Dateien neu schreiben und prüfen, ohne etwas zu starten |
 
@@ -1091,8 +1095,13 @@ arr config set PUID 1001                   # keine Geheimnisse: Wert gleich dahi
 arr config apply
 ```
 
+**Ein anderer Benutzer** (`PUID`, `PGID`): die Einstellungen der Dienste gibt `arr config apply` mit an
+ihn weiter. Was schon im Medienordner liegt, fasst `arr` nicht an, es kann viel sein und auf einem
+NAS liegen. Damit die Dienste es weiter umbenennen und löschen können, vorher
+`sudo chown -R 1001:1001 /srv/media`; `arr config set` nennt den Befehl mit deinen Werten.
+
 Von Hand in `.env` zu schreiben geht weiterhin (`arr config regenerate` behält, was darin steht,
-auch eigene Zeilen).
+auch eigene Zeilen und Verweise auf andere Werte wie `${MEDIA_ROOT}/mehr`).
 
 ## 10. Aktualisieren und Sichern
 
@@ -1167,14 +1176,14 @@ YAMS und sichert vorher beides.
 | Der Browser warnt vor dem Zertifikat | bei `--tls internal` normal: das Stammzertifikat aus `config/caddy/data/caddy/pki/authorities/local/root.crt` auf dem Gerät installieren. |
 | Die Seite lädt über den Namen, aber die App zeigt falsche Adressen oder meldet „Bad Gateway“ | die App läuft noch nicht (`arr status`), oder sie braucht die neue Adresse bei sich: Jellyfin „Bekannte Proxys“, Seerr Anwendungs-URL, Keycloak-Rückkehr-Adresse, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy). |
 | AudioARR oder Filmarr lassen sich nicht laden (`denied`, `unauthorized`) | eine Anmeldung ist nicht nötig; meist liegt noch eine alte, abgelaufene auf dem Server: `docker logout ghcr.io`, dann `arr start`. Hilft das nicht, ist das Image (noch) nicht öffentlich: mit Zugang `docker login ghcr.io`. |
-| „Im Log von audioarr steht kein setup code“ | der Container läuft noch nicht oder das Log ist schon lang. `docker logs audioarr \| grep 'setup code'`; sonst den Admin in der Weboberfläche anlegen, einen API-Key erzeugen und `arr connect --audioarr-key …`. |
-| „… hat schon einen Admin, und arr kennt keinen gültigen API-Key“ | Admin hast du selbst angelegt: in der App unter Einstellungen → Anmeldung → „API-Key erzeugen“ und mit `--audioarr-key` oder `ARR_AUDIOARR_KEY` (`--filmarr-key` …) übergeben. Hat `arr` den Admin angelegt, macht `arr connect --rotate-keys` einen neuen Key. |
+| „Im Log von audioarr steht kein setup code“ | der Container läuft noch nicht oder das Log ist schon lang. `docker logs audioarr \| grep 'setup code'`; sonst den Admin in der Weboberfläche anlegen, einen API-Key erzeugen und `arr connect --audioarr-key` (fragt danach). |
+| „… hat schon einen Admin, und arr kennt keinen gültigen API-Key“ | Admin hast du selbst angelegt: in der App unter Einstellungen → Anmeldung → „API-Key erzeugen“, dann `arr connect --audioarr-key` (oder `--filmarr-key`): es fragt nach dem Key. Hat `arr` den Admin angelegt, macht `arr connect --rotate-keys` einen neuen Key. |
 | Verbindung eingetragen, aber der Test meldet „Hostname verification failed“ (SABnzbd) | SABnzbd kennt den Namen `sabnzbd` nicht. `arr connect` trägt ihn in `host_whitelist` ein; sonst von Hand: SABnzbd → Config → Special → `host_whitelist`. |
-| qBittorrent: „kein vorläufiges Passwort im Log“ | qBittorrent ist schon eingerichtet. Benutzer und Passwort mit `--qbittorrent-user` und `--qbittorrent-password` (oder `ARR_QBITTORRENT_PASSWORD`) übergeben. |
+| qBittorrent: „kein vorläufiges Passwort im Log“ | qBittorrent ist schon eingerichtet. Mit deinem Zugang: `arr connect --qbittorrent-user NAME --qbittorrent-password`, nach dem Passwort fragt es. |
 | Ein Dienst fehlt bei `arr connect` mit „kein ApiKey“ | der Dienst hat seine Datei noch nicht geschrieben (erster Start nicht fertig). Warten, dann `arr connect`. |
 | „Seerr: noch nicht eingerichtet“ | Seerr nimmt Einträge erst an, wenn es mit Jellyfin verbunden ist: `http://<Server-IP>:5055` öffnen, einrichten, dann `arr connect seerr`. |
 | Unter dem Namen steht „Dieser Dienst ist noch nicht eingerichtet“ | Jellyfin, Audiobookshelf oder Seerr hat noch keinen Admin, oder `arr` weiß es noch nicht: im eigenen Netz einrichten, dann `arr connect`. Siehe [Erst einrichten, dann öffnen](#erst-einrichten-dann-öffnen). |
-| `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`, und das nur in AudioARR und Filmarr. |
+| `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`, und das nur in AudioARR und Filmarr; was es in den anderen Diensten dazu einträgt, steht in [verbinden.md](verbinden.md#sicherheit-und-wiederholbarkeit). |
 | `arr connect` meldet eine Verbindung als „offen“ (`!`) | der eine Dienst läuft noch nicht oder hat noch keinen API-Key (nie gestartet, Seerr nicht eingerichtet). `arr connect --list` sagt bei jeder, warum; wenn der Dienst soweit ist, `arr connect` noch einmal. |
 | `arr connect` meldet Prowlarr → Radarr als Fehler, obwohl Prowlarr im VPN läuft | Prowlarr bekommt für einen Dienst außerhalb des VPN die Adresse des Servers im Docker-Netz (`172.29.60.1:7878`). Sperrt sie eine Firewall auf dem Server (zum Beispiel `ufw`), nimm den Namen: `arr connect radarr --in prowlarr --url radarr=http://radarr:7878`. Das braucht gluetun ab 3.41 (`arr update`). |
 | Ich will wissen, welche Adresse ich von Hand eintragen muss | `arr connect --list` (in der Oberfläche `c`): für jeden Dienst `Name:Port`, im VPN `gluetun:Port`. |

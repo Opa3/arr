@@ -491,6 +491,12 @@ def install_helper(system: System, protocol: str) -> str:
     return ""
 
 
+def _plain(names: List[str]) -> List[str]:
+    """Without the names that carry control characters: whoever answers at that address chooses
+    them, and they would go to the terminal of root."""
+    return [name for name in names if name.isprintable()]
+
+
 def list_nfs_exports(system: System, host: str) -> List[str]:
     """The exports the NAS offers (``showmount -e``); empty if it cannot say."""
     if not system.which("showmount"):
@@ -498,7 +504,9 @@ def list_nfs_exports(system: System, host: str) -> List[str]:
     result = system.run(["showmount", "--no-headers", "-e", host], timeout=15)
     if result.rc != 0:
         return []
-    return [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
+    # The last column says who may mount it; the path before it may have spaces.
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    return _plain([line.rsplit(None, 1)[0] for line in lines])
 
 
 def list_smb_shares(system: System, host: str, user: str, password: str) -> List[str]:
@@ -522,7 +530,7 @@ def list_smb_shares(system: System, host: str, user: str, password: str) -> List
         name = rest.split("|", 1)[0]
         if kind == "Disk" and name and not name.endswith("$"):
             shares.append(name)
-    return shares
+    return _plain(shares)
 
 
 # --- what went wrong ---------------------------------------------------------------------------

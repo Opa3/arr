@@ -324,18 +324,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host-ip", help="Adresse des Servers für --address host")
     p.add_argument("--audioarr-url", help="so erreicht arr AudioARR (http://127.0.0.1:8585)")
     p.add_argument("--filmarr-url", help="so erreicht arr Filmarr (http://127.0.0.1:8586)")
-    p.add_argument("--audioarr-key", help="API-Key von AudioARR (oder $ARR_AUDIOARR_KEY)")
-    p.add_argument("--filmarr-key", help="API-Key von Filmarr (oder $ARR_FILMARR_KEY)")
-    p.add_argument("--qbittorrent-user")
-    p.add_argument("--qbittorrent-password", help="oder $ARR_QBITTORRENT_PASSWORD")
-    p.add_argument("--abs-token", help="API-Token von Audiobookshelf (oder $ARR_ABS_TOKEN)")
+    p.add_argument("--qbittorrent-user", metavar="NAME", help="oder $ARR_QBITTORRENT_USER")
+    for name, title in cmd.CONNECT_SECRETS.items():
+        # Any other value is only taken to say why arr does not want it there.
+        p.add_argument(
+            f"--{name.replace('_', '-')}", nargs="?", const="-", metavar="-",
+            help=f"{title}: arr fragt danach (ohne Terminal: Standardeingabe), oder "
+                 f"$ARR_{name.upper()}",
+        )  # fmt: skip
     p.add_argument("--abs-url", help="Adresse von Audiobookshelf für AudioARR")
     p.add_argument("--url", action="append", metavar="DIENST=ADRESSE",
                    help="Adresse eines Dienstes, wie die Apps ihn erreichen")  # fmt: skip
     p.add_argument("--dir", action="append", metavar="DIENST=ORDNER",
                    help="Konfigurationsordner eines Dienstes, wenn er abweicht")  # fmt: skip
     p.add_argument("--only", choices=["audioarr", "filmarr"], help="nur diese App")
-    p.add_argument("--force", action="store_true", help="auch Eingetragenes überschreiben")
+    p.add_argument(
+        "--force", action="store_true",
+        help="in AudioARR und Filmarr Eingetragenes überschreiben; in den anderen Diensten nur "
+             "dazu eintragen: den Stammordner von arr neben deinem, eine ausgeschaltete "
+             "Anmeldung von arr",
+    )  # fmt: skip
     p.add_argument("--dry-run", action="store_true", help="nur zeigen, nichts ändern")
     p.add_argument("--rotate-keys", action="store_true",
                    help="neuen API-Key erzeugen, wenn arr den Admin angelegt hat")  # fmt: skip

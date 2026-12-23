@@ -24,7 +24,7 @@ from arrcli.catalog import (
     settings_of,
     tunnel_capable,
 )
-from arrcli.config import Home, State
+from arrcli.config import Home, State, owner_of
 from arrcli.context import Context
 from arrcli.ui import Console, UserError
 
@@ -36,6 +36,8 @@ def write_all(ctx: Context, state: State, env: Dict[str, str]) -> bool:
     home = ctx.home
     firstrun.review(state, firstrun.offered(home.load_state()) if home.installed() else [])
     proxy.sync_addresses(state, env)
+    if env.get("VPN_PORT_FORWARDING") == "on":  # switched on in .env by hand, or a new user name
+        sync_port_forwarding(state, env)
     home.save_state(state)
     home.save_env(env)
     home.compose_file.write_text(compose.render(state), encoding="utf-8")
@@ -93,8 +95,9 @@ def check_compose(ctx: Context) -> None:
 
 
 def ensure_folders(ctx: Context, state: State, env: Dict[str, str]) -> None:
-    media, config = prepare.folders(state, Path(env["MEDIA_ROOT"]), Path(env["CONFIG_ROOT"]))
-    created, warning = prepare.create_folders(media, config, int(env["PUID"]), int(env["PGID"]))
+    root = proxy.config_root(ctx.home, env)
+    media, config = prepare.folders(state, Path(env["MEDIA_ROOT"]), root)
+    created, warning = prepare.create_folders(media, config, *owner_of(env))
     if created:
         ctx.console.ok(f"{len(created)} Ordner angelegt.")
     if warning:

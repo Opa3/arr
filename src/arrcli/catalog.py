@@ -87,6 +87,9 @@ class Service:
     """Environment besides PUID, PGID and TZ."""
     drop_ids: bool = False
     """The image has no PUID/PGID support: run it with ``user: PUID:PGID`` instead."""
+    keeps_owner: bool = False
+    """The image knows PUID and PGID, but after a change some of its files stay with the old user
+    and it cannot write them. As with ``drop_ids``, arr hands them over before it starts."""
     init: bool = False
     healthcheck: str = ""
     """Shell command for a compose healthcheck; empty: the image's own."""
@@ -111,7 +114,8 @@ class Service:
     """``host`` or ``none`` instead of the network of arr (no ports, no address)."""
     auto_update: bool = True
     """Watchtower (if installed) updates it. Not the apps (their version is pinned: an update is
-    ``arr update``) and not gluetun (a new gluetun cuts the tunnel of everything inside it)."""
+    ``arr update``), not gluetun (a new gluetun cuts the tunnel of everything inside it) and not
+    what has the ``docker_socket``: a bad image would own the server the next night."""
     autoheal: bool = True
     """Autoheal (if installed) restarts it when its healthcheck fails. Not gluetun: it mends its
     own connection, and a restarted gluetun leaves the services in its tunnel without a network."""
@@ -222,6 +226,7 @@ SERVICES: Dict[str, Service] = {
             "Jellyfin",
             "Filme und Serien ansehen",
             "lscr.io/linuxserver/jellyfin:latest",
+            keeps_owner=True,
             port=8096,
             media=True,
             public=True,
@@ -335,6 +340,7 @@ SERVICES: Dict[str, Service] = {
             port=3000,
             config_path="/app/data",
             docker_socket="rw",
+            auto_update=False,
             vpn_capable=False,
         ),
         Service(
@@ -346,6 +352,7 @@ SERVICES: Dict[str, Service] = {
             port=0,
             config_path="/var/lib/beszel-agent",
             docker_socket="ro",
+            auto_update=False,
             network_mode="host",
             vpn_capable=False,
             env=(
@@ -386,6 +393,7 @@ SERVICES: Dict[str, Service] = {
             port=0,
             config_path="",
             docker_socket="rw",
+            auto_update=False,
             network_mode="none",
             vpn_capable=False,
             autoheal=False,
@@ -403,6 +411,7 @@ SERVICES: Dict[str, Service] = {
             port=0,
             config_path="",
             docker_socket="rw",
+            auto_update=False,
             vpn_capable=False,
             env=(
                 ("WATCHTOWER_LABEL_ENABLE", "true"),
@@ -627,8 +636,8 @@ PACKAGES: Dict[str, Package] = {
         Package(
             "watchtower",
             "Watchtower",
-            "Aktualisiert die Container nachts selbst, außer AudioARR, Filmarr und gluetun "
-            "(bekommt den Docker-Zugang)",
+            "Aktualisiert die Container nachts selbst, außer AudioARR, Filmarr, gluetun und "
+            "denen mit Docker-Zugang (es bekommt ihn auch)",
             ("watchtower",),
             kind="extra",
         ),

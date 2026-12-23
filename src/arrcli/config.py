@@ -8,7 +8,7 @@ import os
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from arrcli import envfile
 from arrcli.catalog import CADDY, DEFAULT_TUNNEL, GLUETUN, NEWT, SERVICES, Selection
@@ -182,6 +182,26 @@ class State:
         return [n for n in installed if n in self.proxy_services and SERVICES[n].published_port]
 
 
+def owner_of(env: Dict[str, str]) -> Tuple[int, int]:
+    """The user the services run as, from ``.env``."""
+    for key in ("PUID", "PGID"):
+        if not env.get(key, "").isdigit():
+            raise UserError(
+                f"In .env fehlt {key} (eine Zahl: die Benutzer- oder Gruppen-ID, der die Dateien "
+                f"gehören). Eintragen: arr config set {key} 1000"
+            )
+    return int(env["PUID"]), int(env["PGID"])
+
+
+def config_folders(name: str, config_root: Path) -> List[Path]:
+    """The folders below ``CONFIG_ROOT`` that this service gets."""
+    svc = SERVICES[name]
+    found = [config_root / (svc.config_host or name)] if svc.config_path else []
+    if name == "audiobookshelf":
+        found.append(config_root / "audiobookshelf" / "metadata")
+    return found
+
+
 class Home:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -309,7 +329,8 @@ class Home:
 
     def save_env(self, values: Dict[str, str]) -> None:
         self.path.mkdir(parents=True, exist_ok=True)
-        envfile.write(self.env_file, envfile.render(values, ENV_SECTIONS))
+        before = envfile.read_raw(self.env_file)
+        envfile.write(self.env_file, envfile.render(values, ENV_SECTIONS, before))
 
     # --- secrets arr created itself --------------------------------------------------------
 

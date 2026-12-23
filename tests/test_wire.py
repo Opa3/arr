@@ -331,7 +331,7 @@ def test_audiobookshelf_without_a_token_is_explained(
 ) -> None:
     options = _options(config_root, apps, installed=["audioarr", "audiobookshelf"])
     report = _run(options, Store(), apps)
-    assert any("Token fehlt" in t for t in _levels(report, "skip"))
+    assert any("API-Schlüssel fehlt" in t for t in _levels(report, "skip"))
 
 
 # --- addresses ---------------------------------------------------------------------------------
