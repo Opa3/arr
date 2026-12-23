@@ -4,6 +4,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+## [0.4.0] - 2026-12-23
+
+Neue Installationen starten mit AudioARR 0.16.0 und Filmarr 0.7.0.
+
 ### Neu
 
 - **Anmeldungen für die Verwaltungswerkzeuge**: Radarr, Sonarr, Prowlarr, Bazarr und SABnzbd ließen

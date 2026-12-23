@@ -48,6 +48,15 @@ def test_a_service_says_whether_it_is_set_up(name: str, path: str, key: str, don
         assert real_is_set_up(name, server.url) is done
 
 
+@pytest.mark.parametrize("done", [True, False])
+def test_jellyfin_while_it_starts_writes_the_name_differently(done: bool) -> None:
+    """Seen with 12.4: for a moment another server answers, with a small first letter. A fresh
+    Jellyfin counted as set up then, and its public name opened for the first visitor."""
+    answer = {"version": "12.4.0", "startupWizardCompleted": done}
+    with RouteServer({("GET", "/System/Info/Public"): lambda _b: (200, answer, {})}) as server:
+        assert real_is_set_up("jellyfin", server.url) is done
+
+
 @pytest.mark.parametrize(
     "status, answer, expected",
     [

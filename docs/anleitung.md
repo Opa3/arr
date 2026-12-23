@@ -1111,7 +1111,7 @@ sichern, dann stellen:
 
 ```bash
 arr backup /srv/backups
-arr update --audioarr 0.15.0 --filmarr 0.6.0
+arr update --audioarr 0.16.0 --filmarr 0.7.0
 ```
 
 `arr backup` stoppt, was läuft, auch deine eigenen Dienste (damit die Datenbanken ruhig sind), packt
