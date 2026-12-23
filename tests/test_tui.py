@@ -1226,6 +1226,36 @@ def test_d_shows_the_proxy_and_hands_over_to_arr_proxy(
     assert actions == ["setup"] and screen.outside_runs == 1
 
 
+# --- backup, move, restore (key b) ---------------------------------------------------------------
+
+
+def test_b_packs_and_brings_back(installed: Context, monkeypatch: pytest.MonkeyPatch) -> None:
+    done: List[str] = []
+
+    def backup(ctx: Context, a) -> int:
+        done.append(f"backup {a.destination} move={a.move} hot={a.hot}")
+        return 0
+
+    def restore(ctx: Context, a) -> int:
+        done.append(f"restore {a.file} dry={a.dry_run} home={a.home} nas={a.nas}")
+        return 0
+
+    monkeypatch.setattr(tui.backupcli, "cmd_backup", backup)
+    monkeypatch.setattr(tui.backupcli, "cmd_restore", restore)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    app, screen = make(installed, ["ENTER", "2", "3", "ESC"])
+    app.draw()
+    assert "b Sichern" in screen.text()
+    for _ in range(4):
+        app.handle("b")
+    assert done == [
+        "backup None move=False hot=False",
+        "backup None move=True hot=False",
+        "restore None dry=False home=None nas=None",
+    ]
+    assert screen.outside_runs == 3
+
+
 # --- the NAS (key n) ----------------------------------------------------------------------------
 
 

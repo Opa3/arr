@@ -225,3 +225,57 @@ def test_containers_are_known_by_their_service(tmp_path: Path, shell: Shell) -> 
     assert live["whoami"].state == "running" and live["whoami"].container == "arr-whoami-1"
     assert live["radarr"].container == ""
     assert '{{.Label "com.docker.compose.service"}}|' in shell.commands[0][-1]
+
+
+# --- backup and restore ---------------------------------------------------------------------------
+
+
+def test_what_own_services_mount(tmp_path: Path, shell: Shell) -> None:
+    shell.answer = json.dumps({
+        "services": {
+            "whoami": {"volumes": [
+                {"type": "bind", "source": "/srv/whoami", "target": "/data"},
+                {"type": "volume", "source": "data", "target": "/more"},
+                {"type": "volume", "target": "/unnamed"},
+                {"type": "tmpfs", "target": "/tmp"},
+            ]},
+            "radarr": {"volumes": [{"type": "bind", "source": "/x", "target": "/config"}]},
+        },
+        "volumes": {"data": {"name": "arr_data"}},
+    })  # fmt: skip
+    docker = installed(tmp_path, ["movies"])
+    assert docker.mounts(["whoami", "nobody"]) == [("bind", "/srv/whoami"), ("volume", "arr_data")]
+    shell.answer = "broken"
+    assert docker.mounts(["whoami"]) == []
+
+
+def test_down_works_with_broken_files_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restoring a backup is what one does with them: compose then goes by the project name."""
+    commands: List[List[str]] = []
+    codes = {"-f": 1, "--project-name": 0}
+
+    def run(command: List[str], **kwargs: Any) -> Any:
+        commands.append(command)
+        code = codes["--project-name" if "--project-name" in command else "-f"]
+        return type("Done", (), {"returncode": code, "stdout": "", "stderr": "yaml: line 1"})()
+
+    docker = installed(tmp_path, ["movies"])
+    monkeypatch.setattr("arrcli.docker.subprocess.run", run)
+    docker.down()
+    assert commands[-1] == ["docker", "compose", "--project-name", "arr", "down"]
+    codes["--project-name"] = 1
+    with pytest.raises(UserError):
+        docker.down()
+
+
+def test_the_addresses_in_docker_networks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    docker = installed(tmp_path, ["movies"])
+    answers = {"ls": "aaa\nbbb\n", "inspect": "172.17.0.1 \n172.29.60.1 fd00::1 \n"}
+    monkeypatch.setattr(Docker, "_read", staticmethod(lambda command: answers[command[2]]))
+    assert docker.gateways() == ["172.17.0.1", "172.29.60.1", "fd00::1"]
+
+    def silent(command: List[str]) -> str:
+        raise UserError("Docker antwortet nicht")
+
+    monkeypatch.setattr(Docker, "_read", staticmethod(silent))
+    assert docker.gateways() == []

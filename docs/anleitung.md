@@ -56,7 +56,8 @@ curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash
 
 `get.sh` holt `arr` nach `/opt/arr-cli` (ein zweites Mal aufgerufen: aktualisiert es), richtet den
 Befehl `arr` ein und startet `arr install`. Alles hinter `bash -s --` geht an `arr install`, zum
-Beispiel `… | sudo bash -s -- --packages audiobooks,movies -y`.
+Beispiel `… | sudo bash -s -- --packages audiobooks,movies -y`. Eine Installation von einem anderen
+Server hierher holen: `--restore DATEI`, siehe [Umziehen](#auf-einen-neuen-server-umziehen).
 
 **Erst lesen, dann ausführen** (ein Skript aus dem Netz mit `sudo` zu starten, ist immer ein
 Vertrauensvorschuss): das Repository holen, `get.sh` und `install.sh` ansehen, dann starten:
@@ -426,7 +427,8 @@ alle.
 | `arr connect [Dienst …] [--in Dienst] [--list]` | die Dienste ineinander und in AudioARR und Filmarr eintragen: alles, einzelne oder X nur in Y; `--list` zeigt Stand und Adressen, siehe [verbinden.md](verbinden.md) |
 | `arr credentials [--show-keys]` | die Zugänge, die `arr` angelegt hat |
 | `arr urls`, `arr services`, `arr packages` | Listen |
-| `arr backup ORDNER` | alles unter `/opt/arr` als `.tar.gz` sichern |
+| `arr backup ORDNER [--hot] [--move]` | alles, was `arr` und die Dienste eingestellt haben, als `.tar.gz` sichern; `--move` für den Umzug: danach bleibt hier alles gestoppt |
+| `arr restore DATEI` | eine Sicherung zurückspielen, hier oder auf einem neuen Server, siehe [Umziehen](#auf-einen-neuen-server-umziehen) |
 | `arr check-vpn` | wie `arr vpn check` |
 | `arr destroy [Dienst …]` | Container und Netz entfernen; Einstellungen und Medien bleiben |
 | `arr self-update` | `arr` selbst aktualisieren (`git pull`) |
@@ -450,7 +452,7 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
  ○ SABnzbd         gestoppt              –          –            http://192.168.1.20:8080
 
  Jellyfin: Filme und Serien ansehen
- ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   n NAS   d Domain und Proxy   a Alle   q Ende
+ ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   n NAS   d Domain und Proxy   b Sichern   a Alle   q Ende
 ```
 
 - **CPU** ist, wie bei `docker stats`, Prozent **eines** Kerns: ein Container, der vier Kerne
@@ -488,6 +490,10 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
   (`arr proxy setup`: Caddy, ein Proxy unter seiner IP-Adresse, nur Newt oder keiner), siehe
   [Domain und Reverse Proxy](#6-domain-und-reverse-proxy). Auch dafür wechselt sie kurz ins normale
   Terminal.
+- `b` ist **Sichern und Umzug**: jetzt sichern, für einen neuen Server einpacken oder eine Sicherung
+  zurückspielen (`arr backup`, `arr restore`), siehe [Aktualisieren und
+  Sichern](#10-aktualisieren-und-sichern). `arr` fragt im normalen Terminal nach dem Ordner oder der
+  Datei.
 - `p` zeigt die **Pakete**, auch Filme und Serien in 4K. Mit der **Leertaste** wählst du ein Paket
   an oder ab (`[x]` heißt: soll installiert sein; was sich ändert, steht dahinter: *kommt dazu*,
   *wird entfernt*), mit **Enter** übernimmst du alles auf einmal, `q` verwirft die Auswahl. Ein
@@ -1123,17 +1129,82 @@ in `.env`), kommen sie mit hinein, im Archiv unter `arr-config/`. Die Medien sic
 Laufwerk Dateirechte kennt. Eine SMB-Freigabe kennt sie nicht: dort liest die Datei, wer auf die
 Freigabe kommt. `arr` sagt es dann; besser an einen anderen Ort sichern.
 
-**Zurückspielen.** Auf einem neuen Server zuerst Docker und den Befehl `arr` holen, ohne etwas
-einzurichten: `curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash -s -- --no-install`.
-Auf dem alten vorher `arr destroy` (entfernt nur die Container). Dann:
+**Zurückspielen** auf demselben Server, zum Beispiel nach einem Update, das schiefging:
 
 ```bash
-sudo tar -xzpf /srv/backups/arr-backup-2026-01-31-040000.tar.gz --numeric-owner -C /opt
-sudo arr config apply
+sudo arr restore /srv/backups/arr-backup-2026-01-31-040000.tar.gz
 ```
 
-Das legt `/opt/arr` wieder hin, legt fehlende Medienordner an und startet alles. Gibt es im Archiv
-`arr-config/`, gehört dessen Inhalt vorher in den Ordner, der in `.env` als `CONFIG_ROOT` steht.
+`arr` zeigt, was in der Sicherung ist und wohin es kommt, und fragt. Dann packt es sie daneben aus,
+stoppt die Dienste, tauscht beides aus und startet wieder. Geht dabei etwas schief, liegt der alte
+Stand wieder da und läuft. Was vorher da war, bleibt auch sonst liegen (`/opt/arr/.arr-before-…`),
+bis du es löschst; den Befehl dafür nennt `arr` am Ende. Was zu diesem Server gehört, bleibt, wie es
+ist: Medienordner, NAS, Benutzer und der Ordner mit den Einstellungen. `--dry-run` zeigt nur, was
+geschähe, `--no-start` lässt alles gestoppt.
+
+### Auf einen neuen Server umziehen
+
+Ein Befehl auf dem alten Server packt alles ein, einer auf dem neuen stellt es wieder her: dieselben
+Dienste mit ihren Einstellungen, Benutzern, API-Keys, laufenden Torrents, deinen eigenen Diensten aus
+`compose.custom.yaml` und den Zugangsdaten des NAS.
+
+**1. Auf dem alten Server:**
+
+```bash
+sudo arr backup /home/alex --move
+```
+
+Mit `--move` bleiben die Dienste danach gestoppt, auch nach einem Neustart. Das ist wichtig: liefen
+beide Server zugleich, kämen sich dieselben Torrents, der VPN-Zugang und der Tunnel von Pangolin in die
+Quere. Am Ende stehen die Befehle für den neuen Server zum Kopieren da. (Doch hier bleiben:
+`arr start`.)
+
+**2. Die Medien** sind nicht in der Sicherung. Drei Wege:
+
+- Sie liegen auf einem **NAS**: `arr` bindet es auf dem neuen Server genauso ein. Bei NFS vorher am NAS
+  die Adresse des neuen Servers zulassen.
+- Die **Festplatte** zieht mit um: am selben Ort einhängen wie vorher (oder den neuen Ort mit
+  `--media-dir` nennen).
+- **Kopieren**, auf dem neuen Server: `sudo rsync -aH --numeric-ids --info=progress2
+  alex@192.168.1.20:/srv/media/ /srv/media/`. Das `-H` erhält die Hardlinks: ohne es lägen Downloads und
+  Bibliothek doppelt auf der Platte. Das dauert; man kann es vorher schon einmal laufen lassen, während
+  der alte Server noch läuft, und nach `--move` noch einmal für den Rest.
+
+**3. Auf dem neuen Server** (Docker und `arr` kommen dabei mit):
+
+```bash
+scp alex@192.168.1.20:/home/alex/arr-backup-2026-01-31-040000.tar.gz .
+curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash -s -- --restore arr-backup-2026-01-31-040000.tar.gz
+```
+
+Ist `arr` dort schon da: `sudo arr restore DATEI`. Es zeigt, was es wohin legt, bindet das NAS ein,
+packt aus, lädt die Images und startet. Ein paar Dinge kannst du ändern:
+
+| Option | Bedeutung |
+|---|---|
+| `--home ORDNER` | ein anderer Ordner für `arr` (Vorgabe: derselbe wie vorher, sonst wird gefragt) |
+| `--media-dir ORDNER` | die Medien liegen hier woanders |
+| `--config-dir ORDNER` | die Einstellungen der Dienste woanders ablegen, zum Beispiel auf einer SSD |
+| `--nas ADRESSE` | ein anderes NAS einbinden, mit denselben Optionen wie bei [`arr install`](#die-medien-liegen-auf-einem-nas) |
+| `--user NAME` | die Dateien einem anderen Benutzer geben (Vorgabe: dieselbe Benutzer-ID) |
+| `--dry-run` | nur zeigen, was es täte |
+| `--no-start` | nur auspacken |
+
+**Fehlen die Medien noch, startet `arr` nichts.** Radarr, Jellyfin und die anderen hielten in einem
+leeren Ordner alles für gelöscht. Nach dem Kopieren: `sudo arr start`.
+
+**4. Was außerhalb von `arr` liegt**, nennt `restore` am Ende: DNS und Portfreigaben, die Zieladresse in
+einem eigenen Proxy, das System im Hub von Beszel, und jede Einstellung der Dienste, in der noch die
+Adresse des alten Servers steht. Pangolin braucht nichts: Newt meldet sich vom neuen Server. Nicht
+dabei ist, was deine eigenen Dienste außerhalb von `/opt/arr` ablegen (andere Ordner, Docker-Volumes);
+`arr backup` zählt es auf. Auf MyAnonamouse kann die Sitzung an der Adresse hängen: läuft Mousehole
+ohne VPN, gilt der Cookie auf dem neuen Anschluss vielleicht nicht mehr.
+
+Läuft alles, auf dem alten Server `arr destroy` (entfernt nur die Container), und die Sicherung
+löschen: sie enthält alle Passwörter.
+
+**Ältere Sicherungen** (`arr` bis 0.4.0) spielt `arr restore` genauso ein. Es fehlt ihnen, wie das NAS
+eingebunden war: bei SMB fragt `arr` nach Benutzer und Passwort.
 
 **arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`), oder mit `get.sh` noch einmal. Die neue Version schreibt
 `compose.yaml` beim nächsten Lauf neu; deine `.env` und `compose.custom.yaml` bleiben.
@@ -1204,7 +1275,9 @@ YAMS und sichert vorher beides.
 | `arr nas check`: „Schreiben klappt nicht“ | am NAS darf `PUID:PGID` nicht schreiben. NFS: Rechte der Freigabe und Besitzer des Ordners (und „root squash“, `arr` legt die Ordner dann als `PUID:PGID` an). SMB: der Benutzer in den Zugangsdaten braucht Schreibrecht auf die Freigabe. |
 | `arr nas check`: „Hardlinks gehen hier nicht“ | bei SMB normal. Importe kopieren dann; die Dateien liegen doppelt, bis die Downloads nicht mehr geseedet werden. NFS wäre die Lösung. |
 | Eingebunden, aber in Jellyfin ist die Bibliothek leer | die Container haben den Ordner gesehen, bevor das NAS dort eingebunden war: `arr restart`. |
-| Nichts geht, weil `.env` kaputt ist | `arr config regenerate` meldet, was fehlt. Eine Sicherung davon liegt in jeder `arr backup`-Datei. |
+| Nichts geht, weil `.env` kaputt ist | `arr config regenerate` meldet, was fehlt. Eine Sicherung davon liegt in jeder `arr backup`-Datei; `sudo arr restore DATEI` spielt alles zurück, auch über eine kaputte Installation. |
+| `arr restore` meldet „keine vollständige Sicherung“ | die Datei wurde beim Kopieren abgeschnitten. `ls -l` muss auf beiden Servern dieselbe Größe zeigen; noch einmal kopieren. Ausgepackt ist dann noch nichts. |
+| Nach dem Umzug ist alles da, aber es startet nicht: „Die Medien sind noch nicht da“ | der Medienordner ist leer oder am falschen Ort. Festplatte einhängen oder kopieren, dann `sudo arr start`. |
 
 Hilft das nicht: `arr logs <Dienst>` und `arr status` zeigen mehr, und die Ausgabe von
 `docker compose -f /opt/arr/compose.yaml config` zeigt, was Docker daraus macht.

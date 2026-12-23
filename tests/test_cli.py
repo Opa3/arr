@@ -42,6 +42,7 @@ class Calls:
         self.set_up: Dict[str, bool] = {}  # Jellyfin, … : has it had its first setup?
         self.forwarded_port = ""
         self.own_in_tunnel: List[str] = []  # services of compose.custom.yaml in gluetun's network
+        self.mounts: List[Tuple[str, str]] = []  # what the services of compose.custom.yaml mount
 
     def running_now(self, home: Home) -> List[str]:
         return self.running if self.running is not None else home.load_state().services()
@@ -74,6 +75,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
         "ps_text",
         lambda self: "".join(f"{n}|{s}||arr-{n}-1\n" for n, (s, _) in seen.states.items()),
     )
+    monkeypatch.setattr(Docker, "mounts", lambda self, names: seen.mounts)
     monkeypatch.setattr(Docker, "pull_denied", lambda self, image: False)
     monkeypatch.setattr(Docker, "container_state", lambda self, name: seen.states.get(name))
     monkeypatch.setattr(Docker, "container_env", lambda self, name: seen.envs.get(name, {}))
@@ -601,6 +603,8 @@ def test_backup_is_private_and_skips_caches(installed: Path, tmp_path: Path, cal
     cache = installed / "config" / "jellyfin" / "cache"
     cache.mkdir(parents=True)
     (cache / "big.bin").write_text("x")
+    (cache.parent / "log").mkdir()
+    (cache.parent / "logging.json").write_text("{}")
     target = tmp_path / "backups"
     target.mkdir()
     assert run(installed, "backup", str(target)) == 0
@@ -609,7 +613,7 @@ def test_backup_is_private_and_skips_caches(installed: Path, tmp_path: Path, cal
     with tarfile.open(archive) as tar:
         names = tar.getnames()
     assert "arr/.env" in names and "arr/arr.json" in names
-    assert not any("jellyfin/cache" in n for n in names)
+    assert [n for n in names if "jellyfin/" in n] == ["arr/config/jellyfin/logging.json"]
     # Stopped before, started after.
     assert calls.compose[0] == ("stop",) and calls.compose[-1][0] == "start"
 
