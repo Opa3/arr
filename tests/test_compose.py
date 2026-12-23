@@ -32,6 +32,9 @@ BASE_ENV = {
     "MEDIA_ROOT": "/srv/media",
     "CONFIG_ROOT": "/opt/arr/config",
     "ARR_SUBNET": "172.29.60.0/24",
+    "ARR_CADDY_IP": "172.29.60.254",
+    "ARR_NEWT_SUBNET": "172.29.61.0/24",
+    "ARR_NEWT_IP": "172.29.61.254",
     "AUDIOARR_VERSION": "0.15.0",
     "FILMARR_VERSION": "0.6.0",
     "MOUSEHOLE_ALLOWED_HOSTS": "localhost,192.168.1.10",
@@ -392,11 +395,14 @@ def test_every_service_is_covered_by_some_combination() -> None:
 def test_newt_lives_in_its_own_network_and_nothing_else() -> None:
     text = compose.render(_state(["audiobooks", "audioarr", "newt"], newt_services=["audioarr"]))
     block = _block(text, "newt")
-    assert "arr_edge" in block and "arr_network" not in block
+    assert "arr_newt" in block and "arr_network" not in block
     assert "ports:" not in block and "network_mode" not in block
     assert "docker.sock" not in block and "volumes:" not in block
     assert "- ALL" in block and "no-new-privileges:true" in block
-    assert '\n  arr_edge:\n    name: "arr_edge"' in text
+    assert '\n  arr_newt:\n    name: "arr_newt"' in text
+    # A fixed address, so that the apps can believe this container and no other.
+    assert 'arr_newt:\n        ipv4_address: "${ARR_NEWT_IP:?' in block
+    assert "${ARR_NEWT_SUBNET:?" in text
 
 
 def test_newt_secret_and_login_come_from_the_env_file() -> None:
@@ -414,26 +420,26 @@ def test_only_the_services_newt_may_reach_join_its_network() -> None:
     text = compose.render(state)
     assert state.newt_reach() == ["audioarr", "jellyfin"]
     for name in ("audioarr", "jellyfin"):
-        assert "- arr_edge" in _block(text, name), name
+        assert "- arr_newt" in _block(text, name), name
     for name in ("radarr", "audiobookshelf", "qbittorrent", "prowlarr", "bazarr"):
-        assert "arr_edge" not in _block(text, name), name
-    assert text.count("- arr_edge") == 3  # the two, and Newt
+        assert "arr_newt" not in _block(text, name), name
+    assert text.count("- arr_newt") == 2
 
 
 def test_without_newt_there_is_no_edge_network_even_if_a_list_is_left_over() -> None:
     text = compose.render(_state(["audiobooks", "audioarr"], newt_services=["audioarr"]))
-    assert "arr_edge" not in text
+    assert "arr_newt" not in text
 
 
 def test_a_service_in_the_tunnel_that_newt_may_reach_takes_gluetun_into_the_edge() -> None:
     state = _state(["audiobooks", "audioarr", "vpn", "newt"], newt_services=["audioarr"])
     assert not state.edge_through_gluetun()
-    assert "arr_edge" not in _block(compose.render(state), "gluetun")
+    assert "arr_newt" not in _block(compose.render(state), "gluetun")
     state = _state(["audiobooks", "vpn", "newt"], newt_services=["qbittorrent"])
     assert state.edge_through_gluetun()
     text = compose.render(state)
-    assert "- arr_edge" in _block(text, "gluetun")
-    assert "arr_edge" not in _block(
+    assert "- arr_newt" in _block(text, "gluetun")
+    assert "arr_newt" not in _block(
         text, "qbittorrent"
     )  # in the tunnel it has no network of its own
 

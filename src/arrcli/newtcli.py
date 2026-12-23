@@ -31,7 +31,7 @@ def _apply(
     ctx: Context, state: State, env: Dict[str, str], stop_first: List[str], no_apply: bool
 ) -> None:
     """Write the files again and let Docker pick up the change: a service whose networks changed
-    is created again by ``up``. ``stop_first``: gluetun joining or leaving ``arr_edge`` cuts the
+    is created again by ``up``. ``stop_first``: gluetun joining or leaving ``arr_newt`` cuts the
     services in its tunnel off, so they stop before and are created again."""
     c = ctx.console
     env = prepare.default_env(
@@ -71,6 +71,11 @@ def status(ctx: Context, a: argparse.Namespace) -> int:
     rest = newt.not_reached(state)
     if rest:
         c.dim(f"Nicht erreichbar für Newt (arr newt allow NAME): {', '.join(rest)}")
+    if state.proxy == "none":
+        c.say(
+            "Die Apps glauben Newt noch nicht, wer der Besucher ist. Ist Newt der einzige Weg "
+            "von außen: arr proxy set --mode newt"
+        )
     for text in newt.warnings(state):
         c.warn(text)
     for text in newt.hints(state):

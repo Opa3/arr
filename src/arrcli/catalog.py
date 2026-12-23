@@ -24,9 +24,14 @@ CADDY = "caddy"
 # The Pangolin connector (the package ``newt``) and the network it lives in: it sees the services
 # that were let into that network and nothing else; see ``newt.py``.
 NEWT = "newt"
-EDGE_NETWORK = "arr_edge"
+EDGE_NETWORK = "arr_newt"
+"""Sorts after ``arr_network`` on purpose: of the networks of a container Docker takes the first
+by name as its way out, and that is also where visitors of a published port come in."""
 DOCKER_SOCKET = "/var/run/docker.sock"
 """Where the Docker socket is on the host (and inside the containers that get it)."""
+TRUSTED_PROXY = ("FORWARDED_ALLOW_IPS", "${ARR_PROXY_TRUSTED:-127.0.0.1}")
+"""AudioARR and Filmarr believe only these addresses when they say who the visitor is and that they
+came over https (``X-Forwarded-For``, ``X-Forwarded-Proto``); see ``proxy.trusted``."""
 
 
 @dataclass(frozen=True)
@@ -128,6 +133,7 @@ SERVICES: Dict[str, Service] = {
             "ghcr.io/opa3/audioarr:${AUDIOARR_VERSION}",
             port=8585,
             media=True,
+            env=(TRUSTED_PROXY,),
             public=True,
             auto_update=False,
         ),
@@ -137,6 +143,7 @@ SERVICES: Dict[str, Service] = {
             "Schaltzentrale für Filme und Serien vor Radarr, Sonarr, Seerr und Jellyfin",
             "ghcr.io/opa3/filmarr:${FILMARR_VERSION}",
             port=8586,
+            env=(TRUSTED_PROXY,),
             public=True,
             auto_update=False,
         ),

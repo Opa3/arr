@@ -37,10 +37,14 @@ ENV_SECTIONS = [
     ("Web search for AudioARR", ["SEARXNG_SECRET"]),
     ("MyAnonamouse (Mousehole): addresses it answers to, login of its web page", [
         "MOUSEHOLE_ALLOWED_HOSTS", "MOUSEHOLE_AUTH_PASSWORD"]),
-    ("Domain and reverse proxy (arr proxy): base name, certificates, e-mail for Let's Encrypt", [
-        "ARR_DOMAIN", "ARR_PROXY_TLS", "ARR_PROXY_EMAIL"]),
-    ("Pangolin (Newt): address of your Pangolin, ID and secret of the site (arr newt)", [
-        "PANGOLIN_ENDPOINT", "NEWT_ID", "NEWT_SECRET"]),
+    ("Domain and reverse proxy (arr proxy): base name, certificates, e-mail for Let's Encrypt, "
+     "address of a proxy of your own", [
+        "ARR_DOMAIN", "ARR_PROXY_TLS", "ARR_PROXY_EMAIL", "ARR_PROXY_IP"]),
+    ("Pangolin (Newt): address of your Pangolin, ID and secret of the site, network of Newt "
+     "(arr newt)", [
+        "PANGOLIN_ENDPOINT", "NEWT_ID", "NEWT_SECRET", "ARR_NEWT_SUBNET"]),
+    ("Worked out by arr on every run, do not edit: whom the apps believe, fixed addresses", [
+        "ARR_PROXY_TRUSTED", "ARR_CADDY_IP", "ARR_NEWT_IP"]),
     ("Beszel agent: public key of the hub, and if the agent calls the hub its address, token", [
         "BESZEL_KEY", "BESZEL_HUB_URL", "BESZEL_TOKEN"]),
     ("Homarr: key that protects the logins it stores", ["HOMARR_SECRET_KEY"]),
@@ -84,6 +88,9 @@ class State:
     proxy_external: bool = False
     """The person runs a reverse proxy of their own; arr only says what to enter there. (With
     Caddy from arr this stays False: the package ``proxy`` says it.)"""
+    proxy_newt: bool = False
+    """Visitors come through Newt (Pangolin) and nothing else: the apps believe only its
+    container."""
     proxy_services: List[str] = field(default_factory=list)
     """Services that are offered under their own name (``<service>.<domain>``)."""
     proxy_hosts: Dict[str, str] = field(default_factory=dict)
@@ -93,7 +100,7 @@ class State:
     ``source`` and ``mount``, never a login. While it is set, arr starts no container unless
     ``mount`` is really mounted (they would write into an empty local folder)."""
     newt_services: List[str] = field(default_factory=list)
-    """Services that Newt may reach: they join the network ``arr_edge``, Newt is in nothing
+    """Services that Newt may reach: they join the network ``arr_newt``, Newt is in nothing
     else."""
 
     def selection(self) -> Selection:
@@ -145,21 +152,28 @@ class State:
         return [n for n in self.services() if n in self.newt_services and SERVICES[n].port]
 
     def edge_through_gluetun(self) -> bool:
-        """A service that Newt may reach runs in the tunnel: gluetun has to join ``arr_edge``,
+        """A service that Newt may reach runs in the tunnel: gluetun has to join ``arr_newt``,
         and with it Newt reaches everything else in the tunnel too (one address for all)."""
         return bool(set(self.newt_reach()) & set(self.tunnelled()))
 
     @property
     def proxy(self) -> str:
-        """``caddy`` (arr runs it), ``external`` (the person's own proxy) or ``none``."""
+        """``caddy`` (arr runs it), ``external`` (the person's own proxy), ``newt`` (only
+        Pangolin's Newt) or ``none``."""
         if CADDY in self.services():
             return "caddy"
-        return "external" if self.proxy_external else "none"
+        if self.proxy_external:
+            return "external"
+        return "newt" if self.proxy_newt and self.newt else "none"
 
     def exposed(self) -> List[str]:
-        """The installed services that are offered under their own name (none without a proxy)."""
+        """The installed services that are offered under their own name (none without a proxy).
+        Behind Newt these are the ones it may reach: ``arr newt allow`` decides, not a second
+        list."""
         if self.proxy == "none":
             return []
+        if self.proxy == "newt":
+            return self.newt_reach()
         installed = self.services()
         return [n for n in installed if n in self.proxy_services and SERVICES[n].port]
 

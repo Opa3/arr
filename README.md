@@ -67,8 +67,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 - `arr vpn status | check | start | stop | restart | logs | config | set | add | remove | providers`:
   das VPN betreiben, die aktuelle Einstellung von gluetun sehen und wählen, welche Dienste durch das
   VPN laufen (`arr vpn add radarr`, `arr vpn set --services all`)
-- `arr proxy status | set | add | remove | snippet | check`: Domain und Reverse Proxy (Caddy von
-  `arr` oder dein eigener)
+- `arr proxy status | setup | set | add | remove | snippet | check`: Domain und Reverse Proxy (Caddy
+  von `arr`, dein eigener unter seiner IP-Adresse oder nur Newt)
 - `arr nas setup | status | check | mount | remove`: ein NAS (NFS oder SMB) als Medienordner
   einbinden, mit einem Assistenten; `arr install` fragt es auch
 - `arr config list | get | set | unset | apply`: alle Einstellungen und Geheimnisse an einem Ort

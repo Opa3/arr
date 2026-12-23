@@ -7,7 +7,7 @@ import sys
 from typing import List, Optional
 
 from arrcli import commands as cmd
-from arrcli import custom, nascli, newtcli, proxycli, tui, vpn
+from arrcli import custom, nascli, newtcli, proxy, proxycli, tui, vpn
 from arrcli.catalog import all_settings
 from arrcli.config import Home
 from arrcli.context import Context
@@ -25,7 +25,8 @@ Beispiele:
   arr connect [--list] [Dienst …] [--in Dienst]   Dienste verbinden (alle, ein Dienst, X in Y)
   arr connect --config-root /opt/yams/config     vorhandenes YAMS verbinden
   arr vpn [status|check|start|stop|logs|config|set|add|remove]   das VPN (gluetun) betreiben
-  arr proxy [status|set|add|remove|snippet|check]     Domain und Reverse Proxy (Caddy oder eigener)
+  arr proxy [status|setup|set|add|remove|snippet|check]
+                                      Domain und Reverse Proxy (Caddy, nur Newt, eigener unter IP)
   arr nas [setup|status|check|mount|remove]    ein NAS (NFS oder SMB) als Medienordner einbinden
   arr newt [status|allow|deny]        Pangolin: was Newt erreichen darf
   arr config [list|get|set|unset|apply]    Einstellungen und Geheimnisse (.env) verwalten
@@ -102,9 +103,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--proxy",
-        choices=["none", "caddy", "external"],
-        help="Reverse Proxy: caddy (von arr), external (ein eigener) oder none (Vorgabe mit "
-        "--domain: caddy)",
+        choices=proxy.MODES,
+        help="Reverse Proxy: caddy (von arr), newt (nur Pangolins Newt), external (ein eigener) "
+        "oder none (Vorgabe: newt, wenn Newt dabei ist, sonst mit --domain caddy)",
+    )
+    p.add_argument(
+        "--proxy-ip",
+        metavar="ADRESSE",
+        help="IP-Adresse des eigenen Proxys (127.0.0.1: auf diesem Server); nur ihm glauben "
+        "AudioARR und Filmarr, wer der Besucher ist",
     )
     p.add_argument(
         "--proxy-tls",
@@ -208,7 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add(
         "proxy",
         proxycli.cmd_proxy,
-        "Domain und Reverse Proxy: status, set, add, remove, snippet, check",
+        "Domain und Reverse Proxy: status, setup, set, add, remove, snippet, check",
     )
     p.add_argument(
         "action",
@@ -216,12 +223,17 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="Aktion",
         nargs="?",
         default="status",
-        help="status (Vorgabe) | set | add DIENST | remove DIENST | snippet [nginx|caddy] | check",
+        help="status (Vorgabe) | setup (fragt) | set | add DIENST | remove DIENST | "
+        "snippet [nginx|caddy] | check",
     )
     p.add_argument("names", nargs="*", metavar="Dienst")
     p.add_argument("--domain", help="bei set: die Domain (arr bildet jellyfin.<Domain> usw.)")
+    p.add_argument("--mode", choices=proxy.MODES, help="bei set: wer der Proxy ist")
     p.add_argument(
-        "--mode", choices=["none", "caddy", "external"], help="bei set: wer der Proxy ist"
+        "--ip",
+        metavar="ADRESSE",
+        help="bei set: IP-Adresse des eigenen Proxys, 127.0.0.1 auf diesem Server "
+        '("" zum Entfernen)',
     )
     p.add_argument(
         "--tls", choices=["auto", "internal", "off"], help="bei set: Zertifikate (nur Caddy)"
@@ -238,7 +250,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ADRESSE",
         help="bei snippet: unter dieser Adresse erreicht dein Proxy diesen Server (127.0.0.1)",
     )
-    p.add_argument("--no-apply", action="store_true", help="bei set, add, remove: nur schreiben")
+    p.add_argument(
+        "--no-apply", action="store_true", help="bei setup, set, add, remove: nur schreiben"
+    )
 
     p = add(
         "nas",

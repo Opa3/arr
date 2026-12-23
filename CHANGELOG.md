@@ -4,6 +4,33 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+### Neu
+
+- **Einstellbar, wer der Reverse Proxy ist**: Caddy von `arr`, ein eigener Proxy unter seiner
+  **IP-Adresse**, **nur Newt** (Pangolin) oder keiner. AudioARR und Filmarr glauben danach nur noch
+  diesem Proxy, wer der Besucher ist und dass er über HTTPS kam (`X-Forwarded-For`,
+  `X-Forwarded-Proto`); bisher glaubten sie keinem.
+  - Bei der Installation fragt `arr install` danach; ohne Frage `--proxy caddy|external|newt|none` und
+    `--proxy-ip 192.168.1.5` (oder `ARR_PROXY_IP`). Mit dem Paket `newt` ist Newt der Vorschlag.
+  - Danach: `arr proxy setup` (fragt), `arr proxy set --ip 192.168.1.5`, `arr proxy set --mode newt`,
+    in der Oberfläche die Taste `d`. `127.0.0.1` steht für einen Proxy auf diesem Server.
+  - Ein eigener Proxy braucht keine Domain mehr, seine Adresse reicht.
+  - `arr proxy` zeigt, wem die Apps glauben, und nennt die genaue Adresse für „Bekannte Proxys“ in
+    Jellyfin. Caddy und Newt haben dafür feste Adressen (`172.29.60.254`, `172.29.61.254`).
+
+### Geändert
+
+- Das Docker-Netz von Newt heißt `arr_newt` statt `arr_edge` und hat einen festen Adressbereich
+  (`ARR_NEWT_SUBNET`). Der Wechsel passiert beim nächsten `arr update`; das alte, leere Netz bleibt
+  liegen: `docker network rm arr_edge`. Läuft Newt schon, danach einmal `arr proxy set --mode newt`,
+  wenn AudioARR und Filmarr ihm glauben sollen. Darf Newt an einen Dienst im VPN, danach einmal
+  `arr vpn restart`.
+
+### Behoben
+
+- `arr proxy set --mode …` kommt auch damit zurecht, dass Caddy einzeln dazukam (`arr add caddy`)
+  oder einzeln entfernt wurde (`arr remove caddy`).
+
 ## [0.3.0] - 2026-12-22
 
 Neue Installationen starten mit AudioARR 0.15.0 und Filmarr 0.6.0.

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
 from arrcli import commands as cmd
-from arrcli import install, monitor, nas, nascli, prepare, vpn
+from arrcli import install, monitor, nas, nascli, prepare, proxy, proxycli, vpn
 from arrcli.catalog import DEFAULT_TUNNEL, GLUETUN, PACKAGES, SERVICES, service_titles
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -298,7 +298,7 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
 HINTS = [
     ("↑↓", "wählen"), ("Enter", "Menü"), ("s", "Start"), ("x", "Stopp"), ("r", "Neustart"),
     ("l", "Logs"), ("v", "VPN"), ("c", "Verbindungen"), ("p", "Pakete und 4K"), ("n", "NAS"),
-    ("a", "Alle"),
+    ("d", "Domain und Proxy"), ("a", "Alle"),
     ("o", "Sortieren"), ("q", "Ende"),
 ]  # fmt: skip
 
@@ -705,6 +705,8 @@ class App:
             self.connections()
         elif key == "n":
             self.menu_nas()
+        elif key == "d":
+            self.menu_proxy()
         elif self.selected:
             row = self.row()
             if key == "ENTER":
@@ -824,6 +826,26 @@ class App:
                     break
 
         self.shell_out(run)
+        self.reload()
+        self.monitor.refresh_soon()
+
+    def menu_proxy(self) -> None:
+        """Domain and reverse proxy: ``arr proxy`` in the plain terminal, where it can ask."""
+        if self.job and not self.job.done:
+            self.say(f"Es läuft noch: {self.job.label}", "bad")
+            return
+        home = self.ctx.home
+        choice = self.choose(
+            "Domain und Proxy",
+            [
+                ("status", "Ansehen"),
+                ("setup", "Einstellen: Caddy, nur Newt oder ein Proxy unter seiner IP"),
+            ],
+            f"Proxy: {proxy.title(home.load_state(), home.env())}",
+        )
+        if choice is None:
+            return
+        self.shell_out(lambda: proxycli.cmd_proxy(self.shell_ctx, proxycli.args(action=choice)))
         self.reload()
         self.monitor.refresh_soon()
 

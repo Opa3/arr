@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List
+from typing import Dict, List
 
 import pytest
 
@@ -309,3 +309,101 @@ def test_state_without_proxy_fields_loads_as_before(tmp_path: Path) -> None:
     (tmp_path / "arr.json").write_text('{"version": 2, "packages": ["audiobooks"]}')
     state = home.load_state()
     assert state.proxy == "none" and state.proxy_services == [] and state.proxy_hosts == {}
+
+
+# --- whom the apps believe -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [
+        ("192.168.1.5", "192.168.1.5"),
+        (" 192.168.1.5 , 192.168.1.6;192.168.1.5", "192.168.1.5,192.168.1.6"),
+        ("192.168.1.77/24", "192.168.1.0/24"),
+        ("192.168.1.5/32", "192.168.1.5"),
+        ("localhost", "127.0.0.1"),
+        ("127.0.1.1", "127.0.0.1"),
+        ("192.168.1.10", "127.0.0.1,192.168.1.10"),  # this server
+        ("", ""),
+    ],
+)
+def test_the_address_of_a_proxy_is_kept_in_one_form(typed: str, expected: str) -> None:
+    assert proxy.normalize_addresses(typed, own=["192.168.1.10"]) == expected
+
+
+@pytest.mark.parametrize(
+    "typed", ["*", "0.0.0.0/0", "10.0.0.0/7", "proxy.example.com", "192.168.1.5:80", "fd00::5"]
+)
+def test_neither_everyone_nor_a_name_can_be_the_proxy(typed: str) -> None:
+    with pytest.raises(UserError):
+        proxy.normalize_addresses(typed)
+
+
+@pytest.mark.parametrize("text", ["", "172.29.60.0/29", "fd00::/64", "arr"])
+def test_a_docker_network_needs_room(text: str) -> None:
+    with pytest.raises(UserError):
+        proxy.check_subnet(text)
+
+
+def _synced(state: State, **env: str) -> Dict[str, str]:
+    proxy.sync_addresses(state, env)
+    return env
+
+
+def test_exactly_the_chosen_proxy_is_believed() -> None:
+    everything = ["audiobooks", "movies", "audioarr", "filmarr", "newt"]
+    assert _synced(_state(["audiobooks", "audioarr"])) == {}
+    newt = {"ARR_NEWT_SUBNET": "172.29.61.0/24", "ARR_NEWT_IP": "172.29.61.254"}
+    assert _synced(_state(everything)) == newt  # it runs, but nobody said that it is the proxy
+    only_newt = _synced(_state(everything, proxy_newt=True))
+    assert only_newt == {**newt, "ARR_PROXY_TRUSTED": "172.29.61.254"}
+    caddy = _synced(_state([*everything, "proxy"], proxy_newt=True))
+    assert caddy["ARR_PROXY_TRUSTED"] == caddy["ARR_CADDY_IP"] == "172.29.60.254"
+    own = _state(everything, proxy_external=True)
+    assert _synced(own, ARR_PROXY_IP="192.168.1.5")["ARR_PROXY_TRUSTED"] == "192.168.1.5"
+    assert "ARR_PROXY_TRUSTED" not in _synced(own)  # its address is not known yet
+
+
+def test_a_proxy_on_this_server_is_the_gateway_for_the_containers() -> None:
+    own = _state(["audiobooks", "audioarr"], proxy_external=True)
+    env = _synced(own, ARR_PROXY_IP="127.0.0.1,192.168.1.10", ARR_SUBNET="10.9.8.0/24")
+    assert env["ARR_PROXY_TRUSTED"] == "10.9.8.1,192.168.1.10"
+
+
+def test_what_no_longer_applies_leaves_the_env() -> None:
+    env = _synced(
+        _state(["audiobooks", "audioarr"]), ARR_CADDY_IP="172.29.60.254",
+        ARR_NEWT_IP="172.29.61.254", ARR_PROXY_TRUSTED="172.29.60.254",
+    )  # fmt: skip
+    assert env == {}
+
+
+def test_the_network_of_newt_stays_clear_of_the_one_of_arr() -> None:
+    newt = _state(["movies", "newt"])
+    assert _synced(newt, ARR_SUBNET="172.29.61.0/24")["ARR_NEWT_SUBNET"] == "172.29.62.0/24"
+    moved = _synced(newt, ARR_SUBNET="172.29.60.0/22", ARR_NEWT_SUBNET="172.29.61.0/24")
+    assert moved["ARR_NEWT_SUBNET"] == "172.29.64.0/24"
+    chosen = _synced(newt, ARR_NEWT_SUBNET="10.1.2.0/24")
+    assert chosen["ARR_NEWT_IP"] == "10.1.2.254"
+    last = _synced(newt, ARR_SUBNET="172.31.255.0/24")  # the next one would be public
+    assert last["ARR_NEWT_SUBNET"] == "172.31.254.0/24"
+
+
+def test_an_own_proxy_works_without_a_domain_if_its_address_is_known() -> None:
+    own = _state(["movies"], proxy_external=True)
+    assert proxy.needs_domain(own, {}) and not proxy.needs_domain(own, {"ARR_PROXY_IP": "10.0.0.2"})
+    assert proxy.needs_domain(_caddy_state(), {"ARR_PROXY_IP": "10.0.0.2"})
+    assert not proxy.needs_domain(_state(["movies", "newt"], proxy_newt=True), {})
+
+
+def test_a_whole_network_as_the_proxy_is_risky() -> None:
+    own = _state(["movies", "filmarr"], proxy_external=True)
+    env = {"ARR_DOMAIN": "media.example.com", "ARR_PROXY_IP": "192.168.1.0/24"}
+    assert any("192.168.1.0/24" in text for text in proxy.warnings(own, env))
+    assert proxy.warnings(own, {**env, "ARR_PROXY_IP": "192.168.1.5"}) == []
+
+
+def test_only_audioarr_and_filmarr_are_told_whom_to_believe() -> None:
+    text = compose.render(_caddy_state())
+    assert text.count("FORWARDED_ALLOW_IPS") == 2
+    assert 'ipv4_address: "${ARR_CADDY_IP:?' in text

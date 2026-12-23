@@ -1194,6 +1194,27 @@ def test_starting_a_service_that_lacks_its_settings_says_what_is_missing(
     assert docker.compose_calls == []
 
 
+# --- domain and proxy (key d) -------------------------------------------------------------------
+
+
+def test_d_shows_the_proxy_and_hands_over_to_arr_proxy(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = installed.home.load_state()
+    state.proxy_external = True
+    installed.home.save_state(state)
+    installed.home.save_env({**installed.home.env(), "ARR_PROXY_IP": "192.168.1.5"})
+    actions: List[str] = []
+    monkeypatch.setattr(tui.proxycli, "cmd_proxy", lambda ctx, a: actions.append(a.action) or 0)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
+    app, screen = make(installed, ["DOWN", "ENTER"])
+    app.draw()
+    assert "d Domain und Proxy" in screen.text()
+    app.handle("d")
+    assert "Proxy: ein eigener Proxy, 192.168.1.5" in screen.text()
+    assert actions == ["setup"] and screen.outside_runs == 1
+
+
 # --- the NAS (key n) ----------------------------------------------------------------------------
 
 
