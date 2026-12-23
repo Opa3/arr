@@ -8,15 +8,15 @@ from __future__ import annotations
 
 import argparse
 import socket
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
-from arrcli import install, prepare, proxy
+from arrcli import install, newt, prepare, proxy
 from arrcli.catalog import CADDY, PACKAGES, SERVICES
 from arrcli.config import State
 from arrcli.context import Context
 from arrcli.ui import UserError
 
-ACTIONS = ["status", "set", "add", "remove", "snippet", "check"]
+ACTIONS = ["status", "setup", "set", "add", "remove", "snippet", "check"]
 SNIPPETS = ["table", "nginx", "caddy"]
 
 
@@ -81,12 +81,23 @@ def status(ctx: Context, a: argparse.Namespace) -> int:
     domain = env.get("ARR_DOMAIN", "")
     c.head("Domain und Reverse Proxy")
     c.say(f"  Domain:      {domain or '-'}")
-    c.say(f"  Reverse Proxy: {proxy.MODE_TITLES[state.proxy]}")
+    c.say(f"  Reverse Proxy: {proxy.title(state, env)}")
     if state.proxy == proxy.CADDY_MODE:
         email = env.get("ARR_PROXY_EMAIL", "")
         c.say(f"  Zertifikate: {proxy.tls_mode(env)}" + (f"  (E-Mail: {email})" if email else ""))
+    if state.proxy != proxy.NONE and {"audioarr", "filmarr"} & set(state.services()):
+        believed = proxy.trusted(state, env).replace(",", ", ")
+        c.say(f"  AudioARR und Filmarr glauben als Proxy nur: {believed or 'noch niemandem'}")
     found = proxy.entries(state, env)
-    if found:
+    if state.proxy == proxy.NEWT_MODE:
+        c.say("")
+        c.say("Newt erreicht (ändern: arr newt allow | deny):")
+        names = {entry.name: f"{_scheme(env)}://{entry.host}" for entry in found}
+        for target in newt.targets(state):
+            c.say(f"  {target.title:<16} {target.url:<32} {names.get(target.name, '')}".rstrip())
+        if not newt.targets(state):
+            c.say("  noch nichts")
+    elif found:
         c.say("")
         c.say("Angeboten unter:")
         for entry in found:
@@ -94,13 +105,19 @@ def status(ctx: Context, a: argparse.Namespace) -> int:
             c.say(f"  {_scheme(env)}://{entry.host:<40} {entry.title}{tool}")
     elif state.proxy == proxy.NONE:
         c.say("")
-        c.say("Einrichten: arr proxy set --domain media.example.com --mode caddy")
+        c.say("Einrichten: arr proxy setup (fragt), oder zum Beispiel")
+        c.say("  arr proxy set --domain media.example.com --mode caddy")
+        c.say("  arr proxy set --ip 192.168.1.5        ein Proxy auf einem anderen Rechner")
+        c.say("  arr proxy set --mode newt             nur Newt (Pangolin)")
+    elif not env.get("ARR_DOMAIN"):
+        c.say("")
+        c.say("Ohne Domain nennt arr keine Namen. Dazu: arr proxy set --domain media.example.com")
     else:
         c.say("")
         c.say("Noch nichts angeboten. Dazunehmen: arr proxy add NAME")
     offered = set(state.exposed())
     rest = [n for n in state.services() if proxy.exposable(n) and n not in offered]
-    if state.proxy != proxy.NONE and rest:
+    if state.proxy in (proxy.CADDY_MODE, proxy.EXTERNAL) and rest:
         c.dim(f"Nicht angeboten (arr proxy add NAME): {', '.join(rest)}")
     for text in proxy.warnings(state, env):
         c.warn(text)
@@ -109,13 +126,55 @@ def status(ctx: Context, a: argparse.Namespace) -> int:
     return 0
 
 
-# --- set -------------------------------------------------------------------------------------
+# --- setup and set ---------------------------------------------------------------------------
+
+
+def args(**values: Any) -> argparse.Namespace:
+    """The arguments of ``arr proxy`` for a call from inside arr."""
+    empty: Dict[str, Any] = {
+        "action": "status", "names": [], "domain": None, "mode": None, "ip": None, "tls": None,
+        "email": None, "host": None, "target": None, "no_apply": False,
+    }  # fmt: skip
+    return argparse.Namespace(**{**empty, **values})
+
+
+def setup(ctx: Context, a: argparse.Namespace) -> int:
+    """The questions of ``arr install`` about the proxy, for an installation that is there."""
+    c = ctx.console
+    state, env = _load(ctx)
+    if not c.interactive:
+        raise UserError("arr proxy setup fragt und braucht ein Terminal. Ohne: arr proxy set …")
+    c.say(f"Bisher: {proxy.title(state, env)}")
+    current = None if state.proxy == proxy.NONE else state.proxy
+    mode = proxy.ask_mode(ctx, state, current=current)
+    chosen: Dict[str, Any] = {"mode": mode, "no_apply": a.no_apply}
+    if mode == proxy.EXTERNAL:
+        known = env.get("ARR_PROXY_IP", "")
+        chosen["ip"] = proxy.ask_address(ctx, known, prepare.own_addresses())
+    if mode in (proxy.CADDY_MODE, proxy.EXTERNAL) and not env.get("ARR_DOMAIN"):
+        chosen["domain"] = proxy.ask_domain(ctx) or None
+    return set_config(ctx, args(**chosen))
 
 
 def set_config(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, env = _load(ctx)
     changed: List[str] = []
+    mode = a.mode
+    if a.ip is not None:
+        address = proxy.normalize_addresses(a.ip, prepare.own_addresses())
+        if address and not mode and state.proxy == proxy.NONE:
+            mode = proxy.EXTERNAL
+        if address and (mode or state.proxy) != proxy.EXTERNAL:
+            raise UserError(
+                f"Der Proxy ist {proxy.MODE_TITLES[mode or state.proxy]}. Eine Adresse hat nur "
+                f"ein eigener: arr proxy set --mode external --ip {address}"
+            )
+        if address:
+            env["ARR_PROXY_IP"] = address
+        else:
+            env.pop("ARR_PROXY_IP", None)
+        changed.append("Adresse des Proxys")
     if a.domain is not None:
         env["ARR_DOMAIN"] = proxy.normalize_host(a.domain)
         if not env["ARR_DOMAIN"]:
@@ -139,17 +198,19 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
         changed.append(f"Name von {name}")
     remove_orphans = False
     caddy_runs = CADDY in state.services()
-    if a.mode:
-        remove_orphans = _change_mode(ctx, state, env, a.mode)
+    if mode:
+        remove_orphans = _change_mode(ctx, state, env, mode)
         changed.append("Reverse Proxy")
     if not changed:
         raise UserError(
-            "Nichts zu ändern. Optionen: --domain, --mode none|caddy|external, --tls "
-            "auto|internal|off, --email, --host DIENST=NAME. Ansehen: arr proxy"
+            "Nichts zu ändern. Optionen: --domain, --mode none|caddy|newt|external, --ip ADRESSE, "
+            "--tls auto|internal|off, --email, --host DIENST=NAME. Mit Fragen: arr proxy setup. "
+            "Ansehen: arr proxy"
         )
-    if state.proxy != proxy.NONE and not env.get("ARR_DOMAIN"):
-        raise UserError("Ohne Domain geht es nicht: arr proxy set --domain media.example.com")
-    if state.proxy != proxy.NONE and not state.proxy_services:
+    if proxy.needs_domain(state, env):
+        own = " oder die Adresse deines Proxys: --ip 192.168.1.5" if state.proxy_external else ""
+        raise UserError(f"Es fehlt die Domain: --domain media.example.com{own}")
+    if state.proxy in (proxy.CADDY_MODE, proxy.EXTERNAL) and not state.proxy_services:
         state.proxy_services = proxy.default_services(state)
     c.ok(f"Geändert: {', '.join(changed)}.")
     _apply(ctx, state, env, a.no_apply, remove_orphans, reload=caddy_runs)
@@ -157,26 +218,28 @@ def set_config(ctx: Context, a: argparse.Namespace) -> int:
 
 
 def _change_mode(ctx: Context, state: State, env: Dict[str, str], mode: str) -> bool:
-    """Switch between no proxy, Caddy from arr and a proxy of your own. Returns True if a
+    """Switch between no proxy, Caddy from arr, Newt and a proxy of your own. Returns True if a
     container goes away (Caddy)."""
     c = ctx.console
     had_caddy = CADDY in state.services()
+    if mode == proxy.NEWT_MODE and not state.newt:
+        raise UserError("Newt ist nicht installiert. Dazunehmen: arr add newt")
     if mode == proxy.CADDY_MODE:
         if not env.get("ARR_DOMAIN"):
             raise UserError("Caddy braucht eine Domain: arr proxy set --domain media.example.com")
         if not had_caddy:
-            state.packages.append("proxy")
-        state.proxy_external = False
+            state.packages += [] if "proxy" in state.packages else ["proxy"]
+            state.services_off = [n for n in state.services_off if n != CADDY]
     else:
         if had_caddy:
             c.warn("Caddy wird entfernt: die Apps sind danach nicht mehr unter ihren Namen da.")
             if not c.confirm("Weiter?", default=False):
                 raise UserError("Abgebrochen.")
-            state.packages.remove("proxy")
-            for name in list(state.services_on):
-                if name == CADDY:
-                    state.services_on.remove(name)
-        state.proxy_external = mode == proxy.EXTERNAL
+            # It came with its package or on its own (`arr add caddy`).
+            state.packages = [p for p in state.packages if p != "proxy"]
+            state.services_on = [n for n in state.services_on if n != CADDY]
+    state.proxy_external = mode == proxy.EXTERNAL
+    state.proxy_newt = mode == proxy.NEWT_MODE
     state.packages = [p for p in PACKAGES if p in state.packages]
     problems = state.selection().problems()
     if problems:
@@ -185,6 +248,11 @@ def _change_mode(ctx: Context, state: State, env: Dict[str, str], mode: str) -> 
 
 
 # --- add and remove --------------------------------------------------------------------------
+
+
+def _not_behind_newt(state: State, instead: str) -> None:
+    if state.proxy == proxy.NEWT_MODE:
+        raise UserError(f"Der Proxy ist Newt (Pangolin). {instead}")
 
 
 def _need_proxy(state: State, env: Dict[str, str]) -> None:
@@ -213,6 +281,7 @@ def _names(state: State, a: argparse.Namespace) -> List[str]:
 def add(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, env = _load(ctx)
+    _not_behind_newt(state, "Was er erreicht: arr newt allow NAME")
     _need_proxy(state, env)
     names = _names(state, a)
     hosts = _hosts(a.host)
@@ -239,6 +308,7 @@ def add(ctx: Context, a: argparse.Namespace) -> int:
 def remove(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, env = _load(ctx)
+    _not_behind_newt(state, "Was er erreicht: arr newt deny NAME")
     _need_proxy(state, env)
     names = [n for n in a.names if n in state.proxy_services]
     if not a.names:
@@ -260,6 +330,7 @@ def remove(ctx: Context, a: argparse.Namespace) -> int:
 def snippet(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, env = _load(ctx)
+    _not_behind_newt(state, "Die Ziele für Pangolin zeigt: arr newt")
     _need_proxy(state, env)
     kind = a.names[0] if a.names else "table"
     if kind not in SNIPPETS:
@@ -285,8 +356,12 @@ def check(ctx: Context, a: argparse.Namespace) -> int:
     found = proxy.entries(state, env)
     if not found:
         raise UserError("Es wird noch nichts angeboten. Dazunehmen: arr proxy add NAME")
-    mine = vpn.host_public_ip()
-    c.say(f"Dieser Server zeigt dem Internet die Adresse: {mine or 'unbekannt'}")
+    behind_newt = state.proxy == proxy.NEWT_MODE
+    mine = "" if behind_newt else vpn.host_public_ip()
+    if behind_newt:
+        c.say("Die Namen müssen auf den Server zeigen, auf dem Pangolin läuft:")
+    else:
+        c.say(f"Dieser Server zeigt dem Internet die Adresse: {mine or 'unbekannt'}")
     bad = 0
     for entry in found:
         addresses = resolve(entry.host)
@@ -301,12 +376,14 @@ def check(ctx: Context, a: argparse.Namespace) -> int:
                 + ("  (nicht diese Adresse)" if mine else "")
             )
     if bad:
-        c.say("Fehlende Namen beim DNS-Anbieter eintragen (A-Eintrag auf die Adresse oben).")
+        where = "den Server mit Pangolin" if behind_newt else "die Adresse oben"
+        c.say(f"Fehlende Namen beim DNS-Anbieter eintragen (A-Eintrag auf {where}).")
     return 1 if bad else 0
 
 
 HANDLERS = {
     "status": status,
+    "setup": setup,
     "set": set_config,
     "add": add,
     "remove": remove,

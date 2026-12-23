@@ -30,15 +30,20 @@ MEDIA_DIRS = {
 }
 
 
-def host_ip() -> str:
-    """The first address of this host, as ``hostname -I`` lists it (like YAMS does)."""
+def own_addresses() -> List[str]:
+    """The addresses of this host, as ``hostname -I`` lists them."""
     try:
         out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, check=False)
-        first = out.stdout.split()
-        if first:
-            return first[0]
     except OSError:
-        pass
+        return []
+    return out.stdout.split()
+
+
+def host_ip() -> str:
+    """The first address of this host (like YAMS does)."""
+    found = own_addresses()
+    if found:
+        return found[0]
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
             sock.connect(("192.0.2.1", 9))  # no packet is sent

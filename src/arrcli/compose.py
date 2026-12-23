@@ -89,12 +89,22 @@ def _labels(svc: Service, state: State) -> List[str]:
 
 
 def _networks(state: State, name: str) -> List[str]:
-    """The networks of a container outside the tunnel: arr's own, and ``arr_edge`` if Newt may
+    """The networks of a container outside the tunnel: arr's own, and ``arr_newt`` if Newt may
     reach it."""
     nets = [NETWORK]
     if name in state.newt_reach():
         nets.append(EDGE_NETWORK)
     return ["    networks:"] + [f"      - {net}" for net in nets]
+
+
+def _fixed_address(network: str, variable: str) -> List[str]:
+    """The only network of a container, with a fixed address in it: the apps believe a proxy by its
+    address (``proxy.trusted``), so it must not change when the container is made again."""
+    return [
+        "    networks:",
+        f"      {network}:",
+        f'        ipv4_address: "${{{variable}:?{variable} fehlt in .env}}"',
+    ]
 
 
 def _service(svc: Service, state: State) -> List[str]:
@@ -226,7 +236,7 @@ def _caddy(state: State) -> List[str]:
         '      - "${CONFIG_ROOT}/caddy/data:/data"',
         '      - "${CONFIG_ROOT}/caddy/state:/config"',
     ]
-    return lines + _labels(SERVICES[CADDY], state) + ["    networks:", f"      - {NETWORK}"]
+    return lines + _labels(SERVICES[CADDY], state) + _fixed_address(NETWORK, "ARR_CADDY_IP")
 
 
 def _searxng(state: State) -> List[str]:
@@ -271,7 +281,7 @@ def _searxng(state: State) -> List[str]:
 
 
 def _newt(state: State) -> List[str]:
-    """The Pangolin connector. It is in ``arr_edge`` and nothing else, so it can reach exactly the
+    """The Pangolin connector. It is in ``arr_newt`` and nothing else, so it can reach exactly the
     services that joined that network (``arr newt allow``); no ports, no Docker socket, no
     privileges (it works in user space)."""
     svc = SERVICES[NEWT]
@@ -288,9 +298,18 @@ def _newt(state: State) -> List[str]:
         "    security_opt:",
         '      - "no-new-privileges:true"',
     ]
-    lines += _labels(svc, state)
-    lines += ["    networks:", f"      - {EDGE_NETWORK}"]
-    return lines
+    return lines + _labels(svc, state) + _fixed_address(EDGE_NETWORK, "ARR_NEWT_IP")
+
+
+def _network(name: str, subnet: str) -> List[str]:
+    """A network with a subnet of its own: Docker gives fixed addresses only in such a one."""
+    return [
+        f"  {name}:",
+        f"    name: {q(name)}",
+        "    ipam:",
+        "      config:",
+        f"        - subnet: {q(subnet)}",
+    ]
 
 
 def render(state: State) -> str:
@@ -312,17 +331,9 @@ def render(state: State) -> str:
         if index:
             lines.append("")
         lines += block
-    lines += [
-        "",
-        "networks:",
-        f"  {NETWORK}:",
-        f"    name: {q(NETWORK)}",
-        "    ipam:",
-        "      config:",
-        '        - subnet: "${ARR_SUBNET}"',
-    ]
+    lines += ["", "networks:", *_network(NETWORK, "${ARR_SUBNET}")]
     if NEWT in services:  # Newt's own network: only what is let in is in it
-        lines += [f"  {EDGE_NETWORK}:", f"    name: {q(EDGE_NETWORK)}"]
+        lines += _network(EDGE_NETWORK, "${ARR_NEWT_SUBNET:?ARR_NEWT_SUBNET fehlt in .env}")
     if "searxng" in services:
         lines += ["", "configs:", "  searxng_settings:", "    content: |"]
         lines += [f"      {row}" if row else "" for row in _SEARXNG_SETTINGS.splitlines()]

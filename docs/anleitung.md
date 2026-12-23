@@ -106,7 +106,8 @@ anderen Ordner als `/opt/arr` wählt, muss ihn danach nicht mehr nennen: `arr` m
 eingerichtet“) und die Frage „So einrichten?“.
 
 Danach fragt `arr`, ob die Apps auch über eine **Domain** erreichbar sein sollen (Enter: nein),
-und wenn ja, wer der Reverse Proxy ist und wie die Zertifikate entstehen, siehe
+und wenn ja, wer der Reverse Proxy ist (Caddy von `arr`, ein eigener unter seiner IP-Adresse oder
+nur Newt) und wie die Zertifikate entstehen, siehe
 [Domain und Reverse Proxy](#6-domain-und-reverse-proxy).
 
 Ohne Fragen, zum Beispiel für ein Skript:
@@ -409,7 +410,7 @@ Dazunehmen und fragt nach; mit `-y` entfällt die Frage. Hinter eine Anmeldung g
 | `arr remove Paket\|Dienst …` | wegnehmen; die Einstellungen in `config/` bleiben liegen |
 | `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#9-einstellungen-und-geheimnisse) |
 | `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, `add`, `remove`, `providers`, siehe [VPN](#5-vpn-und-myanonamouse) |
-| `arr proxy …` | Domain und Reverse Proxy: `status`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
+| `arr proxy …` | Domain und Reverse Proxy: `status`, `setup`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
 | `arr newt …` | Pangolin-Verbindung: `status`, `allow DIENST`, `deny DIENST`, siehe [Pangolin (Newt)](#pangolin-newt) |
 | `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#8-eigene-dienste) |
 | `arr connect [Dienst …] [--in Dienst] [--list]` | die Dienste ineinander und in AudioARR und Filmarr eintragen: alles, einzelne oder X nur in Y; `--list` zeigt Stand und Adressen, siehe [verbinden.md](verbinden.md) |
@@ -439,7 +440,7 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
  ○ SABnzbd         gestoppt              –          –            http://192.168.1.20:8080
 
  Jellyfin: Filme und Serien ansehen
- ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   n NAS   a Alle   q Ende
+ ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   n NAS   d Domain und Proxy   a Alle   q Ende
 ```
 
 - **CPU** ist, wie bei `docker stats`, Prozent **eines** Kerns: ein Container, der vier Kerne
@@ -473,6 +474,10 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
   entfernen, also [`arr nas`](#die-medien-liegen-auf-einem-nas) aus der Oberfläche heraus. Dafür
   wechselt sie kurz ins normale Terminal; Enter bringt dich zurück. Einrichten, Einbinden und
   Entfernen brauchen root (`sudo arr`).
+- `d` ist **Domain und Proxy**: ansehen, was gilt, oder neu einstellen, wer der Reverse Proxy ist
+  (`arr proxy setup`: Caddy, ein Proxy unter seiner IP-Adresse, nur Newt oder keiner), siehe
+  [Domain und Reverse Proxy](#6-domain-und-reverse-proxy). Auch dafür wechselt sie kurz ins normale
+  Terminal.
 - `p` zeigt die **Pakete**, auch Filme und Serien in 4K. Mit der **Leertaste** wählst du ein Paket
   an oder ab (`[x]` heißt: soll installiert sein; was sich ändert, steht dahinter: *kommt dazu*,
   *wird entfernt*), mit **Enter** übernimmst du alles auf einmal, `q` verwirft die Auswahl. Ein
@@ -687,6 +692,22 @@ Anfrage an den richtigen Dienst weiterreicht und das HTTPS macht. `arr` kann ihn
 mitinstallieren ([Caddy](https://caddyserver.com), holt die Zertifikate bei Let's Encrypt von allein)
 oder dir sagen, was du in einen Proxy einträgst, den du schon hast.
 
+**Wer der Proxy ist, stellst du ein**, bei der Installation und später jederzeit mit
+`arr proxy setup` (fragt) oder `arr proxy set`:
+
+| Proxy | Einstellen mit | Wem AudioARR und Filmarr glauben |
+|---|---|---|
+| Caddy von `arr` | `--mode caddy` | nur dem Container `caddy` |
+| ein eigener unter seiner IP-Adresse | `--ip 192.168.1.5` | nur dieser Adresse |
+| nur Newt (Pangolin) | `--mode newt` | nur dem Container `newt` |
+| keiner | `--mode none` | niemandem |
+
+„Glauben“ heißt: Hinter einem Proxy sieht eine App nur ihn. Er schreibt darum dazu, wer der Besucher
+ist (`X-Forwarded-For`) und dass er über HTTPS kam (`X-Forwarded-Proto`). Das kann jeder andere auch
+schreiben; AudioARR und Filmarr nehmen es deshalb nur von dem Proxy an, der hier eingestellt ist.
+**Gesperrt wird damit nichts:** Im eigenen Netz bleiben die Dienste unter ihren Ports erreichbar
+(`http://192.168.1.10:8585`), nur gilt dort, was die Verbindung selbst sagt.
+
 `arr install` fragt danach, wenn du es nicht schon mit `--domain` gesagt hast:
 
 ```
@@ -696,16 +717,19 @@ Domain (Enter: keine): https://media.example.com/
 
 Wer macht den Zugriff von außen (Reverse Proxy)?
   1) Caddy von arr (Zertifikate von Let's Encrypt, alles automatisch)
-  2) Ein Proxy, den es schon gibt (nginx, Traefik, Nginx Proxy Manager …):
-     arr sagt, was dort einzutragen ist
+  2) Ein Proxy, den es schon gibt (nginx, Traefik, Nginx Proxy Manager …), unter
+     seiner IP-Adresse: arr sagt, was dort einzutragen ist
   3) Keiner. Die Domain wird nur gemerkt
 Nummer [1]:
 ```
 
+Mit dem Paket `newt` gibt es dazu „Nur Newt (Pangolin), kein anderer Proxy“, und das ist dann der
+Vorschlag. Bei einem eigenen Proxy (2) fragt `arr` nach seiner IP-Adresse.
+
 Eine ganze Adresse wie `https://media.example.com/start` ist recht; `arr` macht den Namen daraus
-(`media.example.com`). Eine IP-Adresse, ein Port und `*.…` gehen nicht: Zertifikate gibt es nur für
-Namen, und `arr` bildet die Namen der Dienste selbst. **Enter bei der Domain: kein Proxy**, alles
-bleibt wie ohne diesen Abschnitt. Sind auf dem Server die Ports 80 und 443 schon belegt, schlägt
+(`media.example.com`). Eine IP-Adresse, ein Port und `*.…` gehen hier nicht: Zertifikate gibt es nur
+für Namen, und `arr` bildet die Namen der Dienste selbst. **Enter bei der Domain: kein Proxy** (mit
+dem Paket `newt`: Newt), alles bleibt wie ohne diesen Abschnitt. Sind auf dem Server die Ports 80 und 443 schon belegt, schlägt
 `arr` den eigenen Proxy (2) vor, denn Caddy von `arr` braucht beide.
 
 Ohne Fragen:
@@ -715,9 +739,11 @@ sudo ./install.sh -y --packages audiobooks,movies,requests \
      --domain media.example.com --proxy caddy --proxy-email du@example.com
 ```
 
-`--proxy` ist `caddy`, `external` oder `none`; mit `--domain` und ohne `--proxy` ist es `caddy`.
-`--proxy-tls` ist `auto`, `internal` oder `off` (unten). Als Umgebungsvariablen gehen
-`ARR_DOMAIN`, `ARR_PROXY`, `ARR_PROXY_TLS` und `ARR_PROXY_EMAIL`.
+`--proxy` ist `caddy`, `external`, `newt` oder `none`. Ohne `--proxy` ist es `external`, wenn
+`--proxy-ip` dabei ist, sonst `newt`, wenn das Paket `newt` dabei ist, sonst `caddy`, wenn es eine
+Domain gibt. `--proxy-ip` ist die Adresse eines eigenen Proxys, `--proxy-tls` ist `auto`,
+`internal` oder `off` (unten). Als Umgebungsvariablen gehen `ARR_DOMAIN`, `ARR_PROXY`,
+`ARR_PROXY_IP`, `ARR_PROXY_TLS` und `ARR_PROXY_EMAIL`.
 
 ### Welche Namen es gibt
 
@@ -766,7 +792,28 @@ Zertifikate (`--proxy-tls`, später `arr proxy set --tls …`):
 
 ### Ein eigener Proxy
 
-Wählst du 2, schreibt `arr` nichts für einen Proxy, aber es sagt dir genau, was einzutragen ist:
+Nenne `arr` die IP-Adresse, unter der dein Proxy läuft:
+
+```bash
+arr proxy set --ip 192.168.1.5        # ein Proxy auf einem anderen Rechner
+arr proxy set --ip 127.0.0.1          # er läuft auf diesem Server, auch in einem Container
+arr proxy set --mode external --ip 192.168.1.5    # statt Caddy oder Newt
+```
+
+- Gemeint ist die Adresse, **von der aus der Proxy die Dienste aufruft** (IPv4), nicht die
+  öffentliche. Mehrere gehen mit Komma. Ein ganzes Netz (`192.168.1.0/24`) geht auch, dann gilt aber
+  jeder Rechner darin als der Proxy, und `arr` warnt.
+- `127.0.0.1` steht für „dieser Server“: `arr` übersetzt es in die Adresse, unter der die Container
+  den Server sehen (die erste aus `ARR_SUBNET`, `172.29.60.1`). Von dort kommt auch ein Proxy, der
+  hier in einem eigenen Container läuft, etwa der Nginx Proxy Manager. Dann gilt aber alles, was auf
+  diesem Server läuft, als der Proxy.
+- Ruft der Proxy auf diesem Server die Dienste unter der Adresse des Servers im Netz auf
+  (`192.168.1.10:8585`), nimm diese; `127.0.0.1` ist dann mit dabei.
+- Eine Domain braucht es dafür nicht. Mit Domain nennt `arr` auch die Namen und was einzutragen ist.
+- `arr proxy set --ip ""` nimmt die Adresse wieder weg.
+
+`arr` schreibt nichts für diesen Proxy, aber es sagt dir genau, was dort einzutragen ist (dafür die
+Domain nennen: `arr proxy set --domain media.example.com`):
 
 ```bash
 arr proxy snippet            # Tabelle: Name -> Adresse
@@ -779,12 +826,34 @@ Der Proxy erreicht die Dienste auf den Ports, die `arr urls` nennt (`127.0.0.1:8
 demselben Server läuft). HTTPS, Zertifikate und DNS sind dann deine Sache; für nginx zum Beispiel
 `certbot --nginx -d jellyfin.media.example.com`.
 
+### Nur Newt
+
+Kommen die Besucher über [Pangolin](#pangolin-newt), ist Newt der Proxy. Mit dem Paket `newt` stellt
+`arr install` das von selbst so ein, `arr add newt` auch, wenn es noch keinen Proxy gibt. Bei einer
+Installation, in der Newt schon läuft:
+
+```bash
+arr proxy set --mode newt
+```
+
+Dann glauben AudioARR und Filmarr nur dem Container von Newt. Er hat dafür in seinem Netz eine feste
+Adresse (die letzte aus `ARR_NEWT_SUBNET`, vorgegeben `172.29.61.254`). Was Newt erreichen darf,
+bestimmst du mit `arr newt allow` und `arr newt deny`, die Namen legst du in Pangolin an;
+`arr proxy add`, `remove` und `snippet` gibt es darum hier nicht. Die Domain ist ein Angebot: Mit
+`arr proxy set --domain media.example.com` zeigen `arr proxy` und `arr urls` die Namen, und
+`arr proxy check` schaut nach, ob es DNS-Einträge dafür gibt.
+
+Newt kann auch neben einem anderen Proxy laufen (`--mode caddy` oder `--ip …`). Dann glauben die
+Apps nur dem anderen, und Besucher über Newt erscheinen unter der Adresse von Newt.
+
 ### `arr proxy` im Alltag
 
 | Befehl | Was er tut |
 |---|---|
-| `arr proxy` | zeigt Domain, Proxy, Zertifikate, alle Namen und was bei den Apps noch einzustellen ist |
-| `arr proxy set --domain D --mode caddy\|external\|none` | Domain und Proxy ändern (auch nachträglich einrichten) |
+| `arr proxy` | zeigt Domain, Proxy, Zertifikate, alle Namen, wem die Apps glauben und was bei ihnen noch einzustellen ist |
+| `arr proxy setup` | fragt, wer der Proxy ist, nach seiner Adresse und der Domain (in der Oberfläche: `d`) |
+| `arr proxy set --domain D --mode caddy\|external\|newt\|none` | Domain und Proxy ändern (auch nachträglich einrichten) |
+| `arr proxy set --ip ADRESSE` | die Adresse eines eigenen Proxys; gibt es noch keinen Proxy, wird er damit eingestellt |
 | `arr proxy set --tls auto\|internal\|off --email ADRESSE` | Zertifikate und die Adresse für Let's Encrypt |
 | `arr proxy set --host DIENST=NAME` | einem Dienst einen anderen Namen geben |
 | `arr proxy add DIENST …` | noch einen Dienst anbieten (Verwaltungswerkzeuge nur nach Rückfrage, mit `-y` ohne) |
@@ -793,25 +862,27 @@ demselben Server läuft). HTTPS, Zertifikate und DNS sind dann deine Sache; für
 | `arr proxy check` | zeigt, auf welche Adresse die Namen zeigen, und ob es dieser Server ist |
 
 `set`, `add` und `remove` schreiben die Dateien neu und übernehmen es sofort; `--no-apply` schreibt
-nur (`arr config apply` übernimmt). Die Domain steht in `.env` (`ARR_DOMAIN`), und
-`arr config set ARR_DOMAIN …` geht auch. `arr urls` zeigt die Namen unter den Adressen mit IP.
+nur (`arr config apply` übernimmt). Domain und Adresse stehen in `.env` (`ARR_DOMAIN`,
+`ARR_PROXY_IP`), und `arr config set ARR_DOMAIN …` geht auch. `ARR_PROXY_TRUSTED`, `ARR_CADDY_IP`
+und `ARR_NEWT_IP` darin rechnet `arr` bei jedem Lauf selbst aus. `arr urls` zeigt die Namen unter den Adressen mit IP.
 Was `arr` angeboten hat, steht in `arr.json` (`proxy_services`, `proxy_hosts`).
 
 ### Was in den Apps noch zu tun ist
 
-- **Jellyfin:** Dashboard → Netzwerk → „Bekannte Proxys“: die Adresse von Caddy eintragen (oder das
-  Netz `172.29.60.0/24` aus `ARR_SUBNET`), sonst sieht Jellyfin nur die Adresse des Proxys und nicht
-  die der Besucher.
+- **Jellyfin:** Dashboard → Netzwerk → „Bekannte Proxys“: die Adresse eintragen, die `arr proxy`
+  nennt (Caddy `172.29.60.254`, Newt `172.29.61.254`, sonst die deines Proxys), sonst sieht Jellyfin
+  nur die Adresse des Proxys und nicht die der Besucher.
 - **Seerr:** Einstellungen → Allgemein: die Anwendungs-URL eintragen und die Proxy-Unterstützung
   einschalten.
 - **Audiobookshelf, AudioARR, Filmarr:** Melden sie sich über Keycloak (OpenID) an, muss die neue
-  Adresse dort als gültige Rückkehr-Adresse des Clients stehen. Die Apps selbst brauchen von `arr`
-  nichts.
+  Adresse dort als gültige Rückkehr-Adresse des Clients stehen. Welchem Proxy AudioARR und Filmarr
+  glauben, stellt `arr` selbst ein (`FORWARDED_ALLOW_IPS` in der Compose-Datei).
 - **Mousehole:** Wird es angeboten, trägt `arr` seinen Namen in `MOUSEHOLE_ALLOWED_HOSTS` ein.
 
 Alles hier ist nur gegen die erzeugten Dateien getestet (die Caddyfile mit dem echten `caddy`
 geprüft, `docker compose config` für jede Kombination), **noch nicht mit einem echten Zertifikat
-und einem echten Namen**.
+und einem echten Namen**. Wem die Apps glauben, ist mit echten Containern ausprobiert (Caddy, Newt,
+ein Proxy auf dem Server), aber mit einer Attrappe statt AudioARR und ohne echtes Pangolin.
 
 ### Pangolin (Newt)
 
@@ -821,7 +892,7 @@ Pangolin Cloud), und **Newt** auf deinem Server baut die Verbindung dorthin auf.
 dann „öffne eine Verbindung zu `jellyfin:8096`“, und Newt tut es. Was Newt erreichen kann, kann also
 auch jeder erreichen, der dein Pangolin-Konto oder das Newt-Secret hat. Darum hält `arr` es klein:
 
-- Newt läuft in einem **eigenen Docker-Netz `arr_edge`** und in keinem anderen.
+- Newt läuft in einem **eigenen Docker-Netz `arr_newt`** und in keinem anderen.
 - In dieses Netz kommen **nur die Dienste, die du freigibst**. Vorgabe: die Dienste für Leute
   (Jellyfin, Seerr, Audiobookshelf, AudioARR, Filmarr, soweit installiert). Radarr, Sonarr,
   Prowlarr, qBittorrent, Dockhand und Co. sind für Newt nicht erreichbar, bis du sie freigibst.
@@ -847,6 +918,7 @@ Nachträglich:
 | `arr newt deny DIENST …` | die Freigabe zurücknehmen |
 
 `allow` und `deny` schreiben die Dateien neu und übernehmen es sofort; `--no-apply` schreibt nur.
+Soll AudioARR und Filmarr nur Newt sagen dürfen, wer der Besucher ist: siehe [Nur Newt](#nur-newt).
 Dienste, die später mit `arr add` kommen und für Leute gedacht sind, werden mit freigegeben.
 
 In Pangolin legst du dann pro Dienst eine **Ressource** an: Ziel ist die Site mit diesem Newt,
@@ -856,11 +928,11 @@ Container, nicht der auf dem Server veröffentlichte. **Anmeldung für die Resso
 dem „lokalen Netz“ ohne Anmeldung zu, und für sie kommt Newt aus dem lokalen Netz.
 
 **Dienste im VPN-Tunnel:** gibst du einen Dienst frei, der im VPN läuft, tritt gluetun dem Netz
-`arr_edge` bei, und Newt erreicht ihn unter `gluetun:<Port>`. Weil sich alle Dienste im Tunnel eine
+`arr_newt` bei, und Newt erreicht ihn unter `gluetun:<Port>`. Weil sich alle Dienste im Tunnel eine
 Adresse teilen, erreicht Newt dann **alles**, was im Tunnel läuft. `arr newt status` warnt davor;
 besser den Dienst aus dem Tunnel nehmen (`arr vpn remove NAME`).
 
-**Was `arr_edge` nicht verhindert:** Newt darf ins Internet, ins Heimnetz und an die Ports, die der
+**Was `arr_newt` nicht verhindert:** Newt darf ins Internet, ins Heimnetz und an die Ports, die der
 Server selbst veröffentlicht (über die Adresse des Docker-Hosts). Das zu sperren ist eine Regel
 in der Firewall des Servers; `arr` schreibt keine.
 
@@ -1021,7 +1093,9 @@ YAMS und sichert vorher beides.
 | `arr` meldet „Die Oberfläche braucht ein Terminal“ oder „Dieses Python hat kein curses“ | die Oberfläche läuft nur in einem Terminal (nicht in einem Skript oder über eine Pipe) und braucht das Python-Modul `curses`; ohne beides gehen alle anderen Befehle weiter (`arr status`). Bei Debian und Ubuntu gehört `curses` zu `libpython3-stdlib`. |
 | In der Oberfläche fehlen Umlaute oder Symbole, oder alles steht schief | das Terminal sagt nicht, dass es UTF-8 spricht (`locale` zeigt `LANG` und `LC_ALL`; `export LANG=C.UTF-8` hilft). Ohne UTF-8 schreibt die Oberfläche „ae“ statt „ä“ und einfache Zeichen statt der Symbole. |
 | „Docker ist nicht bereit“ | `docker info` als dieser Benutzer probieren; als root starten oder den Benutzer in die Gruppe `docker` aufnehmen und neu anmelden. Docker aus snap geht nicht. |
-| „Diese Ports sind schon belegt“ | läuft noch YAMS oder ein anderer Dienst auf 7878, 8081 …? Erst stoppen. `ss -ltnp` zeigt, wer den Port hat. Bei 80 und 443 läuft meist schon ein Proxy: `arr proxy set --mode external` statt Caddy von `arr`. |
+| „Diese Ports sind schon belegt“ | läuft noch YAMS oder ein anderer Dienst auf 7878, 8081 …? Erst stoppen. `ss -ltnp` zeigt, wer den Port hat. Bei 80 und 443 läuft meist schon ein Proxy: `arr proxy set --mode external --ip 127.0.0.1` statt Caddy von `arr`. |
+| Docker meldet „Pool overlaps with other one on this address space“ | ein anderes Netz auf dem Server benutzt schon die Adressen von `arr`. Andere nehmen: `arr config set ARR_SUBNET 172.29.70.0/24` oder, für das Netz von Newt, `arr config set ARR_NEWT_SUBNET 172.29.71.0/24`, danach `arr config apply`. |
+| AudioARR oder Filmarr zeigen für alle Besucher dieselbe Adresse, oder „http“, obwohl der Proxy HTTPS macht | sie glauben deinem Proxy nicht. `arr proxy` zeigt, wem sie glauben; die Adresse ändert `arr proxy set --ip ADRESSE`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy). |
 | Caddy bekommt kein Zertifikat (`arr logs caddy`: „challenge failed“, „no valid A records“) | der Name zeigt nicht auf den Server (`arr proxy check`) oder die Ports 80 und 443 kommen aus dem Internet nicht an (Router, Firewall, Anbieter, der 80 sperrt). Let's Encrypt begrenzt Fehlversuche, nach einigen Fehlern erst die Ursache beheben. Im reinen Heimnetz: `arr proxy set --tls internal`. |
 | Der Browser warnt vor dem Zertifikat | bei `--tls internal` normal: das Stammzertifikat aus `config/caddy/data/caddy/pki/authorities/local/root.crt` auf dem Gerät installieren. |
 | Die Seite lädt über den Namen, aber die App zeigt falsche Adressen oder meldet „Bad Gateway“ | die App läuft noch nicht (`arr status`), oder sie braucht die neue Adresse bei sich: Jellyfin „Bekannte Proxys“, Seerr Anwendungs-URL, Keycloak-Rückkehr-Adresse, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy). |

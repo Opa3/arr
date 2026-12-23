@@ -211,6 +211,8 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         )
     ):
         state.packages.append("vpn")
+    if (a.proxy or os.environ.get("ARR_PROXY")) == proxy.NEWT_MODE and not state.newt:
+        state.packages.append("newt")
     state.packages = [p for p in PACKAGES if p in state.packages]
     if a.vpn_type:
         state.vpn_type = a.vpn_type
@@ -248,6 +250,8 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         a.proxy_tls or "",
         a.proxy_email or "",
         _ports_in_use([80, 443]) if c.interactive else [],
+        a.proxy_ip or "",
+        prepare.own_addresses(),
     )
     state.packages = [p for p in PACKAGES if p in state.packages]
 
@@ -272,7 +276,9 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     if access:
         c.say(f"  Docker-Zugang: {service_titles(access)}  (heißt: Zugriff auf den ganzen Server)")
     if settings.get("ARR_DOMAIN"):
-        c.say(f"  Domain:      {settings['ARR_DOMAIN']}  (Proxy: {proxy.MODE_TITLES[state.proxy]})")
+        c.say(f"  Domain:      {settings['ARR_DOMAIN']}  (Proxy: {proxy.title(state, settings)})")
+    elif state.proxy != proxy.NONE:
+        c.say(f"  Proxy:       {proxy.title(state, settings)}")
     if c.interactive and not c.confirm("So einrichten?", default=True):
         c.say("Abgebrochen.")
         return 1
@@ -736,6 +742,9 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     if NEWT in added:
         state.newt_services = []
         newt.choose_services(c, state)
+        if state.proxy == proxy.NONE:
+            state.proxy_newt = True
+            c.say("Der Proxy ist damit Newt: nur ihm glauben die Apps, wer der Besucher ist.")
     else:
         offered_newt = newt.offer_new(state, added)
         if offered_newt:
@@ -818,6 +827,7 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     state.newt_services = [n for n in state.newt_services if n not in gone]
     if NEWT in gone:
         state.newt_services = []
+        state.proxy_newt = False
     install.take_down(ctx, tunnel_before, gone)
     changed = install.write_all(ctx, state, env)
     install.apply_tunnel(ctx, tunnel_before, state, remove_orphans=True)
@@ -844,13 +854,10 @@ def _check_value(key: str, value: str) -> None:
         proxy.check_email(value)
     if key in ("AUDIOARR_VERSION", "FILMARR_VERSION") and not VERSION_PATTERN.match(value):
         raise UserError(f"„{value}“ ist keine Version wie 1.2.3.")
-    if key == "ARR_SUBNET":
-        import ipaddress
-
-        try:
-            ipaddress.ip_network(value, strict=False)
-        except ValueError:
-            raise UserError(f"„{value}“ ist kein Netz wie 172.29.60.0/24.") from None
+    if key in ("ARR_SUBNET", "ARR_NEWT_SUBNET"):
+        proxy.check_subnet(value, key)
+    if key in ("ARR_PROXY_TRUSTED", "ARR_CADDY_IP", "ARR_NEWT_IP"):
+        raise UserError(f"{key} rechnet arr selbst aus. Wer der Proxy ist: arr proxy set")
 
 
 def _secret_value(ctx: Context, key: str) -> str:
@@ -888,6 +895,8 @@ def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> Non
     value = install.check_known_setting(key, value)
     if key == "ARR_DOMAIN":
         value = proxy.normalize_host(value)  # a pasted address becomes the name
+    if key == "ARR_PROXY_IP":
+        value = proxy.normalize_addresses(value, prepare.own_addresses())
     if env.get(key) == value:
         ctx.console.say(f"{key} hat diesen Wert schon.")
         return
@@ -925,8 +934,10 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
             )
         if env.get("ARR_DOMAIN"):
             offered = ", angeboten: " + ", ".join(state.exposed()) if state.exposed() else ""
-            mode = proxy.MODE_TITLES[state.proxy]
+            mode = proxy.title(state, env)
             c.say(f"Domain:      {env['ARR_DOMAIN']}  (Proxy: {mode}{offered})")
+        elif state.proxy != proxy.NONE:
+            c.say(f"Proxy:       {proxy.title(state, env)}")
         c.dim(
             "Alle Werte: arr config list. Ändern: arr config set NAME WERT, dann: arr config apply"
         )

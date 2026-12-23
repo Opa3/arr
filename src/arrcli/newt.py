@@ -4,7 +4,7 @@ Newt is the connector on the server that Pangolin (on a VPS or in the cloud) tal
 sends it "open a connection to ``jellyfin:8096``", and Newt does. Whatever Newt can reach is
 therefore what a Pangolin account (or a stolen Newt secret) can reach too, so arr keeps it small:
 
-- Newt runs in its own network, ``arr_edge``, and in no other.
+- Newt runs in its own network, ``arr_newt``, and in no other.
 - Only the services that were let in (``arr newt allow``) join that network. By default these are
   the ones made for people: Jellyfin, Seerr, Audiobookshelf, AudioARR, Filmarr.
 - Newt gets no Docker socket, no host network, no privileges and no published ports.

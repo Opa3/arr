@@ -34,6 +34,7 @@ def write_all(ctx: Context, state: State, env: Dict[str, str]) -> bool:
     ``compose.custom.yaml`` only if it is not there yet (it is the person's file). Returns True
     if the Caddyfile changed (a running Caddy has to read it again: ``reload_proxy``)."""
     home = ctx.home
+    proxy.sync_addresses(state, env)
     home.save_state(state)
     home.save_env(env)
     home.compose_file.write_text(compose.render(state), encoding="utf-8")

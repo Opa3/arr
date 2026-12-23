@@ -178,9 +178,28 @@ dort nicht (dem Kernel fehlen die Clients).
   (gluetun, AudioARR und Filmarr für Watchtower). Ein neuer Dienst bekommt beides, sofern er nichts
   anderes sagt.
 - **Newt**: `State.newt_services` (was freigegeben ist), `State.newt_reach()` (dazu gluetun, wenn ein
-  Dienst im Tunnel freigegeben ist). `compose._networks` hängt nur diese Dienste an `arr_edge`;
+  Dienst im Tunnel freigegeben ist). `compose._networks` hängt nur diese Dienste an `arr_newt`;
   Newt selbst hängt nur dort. Ein neuer Dienst mit `public=True` wird von `newt.offer_new` freigegeben.
   Ein Dienst mit `network_mode: host|none` (Beszel-Agent, Autoheal) bekommt weder Ports noch Netze.
+
+## Wer der Proxy ist
+
+`State.proxy` ist `none`, `caddy`, `newt` oder `external`. Daraus rechnet `proxy.sync_addresses` bei
+jedem `install.write_all` drei Werte in `.env` aus, die niemand von Hand setzt: `ARR_CADDY_IP` und
+`ARR_NEWT_IP` (die letzte Adresse ihres Netzes; Docker vergibt von vorn) und `ARR_PROXY_TRUSTED`.
+AudioARR und Filmarr bekommen ihn als `FORWARDED_ALLOW_IPS`, das liest ihr `uvicorn`.
+
+- Eine feste Adresse geht nur in einem Netz mit eingetragenem Bereich, deshalb hat auch `arr_newt`
+  einen (`ARR_NEWT_SUBNET`, vorgegeben das Netz nach `ARR_SUBNET`).
+- Der Name `arr_newt` steht mit Absicht im Alphabet hinter `arr_network`: Hängt ein Container an
+  beiden, nimmt Docker das erste nach dem Namen für den Weg nach draußen. Bis 0.3.0 hieß das Netz
+  `arr_edge` und hatte keinen Bereich; ein vorhandenes Netz bekommt keinen mehr dazu.
+- Ein Proxy auf dem Server selbst, auch in einem fremden Container, kommt über den veröffentlichten
+  Port und erscheint im Container als erste Adresse von `ARR_SUBNET`. `127.0.0.1` in `ARR_PROXY_IP`
+  steht dafür.
+
+Ausprobiert mit einem echten Docker 29, dem echten Caddy und Newt und `uvicorn` als Attrappe für
+AudioARR: in jeder Einstellung wird nur der gewählte Proxy geglaubt, auch nach dem Wechsel von 0.3.0.
 
 ## Eine Verbindung zwischen Diensten dazunehmen
 
@@ -262,7 +281,7 @@ Server probiert (Probebetrieb):
 - Newt gegen ein echtes Pangolin (Verbindung mit ID und Secret, `cap_drop: ALL` und `no-new-privileges`
   beim Image `fosrl/newt`, Newt ohne `NET_ADMIN` im Userspace-Modus laut Dokumentation, nicht
   gelaufen), dass Newt `gluetun:<Port>` durch gluetuns Firewall erreicht und dass gluetun dem Netz
-  `arr_edge` beitreten und es verlassen kann, ohne die Dienste im Tunnel zu verlieren (`arr newt
+  `arr_newt` beitreten und es verlassen kann, ohne die Dienste im Tunnel zu verlieren (`arr newt
   allow|deny` stoppt sie dafür vorher)
 - die neuen Dienste als echte Container: Dockhand (Socket als `PUID:PGID`), Beszel-Agent (Schlüssel,
   Host-Netz), qui, Homarr (`SECRET_ENCRYPTION_KEY`), FlareSolverr im Tunnel von Prowlarr,

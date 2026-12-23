@@ -1874,13 +1874,15 @@ def test_install_suggests_an_own_proxy_when_80_and_443_are_in_use(
     home: Path, tmp_path: Path, calls: Calls, interactive, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
-    asked = interactive(["n", "media.example.com", "", "", "j"])  # the mode: Enter = the suggestion
+    # The mode and the address: Enter = the suggestion.
+    asked = interactive(["n", "media.example.com", "", "", "", "j"])
     monkeypatch.setattr("arrcli.commands._ports_in_use", lambda ports: [80, 443])
     code = run(home, "install", "--packages", "audiobooks", "--no-start",
                "--media-dir", str(tmp_path / "media"), *COMMON)  # fmt: skip
     assert code == 0
     assert state(home)["proxy_external"] is True and "proxy" not in state(home)["packages"]
     assert "schon belegt" in capsys.readouterr().out
+    assert envfile.read(home / ".env")["ARR_PROXY_IP"] == "127.0.0.1"  # it runs on this server
     assert not any("Zertifikate" in prompt for prompt in asked.prompts)  # Caddy's own question
 
 
@@ -1907,6 +1909,53 @@ def test_install_lets_you_pick_the_offered_services(
     text = caddyfile(home)
     assert "jellyfin.media.example.com" in text and "audiobookshelf" not in text
     assert "local_certs" in text and envfile.read(home / ".env")["ARR_PROXY_TLS"] == "internal"
+
+
+def believed(home: Path) -> Optional[str]:
+    """The addresses AudioARR and Filmarr believe, as ``.env`` hands them over."""
+    text = (home / "compose.yaml").read_text(encoding="utf-8")
+    assert text.count('FORWARDED_ALLOW_IPS: "${ARR_PROXY_TRUSTED:-127.0.0.1}"') == 2
+    return envfile.read(home / ".env").get("ARR_PROXY_TRUSTED")
+
+
+def test_install_without_a_proxy_lets_the_apps_believe_nobody(
+    home: Path, tmp_path: Path, calls: Calls
+) -> None:
+    assert install(home, tmp_path) == 0
+    assert believed(home) is None
+
+
+def test_install_with_a_proxy_at_an_address_needs_no_domain(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    packages = "audiobooks,movies,audioarr,filmarr"
+    assert install(home, tmp_path, packages, "--proxy-ip", "192.168.1.5") == 0
+    assert state(home)["proxy_external"] is True and "ARR_DOMAIN" not in envfile.read(home / ".env")
+    assert believed(home) == "192.168.1.5"
+    assert "Proxy:       ein eigener Proxy, 192.168.1.5" in capsys.readouterr().out
+    assert run(home, "proxy") == 0
+    out = capsys.readouterr().out
+    assert "glauben als Proxy nur: 192.168.1.5" in out and "Ohne Domain nennt arr keine" in out
+    assert "„Bekannte Proxys“ 192.168.1.5 eintragen" in out
+
+
+def test_the_address_of_the_proxy_can_come_from_the_environment(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_PROXY_IP", "192.168.1.5")
+    assert install(home, tmp_path) == 0
+    assert believed(home) == "192.168.1.5"
+
+
+def test_install_refuses_an_address_for_a_proxy_that_has_none(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    more = ["--domain", "media.example.com", "--proxy", "caddy", "--proxy-ip", "192.168.1.5"]
+    assert install(home, tmp_path, "audiobooks", *more) == 1
+    assert "nur ein eigener Proxy" in capsys.readouterr().err
+    assert install(home, tmp_path, "audiobooks", "--proxy-ip", "proxy.example.com") == 1
+    assert "keine IPv4-Adresse" in capsys.readouterr().err
+    assert not (home / "arr.json").exists()
 
 
 @pytest.fixture
@@ -2031,6 +2080,86 @@ def test_proxy_set_mode_external_after_caddy(proxied: Path, calls: Calls) -> Non
     assert "jellyfin" in state(proxied)["proxy_services"]
 
 
+def test_the_apps_believe_exactly_the_chosen_proxy(proxied: Path, calls: Calls) -> None:
+    assert believed(proxied) == "172.29.60.254"  # Caddy, whose address is fixed
+    assert run(proxied, "-y", "proxy", "set", "--mode", "external", "--ip", "192.168.1.5") == 0
+    assert believed(proxied) == "192.168.1.5"
+    assert "ARR_CADDY_IP" not in envfile.read(proxied / ".env")
+    assert run(proxied, "proxy", "set", "--ip", "127.0.0.1") == 0
+    assert believed(proxied) == "172.29.60.1"  # the server, as the containers see it
+    assert run(proxied, "proxy", "set", "--ip", "") == 0
+    assert believed(proxied) is None
+    assert run(proxied, "proxy", "set", "--mode", "none") == 0
+    assert state(proxied)["proxy_external"] is False
+
+
+def test_proxy_set_ip_alone_means_an_own_proxy(home: Path, tmp_path: Path, calls: Calls) -> None:
+    install(home, tmp_path)
+    assert run(home, "proxy", "set", "--ip", "192.168.1.5, 192.168.1.6") == 0
+    assert state(home)["proxy_external"] is True
+    assert believed(home) == "192.168.1.5,192.168.1.6"
+    assert ("up", "-d") in calls.compose
+
+
+def test_proxy_set_ip_does_not_replace_caddy_by_the_way(
+    proxied: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(proxied, "proxy", "set", "--ip", "192.168.1.5") == 1
+    assert "--mode external --ip 192.168.1.5" in capsys.readouterr().err
+    assert believed(proxied) == "172.29.60.254" and calls.compose == []
+
+
+def test_an_own_proxy_needs_its_address_or_a_domain(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install(home, tmp_path)
+    assert run(home, "proxy", "set", "--mode", "external") == 1
+    assert "--ip 192.168.1.5" in capsys.readouterr().err
+    assert state(home)["proxy_external"] is False and calls.compose == []
+
+
+def test_proxy_setup_asks_who_the_proxy_is(
+    home: Path, tmp_path: Path, calls: Calls, interactive, capsys: pytest.CaptureFixture[str]
+) -> None:
+    install(home, tmp_path)
+    asked = interactive(["7", "2", "everyone", "192.168.1.5", ""])  # wrong, own, wrong, address, -
+    assert run(home, "proxy", "setup") == 0
+    assert [p.split(" ")[0] for p in asked.prompts] == [
+        "Nummer", "Nummer", "IP-Adresse", "IP-Adresse", "Domain",
+    ]  # fmt: skip
+    assert believed(home) == "192.168.1.5"
+    out = capsys.readouterr().out
+    assert "Bisher: keiner" in out and "Newt" not in out  # it is not installed
+    asked = interactive(["", "", "media.example.com"])
+    assert run(home, "proxy", "setup") == 0
+    assert "[2]" in asked.prompts[0] and "[192.168.1.5]" in asked.prompts[1]
+    assert envfile.read(home / ".env")["ARR_DOMAIN"] == "media.example.com"
+    assert "jellyfin" in state(home)["proxy_services"]
+
+
+def test_proxy_modes_when_caddy_was_added_or_removed_on_its_own(
+    proxied: Path, calls: Calls
+) -> None:
+    assert run(proxied, "-y", "remove", "caddy") == 0
+    assert "caddy" in state(proxied)["services_off"]
+    assert run(proxied, "proxy", "set", "--mode", "caddy") == 0
+    assert "caddy" not in state(proxied)["services_off"]
+    assert believed(proxied) == "172.29.60.254"
+    assert run(proxied, "-y", "proxy", "set", "--mode", "none") == 0
+    assert run(proxied, "-y", "add", "caddy") == 0
+    assert state(proxied)["services_on"] == ["caddy"]
+    assert run(proxied, "-y", "proxy", "set", "--mode", "none") == 0
+    assert state(proxied)["services_on"] == [] and "proxy" not in state(proxied)["packages"]
+    assert believed(proxied) is None
+
+
+def test_proxy_setup_needs_a_terminal(
+    proxied: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(proxied, "proxy", "setup") == 1
+    assert "arr proxy set" in capsys.readouterr().err and calls.compose == []
+
+
 def test_proxy_set_mode_caddy_needs_a_domain(
     home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2127,6 +2256,9 @@ def test_config_refuses_bad_proxy_values(proxied: Path, calls: Calls) -> None:
     assert run(proxied, "config", "set", "ARR_DOMAIN", "203.0.113.5") == 1
     assert run(proxied, "config", "set", "ARR_PROXY_TLS", "sometimes") == 1
     assert run(proxied, "config", "set", "ARR_PROXY_EMAIL", "nobody") == 1
+    assert run(proxied, "config", "set", "ARR_PROXY_IP", "everyone") == 1
+    assert run(proxied, "config", "set", "ARR_PROXY_TRUSTED", "192.168.1.5") == 1
+    assert run(proxied, "config", "set", "ARR_SUBNET", "fd00::/64") == 1
     assert envfile.read(proxied / ".env")["ARR_DOMAIN"] == "media.example.com"
 
 
@@ -2168,11 +2300,11 @@ def newt_installed(
 
 
 def edge_members(text: str) -> List[str]:
-    """The services whose block in compose.yaml joins ``arr_edge``."""
+    """The services whose block in compose.yaml joins ``arr_newt``."""
     found = []
     for block in text.split("\n\n"):
         match = re.search(r"^  ([a-z0-9-]+):$", block, re.MULTILINE)
-        if match and "      - arr_edge" in block:
+        if match and re.search(r"^      (- arr_newt|arr_newt:)$", block, re.MULTILINE):
             found.append(match.group(1))
     return found
 
@@ -2208,6 +2340,77 @@ def test_newt_may_reach_the_services_for_people_by_default(newt_installed: Path)
     assert edge_members(composed(newt_installed)) == [
         "audioarr", "filmarr", "audiobookshelf", "jellyfin", "newt",
     ]  # fmt: skip
+
+
+def test_with_newt_the_apps_believe_only_its_container(
+    newt_installed: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert state(newt_installed)["proxy_newt"] is True
+    env = envfile.read(newt_installed / ".env")
+    assert env["ARR_NEWT_SUBNET"] == "172.29.61.0/24" and env["ARR_NEWT_IP"] == "172.29.61.254"
+    assert believed(newt_installed) == "172.29.61.254"
+    capsys.readouterr()
+    assert run(newt_installed, "proxy") == 0
+    out = capsys.readouterr().out
+    assert "nur Newt (Pangolin)" in out and "glauben als Proxy nur: 172.29.61.254" in out
+    assert "http://jellyfin:8096" in out and "arr newt allow" in out
+    assert "„Bekannte Proxys“ 172.29.61.254 eintragen" in out
+
+
+def test_newt_beside_another_proxy_is_not_believed(newt_installed: Path, calls: Calls) -> None:
+    assert run(newt_installed, "proxy", "set", "--mode", "external", "--ip", "192.168.1.5") == 0
+    assert believed(newt_installed) == "192.168.1.5"
+    assert state(newt_installed)["proxy_newt"] is False
+    assert "newt" in edge_members(composed(newt_installed))  # it still runs
+    assert run(newt_installed, "proxy", "set", "--mode", "newt") == 0
+    assert believed(newt_installed) == "172.29.61.254"
+    assert state(newt_installed)["proxy_external"] is False
+
+
+def test_behind_newt_the_names_and_services_are_decided_with_newt(
+    newt_installed: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    for action in ("add", "remove", "snippet"):
+        assert run(newt_installed, "proxy", action, "jellyfin") == 1
+        assert "arr newt" in capsys.readouterr().err
+    assert run(newt_installed, "proxy", "set", "--domain", "media.example.com") == 0
+    capsys.readouterr()
+    assert run(newt_installed, "proxy") == 0
+    assert "https://jellyfin.media.example.com" in capsys.readouterr().out
+    assert run(newt_installed, "newt", "deny", "jellyfin") == 0
+    capsys.readouterr()
+    assert run(newt_installed, "urls") == 0
+    assert "jellyfin.media.example.com" not in capsys.readouterr().out
+    monkeypatch.setattr("arrcli.proxycli.resolve", lambda host: ["198.51.100.7"])
+    assert run(newt_installed, "proxy", "check") == 0
+    out = capsys.readouterr().out
+    assert "auf dem Pangolin läuft" in out and "nicht diese Adresse" not in out
+
+
+def test_proxy_newt_brings_newt_along_at_install_and_needs_it_later(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    assert install(home, tmp_path, "audiobooks,audioarr", "--proxy", "newt", *NEWT_ARGS) == 0
+    assert "newt" in state(home)["packages"] and state(home)["proxy_newt"] is True
+    other = home.parent / "other"
+    assert install(other, tmp_path, "audiobooks,audioarr") == 0
+    assert run(other, "proxy", "set", "--mode", "newt") == 1
+    assert "arr add newt" in capsys.readouterr().err
+
+
+def test_install_with_newt_suggests_it_as_the_proxy(
+    home: Path, tmp_path: Path, calls: Calls, interactive, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARR_NEWT_SECRET", "newt-secret-value-123")
+    asked = interactive(["n", "", "media.example.com", "", "j"])  # no NAS, Newt's services
+    code = run(home, "install", "--packages", "audiobooks,audioarr,newt", *NEWT_ARGS, "--no-start",
+               "--media-dir", str(tmp_path / "media"), *COMMON)  # fmt: skip
+    assert code == 0, asked.prompts
+    assert state(home)["proxy_newt"] is True and "proxy" not in state(home)["packages"]
+    assert "Nummer [3]" in " | ".join(asked.prompts)
 
 
 def test_newt_services_can_be_chosen_at_install(
@@ -2375,7 +2578,7 @@ def test_removing_a_service_takes_it_off_the_list_of_newt(
 def test_removing_newt_forgets_the_list_and_the_network(newt_installed: Path, calls: Calls) -> None:
     assert run(newt_installed, "-y", "remove", "newt") == 0
     assert state(newt_installed)["newt_services"] == []
-    assert "arr_edge" not in composed(newt_installed)
+    assert "arr_newt" not in composed(newt_installed)
 
 
 def test_adding_newt_later_asks_for_its_login(
