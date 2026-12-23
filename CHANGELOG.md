@@ -62,6 +62,22 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   im VPN findet die anderen inzwischen auch beim Namen (gluetun ab 3.41).
 - `arr remove` brach ab, wenn ein Dienst aus dem VPN dabei war oder das VPN selbst (`no such
   service`); die alten Container liefen weiter.
+- `arr restart gluetun`, `arr stop gluetun`, `arr start gluetun` und `arr destroy gluetun` nehmen die
+  Dienste im VPN mit. Bisher hingen sie danach an einem toten Netz und waren nicht erreichbar.
+  `arr vpn restart` und `arr vpn add | remove` denken jetzt auch an eigene Dienste im VPN.
+- **Eigene Dienste** in `compose.custom.yaml`:
+  - Nach `arr destroy`, auf einem neuen Server oder nach `docker network prune` startete mit ihnen
+    gar nichts mehr (`network arr_network declared as external, but could not be found`).
+  - `arr backup` ließ sie gestoppt zurück. Es startet jetzt genau das wieder, was vorher lief.
+  - `arr custom` und die Oberfläche zeigten einen laufenden Dienst ohne `container_name` als „nicht
+    angelegt“.
+  - Einen Dienst, auf den sich die Datei bezieht, entfernt `arr remove` nicht mehr: danach nahm
+    Docker Compose die Dateien nicht mehr an.
+  - Das Beispiel Homepage lief so nicht (`HOMEPAGE_ALLOWED_HOSTS` fehlte, Port 3000 gehört Dockhand).
+- `arr backup` nimmt die Einstellungen der Dienste auch dann mit, wenn sie nicht unter `/opt/arr`
+  liegen (`CONFIG_ROOT`); bisher fehlten sie ohne ein Wort. Es sagt, wenn andere die Sicherung lesen
+  können (SMB-Freigabe), wirft eine halbe Sicherung weg und packt ältere nicht mit ein. Die Anleitung
+  sagt jetzt, wie man eine zurückspielt.
 - Anleitung zu Dockhand: ein Konto anzulegen schützt nicht, die Anmeldung muss unter Settings →
   Authentication eingeschaltet werden.
 - `arr proxy set --mode …` kommt auch damit zurecht, dass Caddy einzeln dazukam (`arr add caddy`)

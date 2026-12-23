@@ -42,11 +42,6 @@ def _load(ctx: Context) -> tuple:
     return state, env
 
 
-def _members(state: State) -> List[str]:
-    """What belongs to the tunnel: the services inside it, then gluetun."""
-    return [*state.tunnelled(), GLUETUN]
-
-
 def host_public_ip() -> str:
     """The address the server itself shows to the internet."""
     for url in IP_ENDPOINTS:
@@ -138,7 +133,7 @@ def check(ctx: Context, a: argparse.Namespace) -> int:
 def start(ctx: Context, a: argparse.Namespace) -> int:
     state, env = _load(ctx)
     install.check_vpn(state, env)
-    ctx.docker.compose("up", "-d", *_members(state))
+    ctx.docker.compose("up", "-d", *install.hang_on_gluetun(ctx, state))
     ctx.console.ok("VPN und die Dienste im Tunnel laufen.")
     return 0
 
@@ -147,7 +142,7 @@ def stop(ctx: Context, a: argparse.Namespace) -> int:
     """The services first: without gluetun they have no network, and stopping gluetun alone
     leaves them running with nothing to connect to."""
     state, _ = _load(ctx)
-    ctx.docker.compose("stop", *_members(state))
+    ctx.docker.compose("stop", *install.hang_on_gluetun(ctx, state))
     ctx.console.ok("VPN und die Dienste im Tunnel sind gestoppt.")
     return 0
 

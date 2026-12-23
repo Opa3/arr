@@ -1041,8 +1041,12 @@ services:
     image: ghcr.io/gethomepage/homepage:latest
     container_name: homepage
     restart: unless-stopped
+    environment:
+      HOMEPAGE_ALLOWED_HOSTS: "192.168.1.10:3001"   # womit du es öffnest
+    volumes:
+      - "${CONFIG_ROOT}/homepage:/app/config"
     ports:
-      - "3000:3000"
+      - "3001:3000"
 ```
 
 | Befehl | Was er tut |
@@ -1054,7 +1058,9 @@ services:
 `arr start`, `arr stop`, `arr restart`, `arr logs` und `arr status` nehmen diese Dienste mit, und
 auch ihre Namen gehen als Argument (`arr start homepage`). Einen eigenen Dienst im Tunnel laufen
 zu lassen geht mit `network_mode: "service:gluetun"` und einem Port bei `gluetun`, das Beispiel
-`tunnel` zeigt es.
+`tunnel` zeigt es. Er stoppt und startet dann mit gluetun, wie die anderen Dienste im Tunnel. Einen
+Dienst von `arr`, auf den sich die Datei bezieht, nimmt `arr remove` nicht weg, bevor du ihn dort
+herausgenommen hast.
 
 ## 9. Einstellungen und Geheimnisse
 
@@ -1101,9 +1107,26 @@ arr backup /srv/backups
 arr update --audioarr 0.15.0 --filmarr 0.6.0
 ```
 
-`arr backup` stoppt die Dienste (damit die Datenbanken ruhig sind), packt `/opt/arr` ohne
-Jellyfins Zwischenspeicher in ein `.tar.gz` (nur für den Besitzer lesbar: **es enthält Passwörter
-und API-Keys**) und startet wieder. `--hot` sichert, ohne zu stoppen. Die Medien sichert das nicht.
+`arr backup` stoppt, was läuft, auch deine eigenen Dienste (damit die Datenbanken ruhig sind), packt
+`/opt/arr` ohne Jellyfins Zwischenspeicher in ein `.tar.gz` und startet genau das wieder. `--hot`
+sichert, ohne zu stoppen. Liegen die Einstellungen der Dienste nicht unter `/opt/arr` (`CONFIG_ROOT`
+in `.env`), kommen sie mit hinein, im Archiv unter `arr-config/`. Die Medien sichert das nicht.
+
+**Die Sicherung enthält Passwörter und API-Keys.** Nur ihr Besitzer kann sie lesen, solange das
+Laufwerk Dateirechte kennt. Eine SMB-Freigabe kennt sie nicht: dort liest die Datei, wer auf die
+Freigabe kommt. `arr` sagt es dann; besser an einen anderen Ort sichern.
+
+**Zurückspielen.** Auf einem neuen Server zuerst Docker und den Befehl `arr` holen, ohne etwas
+einzurichten: `curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash -s -- --no-install`.
+Auf dem alten vorher `arr destroy` (entfernt nur die Container). Dann:
+
+```bash
+sudo tar -xzpf /srv/backups/arr-backup-2026-01-31-040000.tar.gz --numeric-owner -C /opt
+sudo arr config apply
+```
+
+Das legt `/opt/arr` wieder hin, legt fehlende Medienordner an und startet alles. Gibt es im Archiv
+`arr-config/`, gehört dessen Inhalt vorher in den Ordner, der in `.env` als `CONFIG_ROOT` steht.
 
 **arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`), oder mit `get.sh` noch einmal. Die neue Version schreibt
 `compose.yaml` beim nächsten Lauf neu; deine `.env` und `compose.custom.yaml` bleiben.
@@ -1158,6 +1181,7 @@ YAMS und sichert vorher beides.
 | `arr` sagt, in `/opt/arr` sei nichts eingerichtet, obwohl es läuft | du hast bei der Installation einen anderen Ordner gewählt und `/etc/arr/home` fehlt oder ist nicht lesbar (zum Beispiel anderer Benutzer). `arr --home /dein/ordner status`, oder `export ARR_HOME=/dein/ordner`. |
 | `arr vpn check` meldet „geht mit der echten Adresse des Servers ins Netz“ | der Dienst läuft nicht im Tunnel: `arr vpn config` zeigt unter „Im Tunnel“, wer drin ist; `arr vpn add <Dienst>` nimmt ihn hinein. Danach `arr vpn check` noch einmal. |
 | Ein Dienst, den ich ins VPN genommen habe, ist für die anderen nicht mehr erreichbar | im Tunnel heißt er `gluetun:<Port>`, nicht mehr `radarr:7878`. In den Diensten, die ihn benutzen, die Adresse ändern; für AudioARR und Filmarr `arr connect --force`. Siehe [Was durchs VPN geht](#was-durchs-vpn-geht). |
+| Die Dienste im VPN antworten nicht mehr, obwohl gluetun läuft | gluetun wurde allein neu gestartet (abgestürzt, `docker restart gluetun`), sie hängen noch an seinem alten Netz: `arr vpn restart` startet alle zusammen neu. |
 | `arr vpn config` meldet „Das laufende gluetun weicht ab“ | `.env` oder `arr.json` wurden geändert, der Container nicht neu erstellt: `arr config apply`. |
 | gluetun kommt nicht hoch (`unhealthy`) | `arr vpn logs`: meistens stimmen Anbieter, Schlüssel oder Adresse nicht. `arr config set WIREGUARD_PRIVATE_KEY`, `arr vpn set --provider …`, dann `arr config apply`. |
 | Mousehole lässt sich im Browser nicht öffnen oder sagt, der Host sei nicht erlaubt | der Name oder die IP, mit der du es aufrufst, steht nicht in `MOUSEHOLE_ALLOWED_HOSTS`: `arr config set MOUSEHOLE_ALLOWED_HOSTS "localhost,…"`, `arr config apply`. Das Passwort zeigt `arr credentials`. |

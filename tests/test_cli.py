@@ -39,6 +39,10 @@ class Calls:
         self.host_ip = "203.0.113.5"  # the address of the server itself
         self.set_up: Dict[str, bool] = {}  # Jellyfin, … : has it had its first setup?
         self.forwarded_port = ""
+        self.own_in_tunnel: List[str] = []  # services of compose.custom.yaml in gluetun's network
+
+    def running_now(self, home: Home) -> List[str]:
+        return self.running if self.running is not None else home.load_state().services()
 
 
 @pytest.fixture
@@ -56,12 +60,17 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.setattr(Docker, "compose", compose)
     monkeypatch.setattr(Docker, "validate", lambda self: None)
     monkeypatch.setattr(Docker, "logs", lambda self, container, tail=400: seen.logs_text)
+    monkeypatch.setattr(Docker, "running", lambda self: seen.running_now(self.home))
+    monkeypatch.setattr(Docker, "running_services", lambda self: seen.running_now(self.home))
     monkeypatch.setattr(
         Docker,
-        "running",
-        lambda self: (
-            seen.running if seen.running is not None else self.home.load_state().services()
-        ),
+        "sharing_network",
+        lambda self, name: [*self.home.load_state().tunnelled(), *seen.own_in_tunnel],
+    )
+    monkeypatch.setattr(
+        Docker,
+        "ps_text",
+        lambda self: "".join(f"{n}|{s}||arr-{n}-1\n" for n, (s, _) in seen.states.items()),
     )
     monkeypatch.setattr(Docker, "pull_denied", lambda self, image: False)
     monkeypatch.setattr(Docker, "container_state", lambda self, name: seen.states.get(name))
@@ -102,6 +111,12 @@ def install(
 
 def state(home: Path) -> Dict[str, Any]:
     return json.loads((home / "arr.json").read_text(encoding="utf-8"))
+
+
+def own_service(home: Path, *names: str) -> None:
+    """Services of the person's own in ``compose.custom.yaml``."""
+    text = "services:\n" + "".join(f"  {n}:\n    image: example\n" for n in names)
+    (home / "compose.custom.yaml").write_text(text, encoding="utf-8")
 
 
 # --- the plain commands ------------------------------------------------------------------------
@@ -520,7 +535,159 @@ def test_backup_is_private_and_skips_caches(installed: Path, tmp_path: Path, cal
     assert "arr/.env" in names and "arr/arr.json" in names
     assert not any("jellyfin/cache" in n for n in names)
     # Stopped before, started after.
-    assert calls.compose[0] == ("stop",) and calls.compose[-1][:2] == ("up", "-d")
+    assert calls.compose[0] == ("stop",) and calls.compose[-1][0] == "start"
+
+
+def test_whatever_happens_to_gluetun_happens_to_its_tunnel(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Alone, a restarted gluetun leaves the services in its network on the old one, which is dead
+    (seen with real containers), and so do the services of the person's own."""
+    own_service(vpn_installed, "whoami")
+    calls.own_in_tunnel = ["whoami"]
+    everything = ("qbittorrent", "prowlarr", "mousehole", "whoami", "gluetun")
+    assert run(vpn_installed, "restart", "gluetun") == 0
+    assert calls.compose == [("stop", *everything), ("up", "-d", *everything)]
+    assert "qBittorrent, Prowlarr, Mousehole, whoami" in capsys.readouterr().out
+    for command in (["stop"], ["start"], ["-y", "destroy"]):
+        calls.compose.clear()
+        assert run(vpn_installed, *command, "gluetun") == 0
+        assert all(set(everything) <= set(call) for call in calls.compose), calls.compose
+    for action in ("restart", "stop", "start"):
+        calls.compose.clear()
+        assert run(vpn_installed, "vpn", action) == 0
+        assert all(set(everything) <= set(call) for call in calls.compose), calls.compose
+    calls.compose.clear()
+    assert run(vpn_installed, "restart", "audiobookshelf", "gluetun") == 0
+    assert calls.compose[0] == ("stop", "audiobookshelf", *everything)
+    calls.compose.clear()
+    assert run(vpn_installed, "restart", "prowlarr") == 0  # one in the tunnel: only that one
+    assert calls.compose[0] == ("stop", "prowlarr")
+
+
+def test_an_own_service_in_the_tunnel_stops_when_the_tunnel_changes(
+    vpn_installed: Path, calls: Calls
+) -> None:
+    own_service(vpn_installed, "whoami")
+    calls.own_in_tunnel = ["whoami"]
+    assert run(vpn_installed, "vpn", "remove", "mousehole") == 0
+    assert calls.compose[0][0] == "stop" and "whoami" in calls.compose[0]
+
+
+def test_a_service_that_the_own_ones_need_is_not_removed(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """compose would refuse the two files together, and nothing would start any more."""
+    before = (vpn_installed / "arr.json").read_text()
+    own_service(vpn_installed, "whoami")
+    calls.own_in_tunnel = ["whoami"]
+    assert run(vpn_installed, "-y", "remove", "vpn") == 1
+    assert "whoami" in capsys.readouterr().err
+    calls.own_in_tunnel = []
+    own_service(vpn_installed, "mousehole")  # something added to a service of arr
+    assert run(vpn_installed, "-y", "remove", "mam") == 1
+    assert "mousehole" in capsys.readouterr().err
+    assert calls.compose == [] and (vpn_installed / "arr.json").read_text() == before
+
+
+def test_backup_starts_again_what_ran_and_nothing_else(
+    installed: Path, tmp_path: Path, calls: Calls
+) -> None:
+    """The own services too; one that was stopped before stays stopped."""
+    own_service(installed, "whoami")
+    calls.running = ["audiobookshelf", "whoami"]
+    assert run(installed, "backup", str(tmp_path)) == 0
+    assert calls.compose == [("stop",), ("start", "audiobookshelf", "whoami")]
+    calls.compose.clear()
+    calls.running = []
+    later(tmp_path)
+    assert run(installed, "backup", str(tmp_path)) == 0
+    assert calls.compose == []
+    calls.running = ["audiobookshelf"]
+    later(tmp_path)
+    assert run(installed, "backup", "--hot", str(tmp_path)) == 0
+    assert calls.compose == []
+
+
+def later(folder: Path) -> None:
+    """Backups are named by the second: move the ones that are there out of the way."""
+    for file in folder.glob("arr-backup-*.tar.gz"):
+        file.unlink()
+
+
+def test_backup_takes_settings_that_are_kept_elsewhere(
+    installed: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    elsewhere = tmp_path / "ssd" / "settings"
+    (elsewhere / "radarr").mkdir(parents=True)
+    (elsewhere / "radarr" / "radarr.db").write_text("films")
+    (elsewhere / "jellyfin" / "cache").mkdir(parents=True)
+    (elsewhere / "jellyfin" / "cache" / "big.bin").write_text("x")
+    env = envfile.read(installed / ".env")
+    Home(installed).save_env({**env, "CONFIG_ROOT": str(elsewhere)})
+    target = tmp_path / "backups"
+    target.mkdir()
+    assert run(installed, "backup", str(target)) == 0
+    assert str(elsewhere) in capsys.readouterr().out
+    with tarfile.open(next(target.glob("*.tar.gz"))) as tar:
+        names = tar.getnames()
+    assert "arr/.env" in names and "arr-config/radarr/radarr.db" in names
+    assert not any("jellyfin/cache" in n for n in names)
+    later(target)
+    Home(installed).save_env({**env, "CONFIG_ROOT": str(tmp_path / "gone")})
+    calls.compose.clear()
+    assert run(installed, "backup", str(target)) == 1  # not "done" without a single database
+    assert "CONFIG_ROOT" in capsys.readouterr().err
+    assert calls.compose == [] and not list(target.iterdir())
+
+
+def test_a_backup_in_the_folder_of_arr_does_not_pack_the_older_ones(
+    installed: Path, calls: Calls
+) -> None:
+    folder = installed / "backups"
+    folder.mkdir()
+    (folder / "arr-backup-2026-01-01-000000.tar.gz").write_text("old")
+    (folder / "notes.txt").write_text("keep")
+    assert run(installed, "backup", str(folder)) == 0
+    newest = max(folder.glob("arr-backup-*.tar.gz"))
+    with tarfile.open(newest) as tar:
+        names = [n for n in tar.getnames() if n.startswith("arr/backups")]
+    assert sorted(names) == ["arr/backups", "arr/backups/notes.txt"]
+
+
+def test_backup_says_when_others_can_read_it(
+    installed: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    """An SMB share gives every file the same rights, whatever is asked for."""
+    assert run(installed, "backup", str(tmp_path)) == 0
+    assert "Dateirechte" not in capsys.readouterr().out
+    later(tmp_path)
+    real_open = os.open
+
+    def open_on_a_share(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        fd = real_open(path, flags, mode, **kwargs)
+        if str(path).endswith(".tar.gz"):
+            os.fchmod(fd, 0o664)
+        return fd
+
+    monkeypatch.setattr("arrcli.commands.os.open", open_on_a_share)
+    assert run(installed, "backup", str(tmp_path)) == 0
+    assert "Dateirechte" in capsys.readouterr().out
+
+
+def test_half_a_backup_is_thrown_away_and_the_services_start_again(
+    installed: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    def full(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(tarfile.TarFile, "add", full)
+    assert run(installed, "backup", str(tmp_path)) == 1
+    assert "No space left" in capsys.readouterr().err
+    assert not list(tmp_path.glob("arr-backup-*"))
+    assert calls.compose[-1][0] == "start"
 
 
 def test_backup_into_a_missing_folder(
@@ -1475,13 +1642,14 @@ def test_custom_list_example_and_edit(
     (installed / "compose.custom.yaml").write_text(
         'name: arr\nservices:\n  whoami:\n    image: "traefik/whoami"\n', encoding="utf-8"
     )
-    calls.states["whoami"] = ("running", "")
     monkeypatch.setenv("EDITOR", "true")  # an "editor" that changes nothing
     assert run(installed, "custom", "edit") == 0
     capsys.readouterr()
     assert run(installed, "custom") == 0
-    out = capsys.readouterr().out
-    assert "whoami" in out and "läuft" in out
+    assert re.search(r"whoami +nicht angelegt", capsys.readouterr().out)
+    calls.states["whoami"] = ("running", "")  # its container is called arr-whoami-1
+    assert run(installed, "custom") == 0
+    assert re.search(r"whoami +läuft", capsys.readouterr().out)
 
 
 def test_custom_edit_reports_what_docker_compose_refuses(

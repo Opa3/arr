@@ -10,7 +10,8 @@ from collections import deque
 from typing import Deque, Dict, List, Optional, Protocol, Tuple
 
 from arrcli import nas
-from arrcli.compose import PROJECT
+from arrcli.catalog import NEWT, SERVICES
+from arrcli.compose import NETWORK, PROJECT
 from arrcli.config import Home
 from arrcli.ui import UserError
 
@@ -70,24 +71,32 @@ class Docker:
 
     # --- compose ----------------------------------------------------------------------------
 
-    def base(self) -> List[str]:
-        cmd = [
+    def _base(self) -> List[str]:
+        """``docker compose`` with the file of arr, without the person's own."""
+        return [
             "docker", "compose",
             "--project-directory", str(self.home.path),
             "-f", str(self.home.compose_file),
         ]  # fmt: skip
+
+    def base(self) -> List[str]:
+        cmd = self._base()
         if self.home.custom_file.exists():
             cmd += ["-f", str(self.home.custom_file)]
         return cmd
 
     STARTING = ("up", "start", "restart", "create", "run")
     """The compose commands that make containers run: not while the NAS is missing."""
+    CREATING = ("up", "create", "run")
+    """The compose commands that make containers, and with them the network."""
 
     def compose(self, *args: str, capture: bool = False, check: bool = True) -> str:
         """Run ``docker compose …``. With ``capture`` the output is returned, else it is shown
         (or, with a ``sink``, handed to it line by line)."""
         if args and args[0] in self.STARTING:
             nas.require_mounted(nas.System(), self.home.load_state().nas)
+        if args and args[0] in self.CREATING:
+            self._make_network()
         cmd = self.base() + list(args)
         if self.sink is not None and not capture:
             return self._stream(cmd, args, check)
@@ -101,6 +110,37 @@ class Docker:
                 + (f"\n{detail}" if detail else "")
             )
         return result.stdout if capture else ""
+
+    def _make_network(self) -> None:
+        """Own services (``compose.custom.yaml``) join the network of arr as an ``external`` one,
+        and compose looks for those before it makes its own: on a new server, or after ``arr
+        destroy``, nothing at all would start. So the network comes first. Compose makes it itself
+        (with its own labels) from the file of arr alone, for a service scaled to 0: that takes no
+        image and leaves no container."""
+        if not self.home.custom_services():
+            return
+        state = self.home.load_state()
+        inside = [*state.tunnelled(), NEWT]  # these have another network
+        names = [n for n in state.services() if n not in inside and not SERVICES[n].network_mode]
+        if not names or self._network_exists():
+            return
+        cmd = [
+            *self._base(), "up", "--no-start", "--pull", "never", "--scale", f"{names[0]}=0",
+            names[0],
+        ]  # fmt: skip
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, check=False, cwd=str(self.home.path)
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip()
+            raise UserError(f"Docker konnte das Netz {NETWORK} nicht anlegen.\n{detail}")
+
+    @staticmethod
+    def _network_exists() -> bool:
+        result = subprocess.run(
+            ["docker", "network", "inspect", NETWORK], capture_output=True, check=False
+        )
+        return result.returncode == 0
 
     def _stream(self, cmd: List[str], args: Tuple[str, ...], check: bool) -> str:
         """``compose`` with the output going to the sink as it comes. Compose prints plain lines
@@ -137,6 +177,17 @@ class Docker:
             )
         return ""
 
+    def sharing_network(self, name: str) -> List[str]:
+        """The services that live in the network of the container ``name`` (``network_mode:
+        "service:gluetun"``), the person's own ones too. Empty if compose cannot say."""
+        out = self.compose("config", "--format", "json", capture=True, check=False)
+        try:
+            services = json.loads(out).get("services") or {}
+        except ValueError:
+            return []
+        modes = (f"service:{name}", f"container:{name}")
+        return [n for n, service in services.items() if service.get("network_mode") in modes]
+
     def validate(self) -> Optional[str]:
         """``docker compose config`` on the generated files: None if fine, else the error."""
         cmd = self.base() + ["config", "--quiet"]
@@ -157,13 +208,21 @@ class Docker:
         out = self.compose("ps", "--format", "{{.Name}}", "--status", "running", capture=True)
         return [line.strip() for line in out.splitlines() if line.strip()]
 
+    def running_services(self) -> List[str]:
+        """The services of this project that run now, the person's own ones too."""
+        out = self.compose("ps", "--services", "--status", "running", capture=True)
+        return [line.strip() for line in out.splitlines() if line.strip()]
+
     def ps_text(self) -> str:
-        """One line per container of this project, stopped ones too: ``name|state|status`` (what
-        ``docker ps`` prints: ``exited|Exited (0) 2 hours ago``, ``running|Up 3 hours (healthy)``).
-        Raises ``UserError`` if docker does not answer."""
+        """One line per container of this project, stopped ones too:
+        ``service|state|status|container`` (state and status as ``docker ps`` prints them:
+        ``exited|Exited (0) 2 hours ago``, ``running|Up 3 hours (healthy)``). An own service
+        without a ``container_name`` runs as ``arr-<service>-1``. Raises ``UserError`` if docker
+        does not answer."""
+        service = '{{.Label "com.docker.compose.service"}}'
         return self._read(
             ["docker", "ps", "--all", "--filter", f"label=com.docker.compose.project={PROJECT}",
-             "--format", "{{.Names}}|{{.State}}|{{.Status}}"],
+             "--format", service + "|{{.State}}|{{.Status}}|{{.Names}}"],
         )  # fmt: skip
 
     def stats_text(self) -> str:

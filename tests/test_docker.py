@@ -1,0 +1,143 @@
+"""What arr runs through ``docker``: the commands themselves, against a stand-in for
+``subprocess.run`` that knows whether the network of arr exists."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, List
+
+import pytest
+
+from arrcli import compose, monitor
+from arrcli.config import Home, State
+from arrcli.docker import Docker
+from arrcli.ui import UserError
+
+OWN = """\
+networks:
+  default:
+    external: true
+    name: arr_network
+services:
+  whoami:
+    image: "traefik/whoami"
+"""
+
+
+class Shell:
+    def __init__(self) -> None:
+        self.commands: List[List[str]] = []
+        self.network = False
+        self.refuse_network = ""
+        self.answer = ""
+
+    def run(self, command: List[str], **kwargs: Any) -> Any:
+        self.commands.append(command)
+        code, out, err = 0, self.answer, ""
+        if command[1] == "network":
+            code = 0 if self.network else 1
+        elif "--no-start" in command:
+            if self.refuse_network:
+                code, err = 1, self.refuse_network
+            else:
+                self.network = True
+        return type("Done", (), {"returncode": code, "stdout": out, "stderr": err})()
+
+    def compose_calls(self) -> List[str]:
+        """What came after ``docker compose --project-directory …``."""
+        return [" ".join(c[4:]) for c in self.commands if c[1] == "compose"]
+
+
+@pytest.fixture
+def shell(monkeypatch: pytest.MonkeyPatch) -> Shell:
+    seen = Shell()
+    monkeypatch.setattr("arrcli.docker.subprocess.run", seen.run)
+    return seen
+
+
+def installed(tmp_path: Path, packages: List[str], own: str = OWN, **kw: Any) -> Docker:
+    home = Home(tmp_path)
+    state = State(packages=packages, **kw)
+    home.save_state(state)
+    home.compose_file.write_text(compose.render(state), encoding="utf-8")
+    if own:
+        home.custom_file.write_text(own, encoding="utf-8")
+    return Docker(home)
+
+
+# --- the network that own services join -----------------------------------------------------------
+
+
+def test_the_network_is_there_before_own_services_look_for_it(tmp_path: Path, shell: Shell) -> None:
+    """compose checks ``external`` networks before it makes its own: on a new server, or after
+    ``arr destroy``, nothing at all would start."""
+    docker = installed(tmp_path, ["movies"])
+    docker.compose("up", "-d")
+    mine, own = f"-f {tmp_path}/compose.yaml", f"-f {tmp_path}/compose.custom.yaml"
+    assert shell.compose_calls() == [
+        f"{mine} up --no-start --pull never --scale radarr=0 radarr",
+        f"{mine} {own} up -d",
+    ]
+    shell.commands.clear()
+    docker.compose("up", "-d")  # now it is there
+    assert shell.compose_calls() == [f"{mine} {own} up -d"]
+
+
+def test_without_own_services_compose_makes_the_network_as_ever(
+    tmp_path: Path, shell: Shell
+) -> None:
+    docker = installed(tmp_path, ["movies"], own=compose.CUSTOM_TEMPLATE)
+    docker.compose("up", "-d")
+    assert len(shell.commands) == 1
+
+
+@pytest.mark.parametrize("command", ["stop", "start", "restart", "ps", "down", "pull"])
+def test_only_making_containers_needs_the_network(
+    tmp_path: Path, shell: Shell, command: str
+) -> None:
+    installed(tmp_path, ["movies"]).compose(command)
+    assert len(shell.commands) == 1
+
+
+def test_the_network_is_made_for_a_service_that_is_in_it(tmp_path: Path, shell: Shell) -> None:
+    """Not for one in the tunnel, on the network of the host, or on that of Newt."""
+    docker = installed(tmp_path, ["movies", "vpn", "newt", "beszel"], vpn_all=True)
+    docker.compose("up", "-d")
+    assert "--scale gluetun=0 gluetun" in shell.compose_calls()[0]
+
+
+def test_a_network_that_docker_refuses_is_reported(tmp_path: Path, shell: Shell) -> None:
+    shell.refuse_network = "Pool overlaps with other one on this address space"
+    with pytest.raises(UserError, match="Pool overlaps"):
+        installed(tmp_path, ["movies"]).compose("up", "-d")
+
+
+# --- who shares the network of gluetun ------------------------------------------------------------
+
+
+def test_who_shares_the_network_of_gluetun(tmp_path: Path, shell: Shell) -> None:
+    docker = installed(tmp_path, ["movies", "vpn"])
+    services = {
+        "gluetun": {"image": "x"},
+        "prowlarr": {"network_mode": "service:gluetun"},
+        "whoami": {"network_mode": "container:gluetun"},
+        "agent": {"network_mode": "host"},
+    }
+    shell.answer = json.dumps({"services": services})
+    assert docker.sharing_network("gluetun") == ["prowlarr", "whoami"]
+    for nonsense in ("", "not json", json.dumps({"services": None})):
+        shell.answer = nonsense
+        assert docker.sharing_network("gluetun") == []
+
+
+# --- docker ps by service -------------------------------------------------------------------------
+
+
+def test_containers_are_known_by_their_service(tmp_path: Path, shell: Shell) -> None:
+    """An own service without a ``container_name`` runs as ``arr-whoami-1``."""
+    shell.answer = "radarr|running|Up 3 hours|radarr\nwhoami|running|Up 2 hours|arr-whoami-1\n"
+    live = monitor.parse_ps(installed(tmp_path, ["movies"]).ps_text())
+    assert live["whoami"].state == "running" and live["whoami"].container == "arr-whoami-1"
+    assert live["radarr"].container == ""
+    assert '{{.Label "com.docker.compose.service"}}|' in shell.commands[0][-1]

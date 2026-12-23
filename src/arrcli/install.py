@@ -510,6 +510,42 @@ def confirm_real_address(ctx: Context, before: List[str], state: State) -> None:
         raise UserError("Abgebrochen, es bleibt, wie es war.")
 
 
+def own_in_tunnel(ctx: Context) -> List[str]:
+    """The person's own services (``compose.custom.yaml``) that live in the network of gluetun."""
+    if not ctx.home.custom_services():
+        return []
+    installed = ctx.home.load_state().services()
+    return [n for n in ctx.docker.sharing_network(GLUETUN) if n not in installed]
+
+
+def hang_on_gluetun(ctx: Context, state: State) -> List[str]:
+    """What stops and starts together with gluetun: the services in its tunnel, the person's own
+    ones too, then gluetun itself. Without it they have no network, and if only gluetun starts
+    again they stay on the old one, which is dead."""
+    return [*state.tunnelled(), *own_in_tunnel(ctx), GLUETUN]
+
+
+def with_tunnel(ctx: Context, names: List[str]) -> List[str]:
+    """The services a command was given; if gluetun is one of them, with all that hang on it."""
+    if GLUETUN not in names:
+        return names
+    together = hang_on_gluetun(ctx, ctx.home.load_state())
+    return [n for n in names if n not in together] + together
+
+
+def check_own_services(ctx: Context, gone: List[str]) -> None:
+    """``UserError`` if ``compose.custom.yaml`` builds on a service that is to go: compose would
+    refuse the two files together, and nothing would start any more."""
+    needed = [n for n in ctx.home.custom_services() if n in gone]
+    if GLUETUN in gone:
+        needed += own_in_tunnel(ctx)
+    if needed:
+        raise UserError(
+            f"In {ctx.home.custom_file} steht noch etwas, das davon abhängt: {', '.join(needed)}. "
+            "Erst dort herausnehmen: arr custom edit"
+        )
+
+
 def take_down(ctx: Context, before: List[str], gone: List[str], capture: bool = False) -> None:
     """Stop and remove the containers of services that leave the installation. Call it before
     ``write_all``: compose refuses names that compose.yaml does not have any more. If gluetun is
@@ -535,8 +571,9 @@ def apply_tunnel(
     compose.yaml any more is gone already (``take_down``)."""
     after = state.tunnelled()
     if sorted(before) != sorted(after):
-        installed = state.services()
-        names = [n for n in dict.fromkeys([*before, *after, GLUETUN]) if n in installed]
+        own = own_in_tunnel(ctx)
+        installed = [*state.services(), *own]
+        names = [n for n in dict.fromkeys([*before, *after, *own, GLUETUN]) if n in installed]
         if names:
             ctx.docker.compose("stop", *names, capture=capture)
     args = ["up", "-d"] + (["--remove-orphans"] if remove_orphans else [])
