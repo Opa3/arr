@@ -11,7 +11,9 @@ import contextlib
 import errno
 import os
 import secrets
+import shutil
 import stat
+import subprocess
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -151,6 +153,7 @@ def replace(path: Path, data: bytes, mode: int = 0o644) -> None:
         handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode, dir_fd=folder)
         try:
             with os.fdopen(handle, "wb") as out:
+                os.fchmod(out.fileno(), mode)  # whatever the umask of who runs this
                 out.write(data)
             os.replace(name, path.name, src_dir_fd=folder, dst_dir_fd=folder)
         except BaseException:
@@ -158,3 +161,66 @@ def replace(path: Path, data: bytes, mode: int = 0o644) -> None:
             raise
     finally:
         os.close(folder)
+
+
+def _handle(folder: int) -> str:
+    """A folder that is open, as a path for another program (which needs ``pass_fds``)."""
+    return f"/proc/self/fd/{folder}"
+
+
+def copy_folder(source: Path, target: Path) -> None:
+    """Copy a folder with its owners, rights, times and links as they are. ``target`` is made here
+    and must not exist. Raises ``OSError``; what was copied until then stays."""
+    inside = _open_itself(source)
+    try:
+        above = open_folder(target.parent)
+        try:
+            os.mkdir(target.name, 0o700, dir_fd=above)
+        finally:
+            os.close(above)
+        made = _open_itself(target)
+        try:
+            done = subprocess.run(
+                ["cp", "-a", f"{_handle(inside)}/.", f"{_handle(made)}/."],
+                pass_fds=(inside, made), capture_output=True, text=True, check=False,
+            )  # fmt: skip
+        finally:
+            os.close(made)
+    finally:
+        os.close(inside)
+    if done.returncode != 0:
+        lines = (done.stderr or "").strip().splitlines()
+        raise OSError(lines[-1] if lines else f"cp Code {done.returncode}")
+
+
+def remove_folder(path: Path) -> None:
+    """Delete a folder with all that is in it, if it is there. A link with that name goes too, not
+    what it leads to."""
+    above = open_folder(path.parent)
+    try:
+        there = Path(_handle(above)) / path.name
+        if there.is_symlink():
+            os.unlink(path.name, dir_fd=above)
+        elif there.exists():
+            shutil.rmtree(there)
+    finally:
+        os.close(above)
+
+
+def move(old: Path, new: Path) -> None:
+    """Rename a folder within the folder it is in. Links on the way are not followed."""
+    above = open_folder(old.parent)
+    try:
+        os.rename(old.name, new.name, src_dir_fd=above, dst_dir_fd=above)
+    finally:
+        os.close(above)
+
+
+def size_of(path: Path) -> int:
+    """How much room a folder takes, in bytes."""
+    total = 0
+    for where, _folders, names in os.walk(path):
+        for name in names:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(where, name)).st_blocks * 512
+    return total

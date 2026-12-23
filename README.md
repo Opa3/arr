@@ -62,7 +62,7 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 
 `tui` (auch: `arr` allein), `install`, `start`, `stop`, `restart`, `status`, `logs`, `pull`,
 `update`, `add`, `remove`, `config`, `connect`, `credentials`, `backup`, `urls`, `destroy`,
-`self-update`, dazu fünf, die etwas verwalten:
+`self-update`, dazu einige, die etwas verwalten:
 
 - `arr vpn status | check | start | stop | restart | logs | config | set | add | remove | providers`:
   das VPN betreiben, die aktuelle Einstellung von gluetun sehen und wählen, welche Dienste durch das
@@ -75,6 +75,9 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   (`.env`), Geheimnisse nie in der Befehlszeile
 - `arr newt status | allow | deny`: was Newt (Pangolin) erreichen darf; vorgegeben nur die Dienste für
   Leute, in einem eigenen Docker-Netz
+- `arr updater status | on | off`: AudioARR und Filmarr aus der App heraus aktualisieren, mit
+  Sicherung und Rückweg, ohne ihnen Docker-Zugang zu geben; `arr update audioarr` macht dasselbe
+  von Hand
 - `arr custom list | edit | example`: eigene Dienste in `compose.custom.yaml`
 
 `arr --help` zeigt sie mit Beispielen.

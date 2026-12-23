@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import compose, files, firstrun, prepare, providers, proxy
+from arrcli import compose, files, firstrun, prepare, providers, proxy, updater
 from arrcli.catalog import (
     CADDY,
     DEFAULT_TUNNEL,
@@ -98,6 +98,7 @@ def ensure_folders(ctx: Context, state: State, env: Dict[str, str]) -> None:
     root = proxy.config_root(ctx.home, env)
     media, config = prepare.folders(state, Path(env["MEDIA_ROOT"]), root)
     created, warning = prepare.create_folders(media, config, *owner_of(env))
+    updater.ensure_folders(ctx.home, state, env)
     if created:
         ctx.console.ok(f"{len(created)} Ordner angelegt.")
     if warning:

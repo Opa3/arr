@@ -142,6 +142,9 @@ def _service(svc: Service, state: State) -> List[str]:
     if svc.media:
         volumes.append("${MEDIA_ROOT}:/data")
     volumes += svc.extra_volumes
+    if state.updater and svc.releases:  # the update button (updater.py): ask, and see how it goes
+        volumes.append(f"./updater/{svc.name}/inbox:/arr/inbox")
+        volumes.append(f"./updater/{svc.name}/status:/arr/status:ro")
     if svc.docker_socket:
         mode = ":ro" if svc.docker_socket == "ro" else ""
         volumes.append(f"{DOCKER_SOCKET}:{DOCKER_SOCKET}{mode}")
