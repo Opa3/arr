@@ -36,7 +36,7 @@ src/arrcli/
   connect/links.py       die Verbindungen der Dienste untereinander (Tabelle und Handler)
   connect/servarr.py     Radarr, Sonarr, Prowlarr: Einträge anlegen über das Schema des Dienstes
   connect/overview.py    `arr connect --list` und die Ansicht der Oberfläche: Stand und Adressen
-  connect/managed.py     qBittorrent-Zugang und SABnzbd-Hostliste
+  connect/managed.py     qBittorrent-Zugang; Hostliste, Ordner und Kategorien von SABnzbd
 tests/                   pytest; fakes.py hat Nachbauten von AudioARR/Filmarr/Diensten
 ```
 
@@ -218,7 +218,9 @@ Server probiert (Probebetrieb):
 - die Ersteinrichtung von AudioARR und Filmarr über `arr connect` an den echten Apps
 - Jellyfins Datenbank als Quelle für den API-Schlüssel (Tabelle `ApiKeys` aus der Dokumentation und
   den Quellen, nicht an mehreren Versionen geprüft)
-- der qBittorrent-Zugang aus dem vorläufigen Passwort und die `host_whitelist` von SABnzbd
+- der qBittorrent-Zugang aus dem vorläufigen Passwort und in SABnzbd die `host_whitelist`, die
+  Ordner und die Kategorien (gebaut nach den Quellen von qBittorrent 5.2 und 5.3 und SABnzbd 5.2; die
+  Nachbauten in `tests/fakes.py` antworten so)
 - gluetun mit einem echten Anbieter, auch der HTTP-Proxy für AudioARR, der weitergeleitete Port
   (`arr vpn status` liest ihn aus `/tmp/gluetun/forwarded_port`, nicht an einer echten gluetun-
   Version geprüft) und die Umgebung des laufenden Containers in `arr vpn config`

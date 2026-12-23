@@ -370,9 +370,11 @@ oder die Taste `p` in der Oberfläche). Bazarr für Untertitel gehört schon zu 
   Host-Netz. Beim Installieren fragt `arr` nach dem öffentlichen Schlüssel des Hubs
   (`BESZEL_KEY`, Hub → Add System); `BESZEL_HUB_URL` und `BESZEL_TOKEN` sind nur nötig, wenn der
   Agent sich beim Hub melden soll statt umgekehrt. Ohne Schlüssel startet er nicht.
-- **Dockhand** (`:3000`) verwaltet Container, Images und Stacks im Browser. **Beim ersten Öffnen ist
-  die Anmeldung aus**, bis das erste Konto angelegt ist: sofort tun, und den Port nicht ins Netz
-  stellen.
+- **Dockhand** (`:3000`) verwaltet Container, Images und Stacks im Browser. **Die Anmeldung ist aus,
+  bis du sie selbst einschaltest; ein Konto anzulegen reicht nicht.** Gleich nach dem Start unter
+  Settings → Authentication einen Benutzer anlegen und dann oben die Anmeldung einschalten. Bis
+  dahin steuert jeder, der den Port erreicht, damit Docker und so den ganzen Server. Den Port nicht
+  ins Internet stellen.
 - **Autoheal** startet Container neu, deren Healthcheck fehlschlägt. Es beobachtet nur Container
   mit dem Etikett `autoheal=true` (das setzt `arr`) und nur solche, die einen Healthcheck haben:
   AudioARR, Filmarr, Seerr und SearXNG haben einen, bei den anderen Images hängt es vom Image ab.
@@ -522,6 +524,10 @@ Ports 80 und 443 des Servers). Gewählt wird bei der Installation und später je
 
 `--no-apply` schreibt nur und startet nichts; `arr config apply` übernimmt später. `arr vpn config`
 und `arr config` zeigen, wer im Tunnel ist.
+
+Bevor qBittorrent das VPN verlässt (`arr vpn remove`, `arr vpn set --services`, `arr remove vpn` oder
+`v` in der Oberfläche), sagt `arr`, dass es danach mit deiner eigenen IP-Adresse weiterlädt, und
+fragt nach. Ohne Terminal bricht es ab; mit `-y` geht es ohne Frage weiter.
 
 Was dabei anders wird, und was du wissen solltest:
 
@@ -883,7 +889,9 @@ sie installiert haben):
    setzt den Download-Ordner auf `/data/downloads/torrents` (`arr credentials` zeigt das Passwort).
    In Radarr und Sonarr trägt `arr connect` es als Download-Client ein, mit den Kategorien `radarr`
    und `tv-sonarr` (4K: `radarr4k`, `sonarr4k`). AudioARR nimmt die Kategorie `audioarr`; die
-   Kategorien nicht mischen.
+   Kategorien nicht mischen. Mit `usenet` macht `arr connect` dasselbe für **SABnzbd** (`:8080`):
+   es lädt nach `/data/downloads/usenet/…` und bekommt die Kategorien; du gehst nur den Assistenten
+   von SABnzbd durch und trägst deinen Usenet-Server ein.
 4. **Radarr, Sonarr**: die Stammordner `/data/movies` und `/data/tv` (4K: `/data/movies-4k`,
    `/data/tv-4k`) trägt `arr connect` ein, wenn noch keiner da ist. Das **Qualitätsprofil** stellst
    du selbst ein, siehe auch [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k).
@@ -1038,7 +1046,7 @@ YAMS und sichert vorher beides.
 | Newt meldet sich nicht bei Pangolin (`arr logs newt`) | ID oder Secret stimmen nicht (`arr config set NEWT_SECRET`, dann `arr config apply`), oder die Adresse von Pangolin (`PANGOLIN_ENDPOINT`) ist falsch. Newt braucht nur ausgehende Verbindungen. |
 | Pangolin zeigt eine Ressource, aber die Seite lädt nicht | der Dienst ist für Newt nicht freigegeben (`arr newt status` zeigt, was Newt erreicht), oder in Pangolin steht der Port von der Serverseite statt des Ports im Container (Zeile aus `arr newt status` nehmen). |
 | Autoheal startet nichts neu, obwohl ein Dienst hängt | Autoheal sieht nur Container mit Healthcheck. `docker inspect --format '{{.State.Health.Status}}' NAME` zeigt, ob der Container einen hat; ohne Healthcheck bleibt er unberührt. |
-| Dockhand, qui oder Homarr lassen jeden herein | beim ersten Öffnen ist die Anmeldung aus, bis das erste Konto angelegt ist. Sofort anlegen und den Port nicht ins Netz stellen. |
+| Dockhand, qui oder Homarr lassen jeden herein | qui und Homarr sind offen, bis das erste Konto angelegt ist. Dockhand bleibt auch danach offen: unter Settings → Authentication die Anmeldung einschalten. Sofort tun und den Port nicht ins Internet stellen. |
 | `arr self-update` scheitert beim Holen | Netz und lokale Änderungen im Ordner von `arr` prüfen. Nur bei einer eigenen privaten Kopie: `GITHUB_TOKEN` (Leserecht) in der Umgebung. |
 | „Das NAS ließ sich nicht einbinden“ | die Meldung darunter nennt die wahrscheinliche Ursache. Bei NFS meist: die Adresse des Servers ist am NAS nicht zugelassen („access denied by server“) oder der Pfad stimmt nicht (`showmount -e <NAS>` zeigt die Pfade); bei SMB: Benutzer oder Passwort, oder die SMB-Version (`--nas-options vers=3.0`, bei alten Geräten `vers=2.1`). |
 | „Das NAS ist nicht eingebunden … Die Dienste würden sonst in einen leeren Ordner schreiben“ | der Medienordner fehlt (NAS aus beim Hochfahren, Netz weg). `sudo arr nas mount`, danach `arr restart`. `arr nas status` zeigt, was fehlt. |

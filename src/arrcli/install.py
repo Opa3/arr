@@ -465,6 +465,44 @@ def pick_tunnel(ctx: Context, state: State, given: str = "") -> None:
             console.warn("Nichts gewählt: es bleibt bei den Downloadern.")
 
 
+TORRENT_CLIENTS = ("qbittorrent",)
+"""Who loads and shares with strangers: their address is what a VPN is for."""
+
+
+def leaving_torrents(before: List[str], state: State) -> List[str]:
+    """The torrent clients that were in the tunnel (``before``) and go on outside of it."""
+    now = state.tunnelled()
+    return [n for n in TORRENT_CLIENTS if n in before and n not in now and n in state.services()]
+
+
+def real_address_warning(names: List[str]) -> str:
+    return (
+        f"{service_titles(names)} läuft danach ohne VPN und lädt und verteilt Torrents sofort mit "
+        "deiner eigenen IP-Adresse weiter, sichtbar für alle, die mitladen."
+    )
+
+
+def confirm_real_address(ctx: Context, before: List[str], state: State) -> None:
+    """Ask before a torrent client goes on without the VPN; no is a ``UserError``."""
+    leaving = leaving_torrents(before, state)
+    if not leaving:
+        return
+    ctx.console.warn(real_address_warning(leaving))
+    if not ctx.console.confirm("Wirklich ohne VPN?", default=False):
+        raise UserError("Abgebrochen, es bleibt, wie es war.")
+
+
+def take_down(ctx: Context, before: List[str], gone: List[str], capture: bool = False) -> None:
+    """Stop and remove the containers of services that leave the installation. Call it before
+    ``write_all``: compose refuses names that compose.yaml does not have any more. If gluetun is
+    one of them, what runs in its tunnel stops first (without gluetun it has no network)."""
+    if GLUETUN in gone:
+        staying = [n for n in before if n not in gone]
+        if staying:
+            ctx.docker.compose("stop", *staying, capture=capture)
+    ctx.docker.compose("rm", "--stop", "--force", *gone, capture=capture)
+
+
 def apply_tunnel(
     ctx: Context,
     before: List[str],
@@ -475,11 +513,14 @@ def apply_tunnel(
     """Put the containers into line with ``state`` after services moved into or out of the
     tunnel (``before`` is who was in). A published port moves between the service and gluetun,
     and docker refuses a port that the old container still holds: so everything that is or was in
-    the tunnel, and gluetun, stops first, and ``up`` creates them again."""
+    the tunnel, and gluetun, stops first, and ``up`` creates them again. What is not in the new
+    compose.yaml any more is gone already (``take_down``)."""
     after = state.tunnelled()
     if sorted(before) != sorted(after):
-        names = list(dict.fromkeys([*before, *after, GLUETUN]))
-        ctx.docker.compose("stop", *names, capture=capture)
+        installed = state.services()
+        names = [n for n in dict.fromkeys([*before, *after, GLUETUN]) if n in installed]
+        if names:
+            ctx.docker.compose("stop", *names, capture=capture)
     args = ["up", "-d"] + (["--remove-orphans"] if remove_orphans else [])
     ctx.docker.compose(*args, capture=capture)
 

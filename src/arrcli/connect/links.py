@@ -19,6 +19,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from arrcli.catalog import SERVICES
 from arrcli.connect.keys import Found
+from arrcli.connect.managed import sabnzbd_category
 from arrcli.connect.servarr import Servarr, explain, fields_of, fill, norm_url, tag_id
 from arrcli.connect.wire import Options, Report, service_url
 from arrcli.http import Http, HttpError
@@ -285,6 +286,15 @@ def download_client(net: Net, link: Link) -> None:
                 )
         if net.options.dry_run:
             return net.say(link, "todo", f"würde {host}:{port} eintragen (Trockenlauf).")
+        if client == "sabnzbd":  # qBittorrent gets the category from Radarr and Sonarr
+            try:
+                key = net.item(client).api_key
+                sabnzbd_category(net.control(client), key, CATEGORIES[target])
+            except HttpError as error:
+                state = "blocked" if error.status == 0 else "fail"
+                return net.say(
+                    link, state, f"Kategorie „{CATEGORIES[target]}“ in SABnzbd: {error.message}."
+                )
         template = arr.template("downloadclient", implementation)
         unknown = fill(template, values)
         template.update(name=net.title(client), enable=True)

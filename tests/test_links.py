@@ -13,7 +13,7 @@ import pytest
 from arrcli.connect import links, overview, wire
 from arrcli.connect.keys import discover
 
-from fakes import FakeBazarr, FakeSeerr, FakeServarr, FakeServer
+from fakes import FakeBazarr, FakeSabnzbd, FakeSeerr, FakeServarr, FakeServer
 
 KEYS = {
     "radarr": "radarr-key-1",
@@ -65,10 +65,16 @@ class Stack:
             server = FakeServarr("prowlarr", KEYS[name])
         elif name == "bazarr":
             server = FakeBazarr(KEYS[name])
+        elif name == "sabnzbd":
+            server = FakeSabnzbd(KEYS[name])
         else:
             server = FakeSeerr(KEYS[name])
         self.stack.enter_context(server)
         self.servers[name] = server
+        for other in self.servers.values():  # Radarr and Sonarr test their SABnzbd
+            if isinstance(other, FakeServarr):
+                found = self.servers.get("sabnzbd")
+                other.sabnzbd = found if isinstance(found, FakeSabnzbd) else None
         return server
 
     def options(self, **kw: Any) -> wire.Options:
@@ -170,7 +176,7 @@ def test_filter_in_enters_one_service_only_into_the_other() -> None:
 
 def test_download_clients_are_entered_with_their_category(make: Any) -> None:
     stack = make(["radarr", "sonarr", "qbittorrent", "sabnzbd"])
-    stack.start("radarr"), stack.start("sonarr")
+    stack.start("radarr"), stack.start("sonarr"), stack.start("sabnzbd")
     report = stack.run()
     assert not report.failed, _texts(report)
     rows = {r["implementation"]: r for r in stack.servarr("radarr").items["downloadclient"]}
@@ -182,6 +188,35 @@ def test_download_clients_are_entered_with_their_category(make: Any) -> None:
     sonarr = {r["implementation"]: r for r in stack.servarr("sonarr").items["downloadclient"]}
     assert _fields(sonarr["QBittorrent"])["tvCategory"] == "tv-sonarr"
     assert rows["QBittorrent"]["name"] == "qBittorrent" and rows["QBittorrent"]["enable"] is True
+
+
+def test_sabnzbd_gets_the_categories_radarr_and_sonarr_ask_for(make: Any) -> None:
+    """SABnzbd only has its own ("movies", "tv", …), and Radarr refuses a client whose category
+    does not exist."""
+    stack = make(["radarr", "sonarr4k", "sabnzbd"])
+    stack.start("radarr"), stack.start("sonarr4k")
+    sab = stack.start("sabnzbd")
+    assert isinstance(sab, FakeSabnzbd)
+    sab.categories["sonarr4k"] = {"name": "sonarr4k", "dir": "eigener-ordner"}
+    report = stack.run()
+    assert not report.failed, _texts(report)
+    assert sab.categories["radarr"]["dir"] == "radarr"
+    assert sab.categories["sonarr4k"]["dir"] == "eigener-ordner"  # one that exists stays
+    assert len(stack.servarr("radarr").items["downloadclient"]) == 1
+
+
+def test_a_category_that_cannot_be_made_stops_the_client(make: Any) -> None:
+    stack = make(["radarr", "sabnzbd"])
+    stack.start("radarr")
+    report = stack.run(
+        reach={"radarr": stack.servers["radarr"].url, "sabnzbd": "http://127.0.0.1:9"}
+    )
+    assert _states(report)["sabnzbd→radarr"] == "blocked" and "Kategorie" in _texts(report)
+    stack.start("sabnzbd").api_key = "another-key"  # type: ignore[attr-defined]
+    report = stack.run()
+    assert _states(report)["sabnzbd→radarr"] == "fail" and "API Key" in _texts(report)
+    assert KEYS["sabnzbd"] not in _texts(report)
+    assert stack.servarr("radarr").items["downloadclient"] == []
 
 
 def test_a_service_in_the_vpn_is_entered_as_gluetun_with_its_port(make: Any) -> None:

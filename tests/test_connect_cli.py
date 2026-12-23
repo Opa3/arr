@@ -4,14 +4,19 @@ with the addresses to type by hand."""
 # ruff: noqa: F811  (the fixtures of test_cli.py are used here by their names)
 from __future__ import annotations
 
+import json
 import re
+from contextlib import ExitStack
 from pathlib import Path
-from typing import List
+from typing import Any, Dict, Iterator, List
 
 import pytest
 
+from arrcli import commands
 from arrcli.config import State
 from test_cli import COMMON, Calls, calls, home, run  # noqa: F401  (fixtures)
+
+from fakes import FakeApp, FakeQbittorrent, FakeSabnzbd, FakeServarr, FakeServer
 
 # --- arr connect with names, --in and --list ---------------------------------------------------
 
@@ -128,3 +133,128 @@ def test_the_server_in_the_docker_network_is_the_first_address_of_the_subnet() -
     assert _gateway("172.29.60.0/24") == "172.29.60.1"
     assert _gateway("10.9.0.0/16") == "10.9.0.1"
     assert _gateway("") == "" and _gateway("kein netz") == ""
+
+
+# --- a new installation, from the first start to connected services -----------------------------
+
+QBIT_LOG = "The WebUI administrator password was not set. A temporary password is provided for this session: Tmp-Pass-123"  # noqa: E501
+
+
+class Fresh:
+    """An installation by arr whose services have just started for the first time: their config
+    files are there, nothing is set up, and every service answers like the real one."""
+
+    def __init__(self, home: Path, stack: ExitStack) -> None:
+        self.home = home
+        self.servers: Dict[str, FakeServer] = {}
+        self.audioarr = stack.enter_context(FakeApp("audioarr"))
+        self.filmarr = stack.enter_context(FakeApp("filmarr"))
+        for name, port in (("radarr", 7878), ("sonarr", 8989), ("prowlarr", 9696)):
+            server = FakeServarr(name, f"{name}-key")
+            self.start(stack, name, server)
+            (home / "config" / name / "config.xml").write_text(
+                f"<Config><ApiKey>{name}-key</ApiKey><Port>{port}</Port></Config>"
+            )
+        self.sabnzbd = FakeSabnzbd("sab-key-123")
+        self.start(stack, "sabnzbd", self.sabnzbd)
+        (home / "config" / "sabnzbd" / "sabnzbd.ini").write_text("[misc]\napi_key = sab-key-123\n")
+        self.qbittorrent = FakeQbittorrent()
+        self.start(stack, "qbittorrent", self.qbittorrent)
+        for name in ("radarr", "sonarr"):
+            self.servarr(name).sabnzbd = self.sabnzbd
+
+    def start(self, stack: ExitStack, name: str, server: FakeServer) -> None:
+        stack.enter_context(server)
+        self.servers[name] = server
+        (self.home / "config" / name).mkdir(parents=True, exist_ok=True)
+
+    def servarr(self, name: str) -> FakeServarr:
+        server = self.servers[name]
+        assert isinstance(server, FakeServarr)
+        return server
+
+    def clients(self, name: str) -> Dict[str, Dict[str, Any]]:
+        """``{"Sabnzbd": {"host": …}, …}`` as entered in Radarr or Sonarr."""
+        return {
+            row["implementation"]: {f["name"]: f.get("value") for f in row["fields"]}
+            for row in self.servarr(name).items["downloadclient"]
+        }
+
+    def connect(self, *args: str) -> int:
+        return run(
+            self.home, "connect", "--audioarr-url", self.audioarr.url, "--filmarr-url",
+            self.filmarr.url, *args,
+        )  # fmt: skip
+
+
+@pytest.fixture
+def fresh(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Fresh]:
+    packages = "audiobooks,movies,series,usenet,audioarr,filmarr"
+    assert run(
+        home, "-y", "install", "--packages", packages, "--no-start",
+        "--media-dir", str(tmp_path / "media"), *COMMON,
+    ) == 0  # fmt: skip
+    calls.logs_text = f"setup code: SETUP-1234\n{QBIT_LOG}\n"
+    with ExitStack() as stack:
+        found = Fresh(home, stack)
+        setup = commands._managed_setup
+
+        def managed_setup(*args: Any, **kwargs: Any) -> Any:  # arr reaches the stand-ins
+            options, store = setup(*args, **kwargs)
+            options.reach = {name: server.url for name, server in found.servers.items()}
+            return options, store
+
+        monkeypatch.setattr(commands, "_managed_setup", managed_setup)
+        yield found
+
+
+def test_connect_sets_up_the_download_clients_of_a_new_installation(
+    fresh: Fresh, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fresh.connect() == 0, capsys.readouterr()
+    # qBittorrent: a login of its own and the folder, although it answers a login with nothing
+    prefs = fresh.qbittorrent.preferences
+    assert prefs["web_ui_username"] == "arr" and prefs["save_path"] == "/data/downloads/torrents"
+    saved = json.loads((fresh.home / ".arr-secrets.json").read_text())["qbittorrent"]
+    assert saved == {"user": "arr", "password": prefs["web_ui_password"]}
+    # SABnzbd: into the media folder, with the categories Radarr and Sonarr ask for
+    assert fresh.sabnzbd.misc["complete_dir"] == "/data/downloads/usenet/complete"
+    assert fresh.sabnzbd.misc["download_dir"] == "/data/downloads/usenet/incomplete"
+    assert {"radarr", "tv-sonarr"} <= set(fresh.sabnzbd.categories)
+    # both are entered where they belong
+    for arr, category in (("radarr", "movieCategory"), ("sonarr", "tvCategory")):
+        clients = fresh.clients(arr)
+        assert set(clients) == {"QBittorrent", "Sabnzbd"}
+        assert clients["QBittorrent"]["password"] == prefs["web_ui_password"]
+        assert clients["Sabnzbd"][category] in fresh.sabnzbd.categories
+    assert fresh.audioarr.settings["qbittorrent"]["username"] == "arr"
+    kinds = {c["kind"] for c in fresh.filmarr.connections}
+    assert {"radarr", "sonarr", "prowlarr", "sabnzbd", "qbittorrent"} <= kinds
+    text = "".join(capsys.readouterr())
+    assert "Zugang „arr“ eingerichtet" in text and "/data/downloads/usenet/complete" in text
+    for secret in (prefs["web_ui_password"], "sab-key-123", "radarr-key", "Tmp-Pass-123"):
+        assert secret not in text
+
+
+def test_connect_again_leaves_the_download_clients_alone(
+    fresh: Fresh, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert fresh.connect() == 0
+    password = fresh.qbittorrent.preferences["web_ui_password"]
+    capsys.readouterr()
+    for server in fresh.servers.values():
+        server.requests.clear()
+    assert fresh.connect() == 0
+    assert fresh.qbittorrent.requests == []  # the login is known, nothing to set up
+    assert fresh.qbittorrent.preferences["web_ui_password"] == password
+    assert not [r for r in fresh.sabnzbd.requests if "set_config" in r[1]]
+    assert len(fresh.clients("radarr")) == 2
+
+
+def test_connect_list_sets_nothing_up(fresh: Fresh) -> None:
+    assert fresh.connect("--list") == 0
+    assert fresh.qbittorrent.requests == [] and fresh.sabnzbd.requests == []
+    assert fresh.clients("radarr") == {}
+    assert not (fresh.home / ".arr-secrets.json").exists()

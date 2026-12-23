@@ -787,11 +787,19 @@ class App:
     def tunnel_toggle(self, row: monitor.Row) -> None:
         """One service in or out of the tunnel. It and everything in the tunnel start again."""
         inside = row.tunnel == "yes"
+        if inside and row.name in install.TORRENT_CLIENTS:
+            answer = self.choose(
+                "Ohne VPN weiter?",
+                [("no", "Nein"), ("yes", "Ja, mit meiner eigenen IP-Adresse")],
+                f"{row.title} lädt und verteilt dann mit deiner eigenen IP-Adresse.",
+            )
+            if answer != "yes":
+                return
         add, remove = ([], [row.name]) if inside else ([row.name], [])
         label = f"{row.title} {'aus dem VPN' if inside else 'ins VPN'}"
         self.run_job(
             label,
-            lambda: vpn.change_tunnel(self.ctx, add, remove, capture=True),
+            lambda: vpn.change_tunnel(self.ctx, add, remove, capture=True, real_address=True),
             reload=True,
         )
 
