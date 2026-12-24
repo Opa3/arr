@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlparse
 
@@ -473,9 +475,10 @@ class FakeBazarr(FakeServer):
 
 class FakeSeerr(FakeServer):
     """Seerr: the radarr and sonarr server lists, and the test that lists profiles and folders.
-    Until a person has set it up (``initialized``) it refuses its own API key."""
+    Until it is set up (``initialized``) it refuses its own API key. The setup is a login with the
+    admin of Jellyfin (``media_server``), as 3.5 does it."""
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, media_server: Optional[FakeJellyfin] = None) -> None:
         super().__init__()
         self.api_key = api_key
         self.initialized = True
@@ -483,17 +486,29 @@ class FakeSeerr(FakeServer):
         self.profiles = [{"id": 4, "name": "HD - 1080p"}, {"id": 5, "name": "Ultra-HD"}]
         self.folders = [{"id": 1, "path": "/data/movies"}, {"id": 2, "path": "/data/tv"}]
         self.jellyfin = {"ip": "jellyfin", "port": 8096, "useSsl": False, "urlBase": ""}
+        self.media_server = media_server
+        self.kind = 4  # 2 is Jellyfin, 4 is nothing yet
+        self.admin = ""
+        self.main: Dict[str, Any] = {"apiKey": api_key, "locale": ""}
+        self.libraries: Dict[str, Dict[str, Any]] = {}
+        self.synced = 0
 
     def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
         parts = urlparse(path).path.strip("/").split("/")  # api v1 settings <kind> [test]
         if parts == ["api", "v1", "settings", "public"]:
-            return 200, {"initialized": self.initialized, "applicationTitle": "Seerr"}, {}
-        if not self.initialized or headers.get("X-Api-Key") != self.api_key:
+            answer = {"initialized": self.initialized, "mediaServerType": self.kind}
+            return 200, {**answer, "applicationTitle": "Seerr"}, {}
+        if parts == ["api", "v1", "auth", "jellyfin"]:
+            return self._log_in(body)
+        by_key = self.initialized and headers.get("X-Api-Key") == self.api_key
+        if not by_key and "connect.sid=1" not in headers.get("Cookie", ""):
             message = "You do not have permission to access this endpoint"
             return 403, {"status": 403, "error": message}, {}
-        if parts == ["api", "v1", "settings", "jellyfin"]:
-            return 200, self.jellyfin, {}
-        if parts[:3] != ["api", "v1", "settings"] or len(parts) < 4 or parts[3] not in self.servers:
+        if parts[:3] != ["api", "v1", "settings"] or len(parts) < 4:
+            return 404, {"detail": "not found"}, {}
+        if parts[3] in ("jellyfin", "main", "initialize"):
+            return self._settings(method, parts[3:], body)
+        if parts[3] not in self.servers:
             return 404, {"detail": "not found"}, {}
         kind = parts[3]
         if len(parts) == 5 and parts[4] == "test":
@@ -503,3 +518,219 @@ class FakeSeerr(FakeServer):
         row = {"id": len(self.servers[kind]), **body}
         self.servers[kind].append(row)
         return 201, row, {}
+
+    def _log_in(self, body: Any) -> Reply:
+        assert self.media_server is not None
+        if "hostname" in body:
+            if self.kind != 4:
+                return 500, {"message": "Jellyfin hostname already configured"}, {}
+            self.jellyfin.update(ip=body["hostname"], port=body["port"], urlBase=body["urlBase"])
+        elif self.kind == 4:
+            return 500, {"message": "No hostname provided."}, {}
+        if (body["username"], body["password"]) != (
+            self.media_server.user,
+            self.media_server.password,
+        ):
+            return 401, {"message": "INVALID_CREDENTIALS"}, {}
+        self.kind, self.admin = 2, body["username"]
+        return 200, {"id": 1}, {"Set-Cookie": "connect.sid=1; Path=/; HttpOnly"}
+
+    def _settings(self, method: str, rest: List[str], body: Any) -> Reply:
+        if rest == ["initialize"]:
+            self.initialized = True
+            return 200, {"initialized": True}, {}
+        if rest == ["main"]:
+            self.main.update(body or {})
+            return 200, self.main, {}
+        if rest == ["jellyfin"]:
+            self.jellyfin.update(body or {})
+            return 200, self.jellyfin, {}
+        if rest == ["jellyfin", "sync"]:
+            self.synced += 1
+            return 200, {"running": True}, {}
+        if rest == ["jellyfin", "library", "sync"] and method == "POST":
+            for row in self.media_server.libraries if self.media_server else []:
+                new = {"id": f"id{len(self.libraries)}", "name": row["Name"], "enabled": False}
+                self.libraries.setdefault(row["Name"], new)
+            if not self.libraries:
+                return 404, {"message": "SYNC_ERROR_NO_LIBRARIES"}, {}
+            return 200, list(self.libraries.values()), {}
+        if rest[:2] == ["jellyfin", "library"] and method == "PUT":
+            for library in self.libraries.values():
+                if library["id"] == rest[2]:
+                    library.update(body)
+                    return 200, library, {}
+        return 404, {"detail": "not found"}, {}
+
+
+# --- the first setup of Jellyfin and Audiobookshelf --------------------------------------------
+
+
+class FakeJellyfin(FakeServer):
+    """The setup, the API keys and the libraries of Jellyfin 12.4. ``database`` is the file where
+    it keeps its keys, which ``connect/keys.py`` reads."""
+
+    def __init__(self, database: Path, folders: Sequence[str] = ()) -> None:
+        super().__init__()
+        self.database = database
+        self.folders = list(folders)
+        """The folders that exist in its container."""
+        self.starting = False
+        self.set_up = False
+        self.user = self.password = ""
+        self.asked_for_user = False
+        self.configuration: Dict[str, Any] = {}
+        self.tokens: List[str] = []
+        self.keys: List[Dict[str, str]] = []
+        self.libraries: List[Dict[str, Any]] = []
+        self.scans = 0
+
+    def person(self, user: str, password: str) -> None:
+        """Somebody goes through the setup in the browser."""
+        self.set_up, self.user, self.password = True, user, password
+
+    def make_key(self, app: str) -> str:
+        number = len(self.keys) + 1
+        token = f"jellyfin-key-{number}"
+        self.keys.append(
+            {"AppName": app, "AccessToken": token, "DateCreated": f"2026-01-01T00:00:{number:02}Z"}
+        )
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(str(self.database)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS ApiKeys (Name, AccessToken, DateCreated)")
+            db.execute("INSERT INTO ApiKeys VALUES (?, ?, ?)", (app, token, f"{number:03}"))
+        return token
+
+    def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
+        url = urlparse(path)
+        route, query = f"{method} {url.path}", {k: v[0] for k, v in parse_qs(url.query).items()}
+        if self.starting:  # another server stands in for it
+            if route == "GET /System/Info/Public":
+                return 200, {"Version": "12.4.0", "startupWizardCompleted": False}, {}
+            return 503, "Jellyfin-Server lädt.", {}
+        if route == "GET /System/Info/Public":
+            return 200, {"Version": "12.4.0", "StartupWizardCompleted": self.set_up}, {}
+        if route == "POST /Users/AuthenticateByName":
+            if (body["Username"], body["Pw"]) != (self.user, self.password) or not self.user:
+                return 401, "Error processing request.", {}
+            self.tokens.append(f"session-{len(self.requests)}")
+            return 200, {"AccessToken": self.tokens[-1]}, {}
+        said = re.search(r'Token="([^"]+)"', headers.get("Authorization", ""))
+        token = said.group(1) if said else ""
+        known = token in [*self.tokens, *(k["AccessToken"] for k in self.keys)]
+        if url.path.startswith("/Startup/"):
+            if self.set_up:
+                return (403 if known else 401), None, {}
+            return self._startup(route, body)
+        if not known:
+            return 401, None, {}
+        if route == "POST /Sessions/Logout":
+            self.tokens.remove(token)
+            return 204, None, {}
+        if route == "POST /Auth/Keys":
+            self.make_key(query["app"])
+            return 204, None, {}
+        if route == "GET /Auth/Keys":
+            return 200, {"Items": self.keys}, {}
+        if route == "GET /Libraries/AvailableOptions":
+            return 200, self._offered(query["libraryContentType"]), {}
+        if route == "GET /Library/VirtualFolders":
+            return 200, self.libraries, {}
+        if route == "POST /Library/VirtualFolders":
+            if query["paths"] not in self.folders:
+                return 400, "The specified path does not exist.", {}
+            row = {
+                "Name": query["name"], "CollectionType": query["collectionType"],
+                "Locations": [query["paths"]], "LibraryOptions": body["LibraryOptions"],
+            }  # fmt: skip
+            self.libraries.append(row)
+            return 204, None, {}
+        if route == "POST /Library/Refresh":
+            self.scans += 1
+            return 204, None, {}
+        return 404, None, {}
+
+    def _startup(self, route: str, body: Any) -> Reply:
+        if route == "POST /Startup/Configuration":
+            self.configuration = body
+        elif route == "GET /Startup/User":
+            self.asked_for_user = True
+            return 200, {"Name": self.user or "root"}, {}
+        elif route == "POST /Startup/User":
+            if not self.asked_for_user:
+                return 500, "Sequence contains no elements", {}
+            if self.password:
+                return 403, None, {}
+            self.user, self.password = body["Name"], body["Password"]
+        elif route == "POST /Startup/Complete":
+            self.set_up = True
+        elif route != "POST /Startup/RemoteAccess":
+            return 404, None, {}
+        return 204, None, {}
+
+    @staticmethod
+    def _offered(kind: str) -> Dict[str, Any]:
+        def source(name: str, default: bool) -> Dict[str, Any]:
+            return {"Name": name, "DefaultEnabled": default}
+
+        rows = []
+        for what in {"movies": ["Movie"], "tvshows": ["Series", "Season", "Episode"]}[kind]:
+            on = what in ("Movie", "Series")  # Jellyfin itself leaves the others without a source
+            rows.append(
+                {
+                    "Type": what,
+                    "MetadataFetchers": [source("TheMovieDb", on), source("OMDb", False)],
+                    "ImageFetchers": [source("TheMovieDb", on), source("Screen Grabber", True)],
+                    "SimilarItemProviders": [source("TheMovieDb", False)],
+                }
+            )
+        return {"TypeOptions": rows}
+
+
+class FakeAudiobookshelf(FakeServer):
+    """The setup, the API keys and the libraries of Audiobookshelf 3.0."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.user = self.password = ""
+        self.settings: Dict[str, Any] = {"language": "en-us"}
+        self.keys: List[str] = []
+        self.libraries: List[Dict[str, Any]] = []
+        self.scans: List[str] = []
+
+    def person(self, user: str, password: str) -> None:
+        self.user, self.password = user, password
+
+    def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
+        route = f"{method} {urlparse(path).path}"
+        if route == "GET /status":
+            return 200, {"isInit": bool(self.user), "language": self.settings["language"]}, {}
+        if route == "POST /init":
+            if self.user:
+                return 500, None, {}
+            self.person(body["newRoot"]["username"], body["newRoot"]["password"])
+            return 200, None, {}
+        if route == "POST /login":
+            if (body["username"], body["password"]) != (self.user, self.password):
+                return 401, "Unauthorized", {}
+            return 200, {"user": {"id": "user-1", "accessToken": "abs-session"}}, {}
+        if headers.get("Authorization", "")[7:] not in ["abs-session", *self.keys]:
+            return 401, "Unauthorized", {}
+        if route == "PATCH /api/settings":
+            self.settings.update(body)
+            return 200, {"serverSettings": self.settings}, {}
+        if route == "POST /api/api-keys":
+            assert body["userId"] == "user-1" and body["isActive"] is True
+            self.keys.append(f"abs-key-{len(self.keys) + 1}")
+            return 200, {"apiKey": {"name": body["name"], "apiKey": self.keys[-1]}}, {}
+        if route == "GET /api/libraries":
+            return 200, {"libraries": self.libraries}, {}
+        if route == "POST /api/libraries":
+            row = {"id": f"lib-{len(self.libraries) + 1}", **body}
+            self.libraries.append(row)
+            return 200, row, {}
+        found = re.fullmatch(r"POST /api/libraries/([\w-]+)/scan", route)
+        if found:
+            self.scans.append(found.group(1))
+            return 200, None, {}
+        return 404, "Not Found", {}

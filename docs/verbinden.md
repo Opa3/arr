@@ -1,6 +1,7 @@
 # Die Dienste miteinander und mit AudioARR und Filmarr verbinden
 
-`arr connect` verbindet zweierlei, und zwar ohne dass du einen Schlüssel abtippst oder in einer
+`arr connect` richtet ein, was beim ersten Öffnen nach einem Konto fragt (Jellyfin, Audiobookshelf,
+Seerr), und verbindet dann zweierlei, und zwar ohne dass du einen Schlüssel abtippst oder in einer
 Weboberfläche suchst:
 
 1. **Die Dienste untereinander**: Download-Clients und Prowlarr in Radarr und Sonarr, Radarr und
@@ -37,6 +38,9 @@ ab. Gibt es zu einer Auswahl keine Verbindung, sagt es das.
 | Verbindung | Was `arr` einträgt |
 |---|---|
 | Anmeldung in Radarr, Sonarr (auch 4K), Prowlarr, Bazarr, SABnzbd | Benutzer „arr“ mit einem zufälligen Passwort (`arr credentials`) – nur bei einer Installation von `arr` und nur, wo es noch keine Anmeldung gibt |
+| Konto in Jellyfin, Audiobookshelf | Admin „admin“ mit einem zufälligen Passwort (`arr credentials`), Sprache Deutsch, und ein API-Schlüssel „arr“ – nur bei einer Installation von `arr` und nur, wenn der Dienst noch nicht eingerichtet ist |
+| Bibliotheken in Jellyfin, Audiobookshelf | `/data/movies`, `/data/tv`, `/data/movies-4k`, `/data/tv-4k`, `/data/books`, `/data/ebooks`, je nachdem, was installiert ist. In einem Dienst mit deinem Konto nur, wenn er noch gar keine hat |
+| Jellyfin in Seerr | Anmeldung mit dem Admin von Jellyfin, alle Bibliotheken eingeschaltet, Adresse von Jellyfin für den Browser – nur, wenn `arr` das Konto in Jellyfin angelegt hat |
 | Stammordner in Radarr, Sonarr (auch 4K) | `/data/movies`, `/data/tv`, `/data/movies-4k`, `/data/tv-4k` – nur, wenn der Dienst noch keinen Stammordner hat (mit `--force` auch neben einem anderen) |
 | qBittorrent, SABnzbd in Radarr, Sonarr | Download-Client mit Adresse und Zugang, Kategorie `radarr`, `tv-sonarr`, `radarr4k`, `sonarr4k`. Fehlt die Kategorie in SABnzbd, legt `arr` sie dort an |
 | Radarr, Sonarr in Prowlarr | als Anwendung mit Adresse und Schlüssel, Indexer werden vollständig weitergegeben |
@@ -49,16 +53,17 @@ Wie jede Verbindung entsteht: `arr` sieht zuerst nach, ob sie schon da ist, und 
 Ruhe. Radarr, Sonarr und Prowlarr fragt es nach ihrem eigenen Formular für den jeweiligen Typ und
 füllt es aus; die Dienste prüfen die Verbindung dabei selbst, und ihre Fehlermeldung steht in der
 Ausgabe, wenn etwas nicht geht. Zwei Zustände sind keine Fehler: **offen** („!“), wenn ein Dienst
-noch nicht erreichbar ist oder noch keinen Schlüssel hat (er lief noch nie, Seerr ist noch nicht
-eingerichtet); dann reicht ein weiterer Lauf von `arr connect`, wenn er soweit ist.
+noch nicht erreichbar ist oder noch keinen Schlüssel hat (er lief noch nie, er startet
+gerade); dann reicht ein weiterer Lauf von `arr connect`, wenn er soweit ist.
 
 Radarr 4K und Sonarr 4K kommen in den Stammordner, die Download-Clients (eigene Kategorie), Prowlarr
 und Seerr (als 4K-Server). Filmarr, Bazarr und AudioARR kennen nur je ein Radarr und ein Sonarr.
 
 ## Was von Hand bleibt, und welche Adresse du dafür brauchst
 
-Manches kann `arr` nicht für dich tun, weil es eine Anmeldung ist: qBittorrent in qui eintragen,
-Jellyfin in Seerr wählen, die Dienste in Homarr. Wo du etwas von Hand eintragen willst, brauchst du die Adresse, unter der **der eine Dienst den
+Manches kann `arr` nicht für dich tun, weil es dazu dein Konto bräuchte: qBittorrent in qui
+eintragen, die Dienste in Homarr, und Jellyfin in Seerr, wenn du Jellyfin selbst eingerichtet hast. Wo
+du etwas von Hand eintragen willst, brauchst du die Adresse, unter der **der eine Dienst den
 anderen** erreicht. Nicht `localhost`, nicht die Adresse des Servers im Heimnetz: Docker-Container
 sprechen sich mit dem Namen des Containers und dem Port im Container an, und mit dem VPN (gluetun)
 ändert sich das:
@@ -113,11 +118,12 @@ Dienste mit gleichem Port im Tunnel (Radarr und Radarr 4K), hört der zweite auf
 | Seerr | `settings.json` | `main.apiKey`; er gilt erst, wenn Seerr eingerichtet ist (`public.initialized`) |
 | Jellyfin | `data/data/jellyfin.db`, beim Image von Jellyfin selbst `data/jellyfin.db` (SQLite, nur lesend) | ein API-Schlüssel mit dem Namen „arr“ oder „Filmarr“, sonst der neueste |
 | qBittorrent | – | hat keinen lesbaren Schlüssel: Benutzer und Passwort, siehe unten |
-| Audiobookshelf | – | nach dem API-Schlüssel fragt `arr connect --abs-token` (oder `ARR_ABS_TOKEN`) |
+| Audiobookshelf | – | der Schlüssel, den `arr` dort angelegt hat (`.arr-secrets.json`). Bei deinem eigenen Konto fragt `arr connect --abs-token` danach (oder `ARR_ABS_TOKEN`) |
 
 Die Dateien werden nur gelesen, nie geändert. Fehlt eine Datei oder steht kein Schlüssel darin (ein
 Dienst, der noch nie gestartet war, Seerr vor der Einrichtung), steht im Ergebnis, warum, und
-dieser Dienst wird übersprungen; der Rest läuft weiter. Erfunden wird nie ein Schlüssel.
+dieser Dienst wird übersprungen; der Rest läuft weiter. Einen neuen Schlüssel legt `arr` nur in
+Diensten an, deren Konto es selbst angelegt hat.
 
 Der Konfigurationsordner ist bei einer Installation von `arr` `/opt/arr/config/<dienst>`. Bei
 einem fremden System sagst du ihn mit `--config-root`, und weicht ein einzelner Dienst ab,
@@ -131,7 +137,9 @@ getestet; das Ergebnis steht in der Ausgabe.
 
 **AudioARR** (Einstellungen → Verbindungen): Prowlarr, SABnzbd, qBittorrent und Audiobookshelf mit
 Bibliothek (die, die `/data/books` zeigt; sind es mehrere und keine passt eindeutig, sagt `arr`
-das und lässt die Wahl dir).
+das und lässt die Wahl dir). Dazu den Ordner für E-Books (`/data/ebooks`), wenn
+Audiobookshelf eine Bibliothek dafür hat und in AudioARR noch keiner steht; eingeschaltet werden
+E-Books damit nicht.
 
 **Die beiden Apps untereinander**: AudioARR bekommt Adresse und Schlüssel von Filmarr und
 umgekehrt, wenn beide laufen. Die geteilte Gesamtübersicht und andere Funktionen, die in den Apps
@@ -211,11 +219,14 @@ Ist qBittorrent in einem VPN-Container, gib die Adresse vor, unter der die Apps 
 - Schon Eingetragenes bleibt: war eine Verbindung oder ein Abschnitt in den Apps schon gesetzt,
   überspringt `arr` ihn. Nur `--force` überschreibt, und nur Einträge in AudioARR und Filmarr; was
   in Radarr, Sonarr, Prowlarr, Bazarr und Seerr eingetragen ist, ändert `arr` nie. Dort trägt
-  `--force` nur etwas dazu ein: den Stammordner von `arr` neben deinem, und die Anmeldung von `arr`,
-  wenn du sie ausgeschaltet hattest. Willst du das nicht überall, nenne den Dienst:
+  `--force` nur etwas dazu ein: den Stammordner von `arr` neben deinem, die Anmeldung von `arr`,
+  wenn du sie ausgeschaltet hattest, und in Jellyfin und Audiobookshelf die Bibliotheken von `arr`,
+  die dort fehlen. Willst du das nicht überall, nenne den Dienst:
   `arr connect --force filmarr`.
 - `--rotate-keys` erzeugt einen neuen API-Key für eine App, deren Admin `arr` angelegt hat (der alte
   gilt dann nicht mehr).
+- Ein Konto legt `arr` nur in einem Dienst an, der noch keins hat, und das Passwort steht in
+  `.arr-secrets.json`, bevor der Dienst es bekommt: bricht der Lauf ab, macht der nächste dort weiter.
 - `--dry-run` liest und plant, legt aber keinen Zugang an und ändert nichts.
 - Die Apps verraten gespeicherte Geheimnisse nie zurück; ob eine Verbindung „schon eingetragen“ ist,
   erkennt `arr` am Haken „gesetzt“ in deren Einstellungen, nicht am Wert.
@@ -231,8 +242,8 @@ Reihenfolge für das, was bleibt, steht in der
 
 ## Womit es geprüft ist
 
-Alle Verbindungen dieser Seite sind im Dezember 2026 einmal mit den echten Diensten gelaufen, mit und
-ohne VPN: Radarr 7.0, Sonarr 4.0, Prowlarr 3.2, Bazarr 1.6, Jellyfin 12.4, Seerr 3.5, SABnzbd 5.2,
+Alles auf dieser Seite, auch Konten und Bibliotheken, ist im Dezember 2026 mit den echten Diensten
+gelaufen, mit und ohne VPN: Radarr 7.0, Sonarr 4.0, Prowlarr 3.2, Bazarr 1.6, Jellyfin 12.4, Seerr 3.5, SABnzbd 5.2,
 qBittorrent 5.3, Audiobookshelf 3.0, AudioARR 0.16.0 und Filmarr 0.7.0. Nicht probiert sind andere
 Versionen, das echte FlareSolverr (nur ein Nachbau an seiner Adresse) und ein Download vom Suchen bis in
 die Bibliothek. Fehlt ein Feld in einer anderen Version, steht es als „Felder, die es nicht gibt“ in
