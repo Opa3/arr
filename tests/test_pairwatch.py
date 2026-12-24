@@ -266,6 +266,19 @@ def test_nobody_is_told_twice_that_the_other_is_away(world: World) -> None:
     assert world.one.work.told[-1] == "nas2 ist wieder da"
 
 
+def test_a_server_joins(world: World) -> None:
+    """The first one was alone for a long time. Soon both know that the other one is there."""
+    one, two = world.one, world.two
+    two.crash()
+    assert world.nas.files is not None
+    del world.nas.files[pair.server_file(two.member.id)]
+    world.run(1000)
+    two.boot()
+    world.run(40)
+    assert one.watch.peer.fresh(world.now) and two.watch.peer.record["sees"] == two.member.id
+    assert not one.work.told
+
+
 def test_another_one_comes_for_a_server_that_broke(world: World) -> None:
     """Its disk is new, so it has another number. ``arr pair join`` cleared the old one away."""
     one, two = world.one, world.two

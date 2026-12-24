@@ -352,8 +352,15 @@ def _join(ctx: Context, a: argparse.Namespace) -> int:
     if warning:
         c.warn(warning)
     service.switch_on(home)
-    _wait(c, lambda s: bool(s.get("holder")), "Warte auf den Wächter", 60)
+
+    def met(status: Dict[str, Any]) -> bool:
+        return (status.get("peer") or {}).get("sees") == member.id
+
+    text = f"Warte, bis {index.server} und {member.name} sich sehen"
+    status = _wait(c, lambda s: met(s) or s.get("up", 0) > 60, text, 90)
     c.head("Fertig")
+    if not met(status):
+        c.warn(f"{index.server} meldet sich gerade nicht. Bleibt es so, übernimmt {member.name}.")
     c.say(f"  Die Dienste laufen weiter auf {index.server}. Fällt er aus, übernimmt {member.name}")
     c.say("  nach etwa vier Minuten. Ausprobieren: sudo arr pair switch")
     if about["services"] and "ARR_NOTIFY_URL" not in home.env():

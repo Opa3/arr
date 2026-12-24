@@ -134,6 +134,7 @@ class Lab:
         self.media.mkdir()
         self.one, self.two = Server(self, "nas1"), Server(self, "nas2")
         self.now = self.one
+        self.met = True  # the first server sees the second one
         self.watchers: List[str] = []
         self.mounts("nfs4", "nas:/media")
 
@@ -191,9 +192,11 @@ def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
         lab.watchers.append(f"{lab.now.name} on")
         pairservice.unit_file().parent.mkdir(exist_ok=True)
         pairservice.unit_file().write_text(pairservice.unit_text(home))
-        active = gate.is_open()
-        lab.now.status(role=ACTIVE if active else STANDBY, phase=RUNNING if active else "",
-                       holder="" if active else "nas1")  # fmt: skip
+        if gate.is_open():
+            lab.now.status(role=ACTIVE, phase=RUNNING)
+        else:
+            seen = lab.one.seen(role=ACTIVE, phase=RUNNING, sees=lab.now.member.id)
+            lab.now.status(holder="nas1", peer=seen if lab.met else {})
 
     def switch_off() -> None:
         lab.watchers.append(f"{lab.now.name} off")
@@ -400,6 +403,12 @@ def test_join(both: Lab, capsys: Capture[str]) -> None:
     assert not two.states and not gate.is_open()  # nothing runs here
     assert both.watchers == ["nas1 on", "nas2 on"]
     assert two.member.id != one.member.id and two.member.key == one.member.key
+
+
+def test_join_while_the_first_server_is_away(first: Lab, capsys: Capture[str]) -> None:
+    first.met = False
+    assert join(first) == 0
+    assert "nas1 meldet sich gerade nicht. Bleibt es so, übernimmt nas2." in capsys.readouterr().out
 
 
 def test_join_with_the_wrong_code(first: Lab, capsys: Capture[str]) -> None:

@@ -161,6 +161,8 @@ class Watch:
         self.give_why = ""
         self.newest = ""
         self.names: Dict[str, int] = {}
+        self.sees = ""
+        """The other server, if it is there. It reads that this one knows of it."""
         self.peer = Peer("", now)
         self.trouble = ""
         """What the NAS or the lead is about."""
@@ -237,17 +239,19 @@ class Watch:
             self.next_beat = self.clock() + RETRY
             return
         self.trouble = ""
-        calm = self.phase not in (BRINGING, HANDING) and self.peer.fresh(self.clock())
+        calm = self.phase not in (BRINGING, HANDING) and self.sees
         self.next_beat = now + (BEAT if self.role == ACTIVE and calm else LOOK)
 
     def _me(self) -> bytes:
         """The file that tells the other server how this one is."""
         self.beat_number += 1
+        self.sees = self.peer.record["id"] if self.peer.fresh(self.clock()) else ""
         copy = self.local.load("copy.json")
         return self.seal.sign(pair.server_file(self.member.id), {
             "id": self.member.id, "name": self.member.name, "address": self.address,
             "arr": __version__, "role": self.role, "phase": self.phase,
             "copy": copy.get("name", ""), "made": copy.get("made", 0), "problem": self.problem,
+            "sees": self.sees,
             "beat": self.beat_number, "time": time.time(),
         })  # fmt: skip
 
@@ -257,13 +261,15 @@ class Watch:
         write = {pair.server_file(self.member.id): self._me(), **ask.pop("write", {})}
         answer = self.box.exchange(read=read, write=write, list=True, **ask)
         now = self.clock()
-        self.names = answer["list"]
+        before, self.names = self.names, answer["list"]
         others = [n for n in self.names if re.match(r"^server-[0-9a-f]{8}$", n)]
         others = [n for n in others if n != pair.server_file(self.member.id)]
         if self.peer.file in others:
             self.peer.take(answer["read"][self.peer.file], self.seal, now)
         elif self.peer.file or others:  # the first one, a new one in its place, or it left
             self.peer = Peer(others[0] if others else "", now)
+            if before and self.peer.file not in before:
+                self.peer.raw = b""  # it came while we were here: that is a sign of life
             self.told.pop("peer", None)
         indexes = paircopy.newest(self.names)
         self.newest = indexes[0] if indexes else ""
