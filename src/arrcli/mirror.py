@@ -252,6 +252,6 @@ class _Full(Exception):
 
 def _remove(path: Path) -> None:
     if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
+        files.remove_folder(path)
     else:
         path.unlink(missing_ok=True)

@@ -110,7 +110,9 @@ def world(home: Home, monkeypatch: pytest.MonkeyPatch, github: GitHub) -> World:
         clock[0] += seconds
 
     monkeypatch.setattr(
-        safeupdate, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: clock[0])
+        safeupdate,
+        "time",
+        SimpleNamespace(sleep=sleep, monotonic=lambda: clock[0], time=lambda: 1e9 + clock[0]),
     )
     monkeypatch.setattr(safeupdate, "_answers", lambda address: False)
 

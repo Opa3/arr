@@ -234,6 +234,18 @@ class Docker:
         except ValueError:
             return {}
 
+    def without_and_with_own(self) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """What compose makes of the file of arr alone, and of it together with
+        ``compose.custom.yaml``. ``UserError`` if it cannot read them."""
+        both = []
+        for command in (self._base(), self.base()):
+            out = self._read([*command, "config", "--format", "json"])
+            try:
+                both.append(dict(json.loads(out)))
+            except ValueError:
+                raise UserError("Docker Compose sagt nicht, was in den Dateien steht.") from None
+        return both[0], both[1]
+
     def mounts(self, names: List[str]) -> List[Tuple[str, str]]:
         """What these services mount: ``("bind", "/srv/x")`` and ``("volume", "arr_data")``."""
         config = self._config()

@@ -91,6 +91,7 @@ def walk(places: Dict[str, Path]) -> Iterator[Found]:
         try:
             for where, folders, names, here in os.fwalk(".", dir_fd=opened_root):
                 inner = "" if where == "." else where[2:] + "/"
+                backup.check_depth(inner.rstrip("/"), root)
                 yield Found(f"{top}/{inner}".rstrip("/"), os.fstat(here), here, ".")
                 for name in sorted([*folders, *names]):
                     path = f"{top}/{inner}{name}"
@@ -108,6 +109,7 @@ def walk(places: Dict[str, Path]) -> Iterator[Found]:
                     if name in folders:  # a link to a folder
                         folders.remove(name)
                     if wanted(path):
+                        backup.check_hollow(info, root / inner / name)
                         yield Found(path, info, here, name)
         finally:
             os.close(opened_root)

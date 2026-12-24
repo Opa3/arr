@@ -43,6 +43,8 @@ class Calls:
         self.forwarded_port = ""
         self.own_in_tunnel: List[str] = []  # services of compose.custom.yaml in gluetun's network
         self.mounts: List[Tuple[str, str]] = []  # what the services of compose.custom.yaml mount
+        # What compose says without compose.custom.yaml and with it.
+        self.configs: Tuple[Dict[str, Any], Dict[str, Any]] = ({}, {})
 
     def running_now(self, home: Home) -> List[str]:
         return self.running if self.running is not None else home.load_state().services()
@@ -76,6 +78,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
         lambda self: "".join(f"{n}|{s}||arr-{n}-1\n" for n, (s, _) in seen.states.items()),
     )
     monkeypatch.setattr(Docker, "mounts", lambda self, names: seen.mounts)
+    monkeypatch.setattr(Docker, "without_and_with_own", lambda self: seen.configs)
     monkeypatch.setattr(Docker, "pull_denied", lambda self, image: False)
     monkeypatch.setattr(Docker, "container_state", lambda self, name: seen.states.get(name))
     monkeypatch.setattr(Docker, "container_env", lambda self, name: seen.envs.get(name, {}))
@@ -1145,6 +1148,29 @@ def test_vpn_status_shows_the_tunnel_and_the_address(
     assert run(vpn_installed, "vpn", "status") == 0
     out = capsys.readouterr().out
     assert "198.51.100.7" in out and "mousehole" in out and "healthy" in out
+
+
+def test_the_proxy_of_the_vpn_has_a_password(
+    vpn_installed: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Any container in the network could go through the tunnel otherwise."""
+    password = envfile.read(vpn_installed / ".env")["VPN_PROXY_PASSWORD"]
+    assert len(password) >= 20 and password not in (vpn_installed / "compose.yaml").read_text()
+    capsys.readouterr()
+    assert run(vpn_installed, "credentials") == 0
+    assert f"http://arr:{password}@gluetun:8888" in capsys.readouterr().out
+    assert run(vpn_installed, "vpn", "config") == 0
+    out = capsys.readouterr().out
+    assert "http://gluetun:8888" in out and "arr credentials" in out and password not in out
+
+    # An installation from before gets one with the next command that writes the files.
+    text = (vpn_installed / ".env").read_text()
+    envfile.write(vpn_installed / ".env", text.replace(password, ""))
+    assert run(vpn_installed, "config", "apply") == 0
+    again = envfile.read(vpn_installed / ".env")["VPN_PROXY_PASSWORD"]
+    assert len(again) >= 20 and again != password
+    assert run(vpn_installed, "config", "apply") == 0
+    assert envfile.read(vpn_installed / ".env")["VPN_PROXY_PASSWORD"] == again
 
 
 def test_vpn_status_says_when_the_tunnel_is_down(

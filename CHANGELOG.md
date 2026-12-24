@@ -59,6 +59,8 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   dürfen und bleibt damit der Dienst, dem man vertrauen muss.
 - **Dockhand bekommt gleich eine Anmeldung** (Benutzer „arr“, Passwort: `arr credentials`), bei der
   Installation und bei `arr add dockhand`. Vorher war es offen, bis man sie selbst einschaltete.
+- **Prüfsumme für Sicherungen**: `arr backup` nennt sie, `arr restore DATEI --sha256 …` nimmt nur genau
+  diese Datei. Die Befehle für den neuen Server enthalten sie schon.
 
 ### Geändert
 
@@ -70,9 +72,21 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 - **Dockhand sieht an, startet und stoppt**, legt aber keine Container und Stacks mehr an. Wer das
   braucht: `arr docker full dockhand`. Wer Dockhand schon eingerichtet hat, trägt dort einmal die neue
   Umgebung ein: Settings → Environments, „Direct“, Host `socket-proxy`, Port `2375`, HTTP.
+- **Der HTTP-Proxy von gluetun verlangt eine Anmeldung.** Wer ihn in AudioARR für MyAnonamouse eingetragen
+  hat, trägt dort einmal die neue Adresse ein; `arr credentials` zeigt sie. Das gilt nach dem nächsten
+  `arr update`.
+- **`arr restore` fragt nach**, wenn deine eigenen Dienste (`compose.custom.yaml`) in der Sicherung mehr
+  Rechte bekommen als ein gewöhnlicher Container oder wenn Links aus der Sicherung hinausführen. Mit `-y`
+  starten solche Dienste nicht; `arr` nennt den Befehl, der sie einsetzt.
+- `arr backup` warnt, wenn die Sicherung in den Medienordner oder zu den Einstellungen der Dienste kommt:
+  dort dürfen die Dienste schreiben.
+- `arr updater` meldet auch, wenn andere Benutzer `.env`, `compose.custom.yaml` oder einen Ordner darüber
+  ändern dürfen, und nennt den Befehl dagegen.
 - `arr install` nennt am Ende nur noch, was wirklich von Hand bleibt.
 - `arr backup` fragt nach dem Ordner, wenn keiner angegeben ist, und sagt, was deine eigenen Dienste
   außerhalb von `arr` ablegen und deshalb nicht in der Sicherung ist.
+- `arr` geht vorsichtiger mit dem um, was die Dienste in ihre Dateien schreiben und antworten: Grenzen für
+  Größe und Zeit, keine Weiterleitung zu einem anderen Server, keine Steuerzeichen im Terminal.
 
 ## [0.4.0] - 2026-12-23
 

@@ -117,6 +117,8 @@ def default_env(
         values.setdefault("SEARXNG_SECRET", secrets.token_hex(32))
     if GLUETUN in state.services():
         values.setdefault("VPN_PORT_FORWARDING", "on" if state.vpn_port_forwarding else "off")
+        if not values.get("VPN_PROXY_PASSWORD"):
+            values["VPN_PROXY_PASSWORD"] = secrets.token_urlsafe(18)
     if "homarr" in state.services():
         values.setdefault("HOMARR_SECRET_KEY", secrets.token_hex(32))  # 64 hex characters
     if "watchtower" in state.services():

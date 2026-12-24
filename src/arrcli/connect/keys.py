@@ -4,20 +4,36 @@ The services write their key into a file in their config folder (``config.xml`` 
 Sonarr and Prowlarr, ``sabnzbd.ini``, Bazarr's ``config.yaml``, Seerr's ``settings.json``);
 Jellyfin keeps its API keys in a SQLite database. Only reading happens here, a file is never
 changed. Nothing in this module logs or prints a key.
+
+The folders belong to the services, and arr usually runs as root. So a file there is read only if
+it is an ordinary one of a sensible size, not a link to something else, and what is in it has to
+look like a key before it is used as one.
 """
 
 from __future__ import annotations
 
 import configparser
+import contextlib
 import json
 import re
 import sqlite3
+import stat
+import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Optional
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
+from arrcli import files
 from arrcli.catalog import SERVICES
+
+LARGEST = 4 * 1024 * 1024
+"""Bytes: more than any of these files has."""
+PATIENCE = 10
+"""Seconds that Jellyfin's database gets for its answer."""
+_KEY = re.compile(r"^[\x21-\x7e]{1,512}$")
+_URL_BASE = re.compile(r"^[A-Za-z0-9._~/%-]{1,200}$")
 
 
 @dataclass
@@ -38,7 +54,18 @@ class Found:
 
 def _base(value: Optional[str]) -> str:
     value = (value or "").strip().strip("/")
-    return f"/{value}" if value else ""
+    return f"/{value}" if _URL_BASE.match(value) else ""
+
+
+def _content(path: Path) -> bytes:
+    data = files.read(path, LARGEST)
+    if data is None:
+        raise FileNotFoundError(2, "Datei nicht gefunden", str(path))
+    return data
+
+
+def _text(path: Path) -> str:
+    return _content(path).decode("utf-8", "replace")
 
 
 def _int(value: Optional[str]) -> int:
@@ -58,8 +85,8 @@ def unreadable(path: Path, error: Exception) -> str:
 def read_arr_xml(name: str, path: Path) -> Found:
     """Radarr, Sonarr, Prowlarr: ``<Config><ApiKey>…</ApiKey><Port>…</Port>``."""
     try:
-        root = ET.parse(path).getroot()
-    except (OSError, ET.ParseError) as error:
+        root = ET.fromstring(_content(path))
+    except (OSError, ET.ParseError, ValueError) as error:
         return Found(name, path=str(path), problem=unreadable(path, error))
     key = (root.findtext("ApiKey") or "").strip()
     if not key:
@@ -91,7 +118,7 @@ def _ini_misc(text: str) -> Dict[str, str]:
 
 def read_sabnzbd(name: str, path: Path) -> Found:
     try:
-        misc = _ini_misc(path.read_text(encoding="utf-8", errors="replace"))
+        misc = _ini_misc(_text(path))
     except OSError as error:
         return Found(name, path=str(path), problem=unreadable(path, error))
     if not misc.get("api_key"):
@@ -109,10 +136,10 @@ def read_bazarr(name: str, path: Path) -> Found:
     """``config/config.yaml`` (``auth: apikey:``); older versions have ``config.ini``."""
     candidates = [path, path.with_name("config.ini")]
     for candidate in candidates:
-        if not candidate.exists():
-            continue
         try:
-            text = candidate.read_text(encoding="utf-8", errors="replace")
+            text = _text(candidate)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
         except OSError as error:
             return Found(name, path=str(candidate), problem=f"{candidate.name}: {error}")
         values = _bazarr_ini(text) if candidate.suffix == ".ini" else _bazarr_yaml(text)
@@ -163,14 +190,15 @@ def _bazarr_ini(text: str) -> Dict[str, str]:
 
 def read_seerr(name: str, path: Path) -> Found:
     try:
-        settings = json.loads(path.read_text(encoding="utf-8"))
-        main = settings.get("main", {})
-    except (OSError, ValueError) as error:
+        settings = json.loads(_text(path))
+        key = str((settings.get("main") or {}).get("apiKey") or "").strip()
+        public = settings.get("public") or {}
+        waits = public.get("initialized") is False
+    except (OSError, ValueError, RecursionError, AttributeError) as error:
         return Found(name, path=str(path), problem=unreadable(path, error))
-    key = str(main.get("apiKey") or "").strip()
     # The key is there from the first start, but Seerr refuses it until a person has gone through
     # its setup (they become its first user).
-    if not key or settings.get("public", {}).get("initialized") is False:
+    if not key or waits:
         todo = "dort zuerst Jellyfin wählen, dann `arr connect seerr`"
         return Found(name, path=str(path), problem=f"noch nicht eingerichtet ({todo})")
     return Found(name, api_key=key, path=str(path))
@@ -187,12 +215,9 @@ def read_jellyfin(name: str, path: Path) -> Found:
     error: Optional[Exception] = None
     for query in ("mode=ro", "immutable=1"):
         try:
-            with sqlite3.connect(f"file:{path}?{query}", uri=True, timeout=5) as db:
-                rows = db.execute(
-                    "SELECT Name, AccessToken FROM ApiKeys ORDER BY DateCreated DESC"
-                ).fetchall()
+            rows = _api_keys(path, query)
             break
-        except sqlite3.Error as exc:
+        except (OSError, sqlite3.Error) as exc:
             error = exc
     if rows is None:
         return Found(name, path=str(path), problem=f"Datenbank nicht lesbar: {error}")
@@ -200,8 +225,21 @@ def read_jellyfin(name: str, path: Path) -> Found:
         return Found(name, path=str(path), problem="Jellyfin hat noch keinen API-Key")
     for key_name, token in rows:
         if str(key_name).lower() in ("arr", "filmarr"):
-            return Found(name, api_key=token, path=str(path))
-    return Found(name, api_key=rows[0][1], path=str(path))
+            return Found(name, api_key=str(token), path=str(path))
+    return Found(name, api_key=str(rows[0][1]), path=str(path))
+
+
+def _api_keys(path: Path, query: str) -> List[Tuple[object, object]]:
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise OSError(f"{path.name} ist keine gewöhnliche Datei")
+    until = time.monotonic() + PATIENCE
+    address = f"file:{urllib.parse.quote(str(path))}?{query}"
+    with contextlib.closing(sqlite3.connect(address, uri=True, timeout=5)) as db:
+        # What stands there as a table may be a view that never ends.
+        db.set_progress_handler(lambda: int(time.monotonic() > until), 100_000)
+        return db.execute(
+            "SELECT Name, AccessToken FROM ApiKeys ORDER BY DateCreated DESC LIMIT 100"
+        ).fetchall()
 
 
 # name -> (relative file in the config folder, reader)
@@ -231,6 +269,8 @@ def discover(
         relative, reader = READERS[name]
         folder = dirs.get(name, config_root / name)
         result = reader(name, folder / relative)
+        if result.ok and not _KEY.match(result.api_key):
+            result.api_key, result.problem = "", "was dort als API-Key steht, ist keiner"
         if not result.port and name in SERVICES:
             result.port = SERVICES[name].port
         found[name] = result
