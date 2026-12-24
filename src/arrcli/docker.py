@@ -37,6 +37,8 @@ class Docker:
         self.sink = sink
         """Where the output of ``compose`` goes instead of the terminal: the screen of ``arr``
         reads it to show how far a command is."""
+        self._read_before: Tuple[List[bytes], List[str]] = ([], [])
+        """The files of compose, and the services in them."""
 
     def with_sink(self, sink: Sink) -> Docker:
         """The same docker, but its ``compose`` output goes to ``sink``."""
@@ -96,8 +98,8 @@ class Docker:
         False if it is out of date and this user may not write it: they can look then, but not
         start anything (``compose``)."""
         file = self.home.path / gate.OVERRIDE
-        names = dict.fromkeys([*self.home.load_state().services(), *self.home.custom_services()])
-        text = gate.override(names)
+        own = [*self.home.custom_services(), *self._known_to_compose()]
+        text = gate.override(dict.fromkeys([*self.home.load_state().services(), *own]))
         with contextlib.suppress(OSError):
             if file.read_text(encoding="utf-8") == text:
                 return True
@@ -106,6 +108,20 @@ class Docker:
         except OSError:
             return False
         return True
+
+    def _known_to_compose(self) -> List[str]:
+        """Every service in the files, if the person has written any, also one with a ``profile``.
+        The small reader of names (``Home.custom_services``) misses some (``name: &anchor``), and
+        without the gate Docker would start those by itself. Empty if compose cannot say it."""
+        names: List[str] = []
+        with contextlib.suppress(OSError, UserError):
+            text = [file.read_bytes() for file in (self.home.custom_file, self.home.compose_file)]
+            if text == self._read_before[0]:
+                return self._read_before[1]
+            ask = ["--profile", "*", "config", "--services"]
+            names = self._read([*self._with_own(), *ask]).split()
+            self._read_before = (text, names)
+        return names
 
     STARTING = ("up", "start", "restart", "create", "run")
     """The compose commands that make containers run: not while the NAS is missing."""

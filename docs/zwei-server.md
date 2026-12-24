@@ -101,7 +101,7 @@ Passwort fürs NAS in `ARR_NAS_PASSWORD`, die Site in `ARR_NEWT_ID` und `ARR_NEW
 | Er startet nur neu und ist in weniger als drei Minuten wieder da | Es wechselt nichts, die Dienste laufen dort weiter. Dauert es länger, übernimmt der andere. Wer das nicht will: vorher `sudo arr pair switch`. |
 | Das NAS ist weg (Neustart, Update) | Nach 90 Sekunden halten die Dienste an, und niemand übernimmt. Ist es wieder da, geht es nach wenigen Sekunden auf demselben Server weiter. |
 | Nur der aktive Server erreicht das NAS nicht mehr | Er hält die Dienste nach 90 Sekunden an, der andere übernimmt nach drei Minuten. |
-| Docker auf dem aktiven Server antwortet nicht mehr | Er gibt nach fünf bis zehn Minuten ab. |
+| Docker auf dem aktiven Server antwortet nicht mehr | Er gibt nach etwa zehn Minuten ab. Hängt Docker nur, laufen die Dienste bis dahin weiter. |
 | Ein einzelner Dienst startet nicht | Die übrigen laufen, und du bekommst eine Nachricht. Gewechselt wird deswegen nicht. |
 | Der zweite Server fällt aus | Die Dienste laufen weiter. Nach zehn Minuten kommt eine Nachricht: solange übernimmt niemand. |
 | Überall ist der Strom weg | Danach macht der Server weiter, der zuletzt dran war. Kommt er nicht wieder, übernimmt der andere. |

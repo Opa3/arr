@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 from typing import Any, List
 
 import pytest
 
-from arrcli import compose, monitor
+from arrcli import compose, gate, monitor
 from arrcli.config import Home, State
 from arrcli.docker import Docker
 from arrcli.ui import UserError
@@ -292,6 +293,32 @@ def test_down_works_with_broken_files_too(tmp_path: Path, monkeypatch: pytest.Mo
     codes["--project-name"] = 1
     with pytest.raises(UserError):
         docker.down()
+
+
+def test_every_own_service_of_a_pair_is_behind_the_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also one that the small reader of names does not see."""
+    docker, asked = installed(tmp_path, ["movies"]), []
+
+    def run(command: List[str], **kwargs: Any) -> Any:
+        asked.append(command)
+        known = [*docker.home.load_state().services(), "plain", "other"]
+        return subprocess.CompletedProcess(command, 0, "\n".join(known), "")
+
+    monkeypatch.setattr("arrcli.docker.subprocess.run", run)
+    own = docker.home.custom_file
+    own.write_text("services:\n  plain:\n    image: x\n  other: &other\n    image: y\n")
+    assert str(tmp_path / gate.OVERRIDE) not in docker.base() and not asked  # no pair
+    (tmp_path / gate.FOLDER).mkdir()
+    for _ in range(3):
+        assert docker.base()[-1] == str(tmp_path / gate.OVERRIDE)
+    text = (tmp_path / gate.OVERRIDE).read_text()
+    assert all(f"\n  {name}:\n" in text for name in ("radarr", "plain", "other"))
+    assert len(asked) == 1 and gate.OVERRIDE not in " ".join(asked[0])
+    own.write_text(own.read_text() + "  one-more: *other\n")
+    docker.base()
+    assert len(asked) == 2
 
 
 def test_an_old_image_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

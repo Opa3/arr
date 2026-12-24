@@ -23,7 +23,6 @@ import fcntl
 import ipaddress
 import os
 import re
-import shutil
 import signal
 import subprocess
 import time
@@ -36,6 +35,7 @@ from arrcli import (
     backrest,
     backup,
     backupcli,
+    files,
     gate,
     install,
     monitor,
@@ -196,11 +196,10 @@ def wanted(job: Job, state: State) -> List[str]:
     """The services that are to run here: not the ones the person stopped, and Newt only with a
     login of its own (with that of the other server, both would be the same site)."""
     resting = set(Shelf(job.local).index().about.get("resting", []))
-    own = job.ctx.home.custom_services()
-    if own:  # one with a ``profile`` that is not switched on only runs when the person starts it
-        known = job.ctx.docker.compose("config", "--services", capture=True).split()
-        own = [name for name in own if name in known]
-    names = [name for name in [*state.services(), *own] if name not in resting]
+    own: List[str] = []
+    if job.ctx.home.custom_file.exists():  # without those that wait for the person (``profiles``)
+        own = job.ctx.docker.compose("config", "--services", capture=True).split()
+    names = [n for n in dict.fromkeys([*state.services(), *own]) if n not in resting]
     if NEWT in names and not has_newt(job.member):
         names.remove(NEWT)
         job.note(
@@ -431,7 +430,8 @@ def _only_the_newest(job: Job, aside: Path) -> None:
         return
     for old in job.local.folder.glob(ASIDE + "*"):
         if old != aside:
-            shutil.rmtree(old, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                files.remove_folder(old)
 
 
 def _adapt(job: Job, index: Index) -> None:

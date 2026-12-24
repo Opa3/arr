@@ -258,6 +258,7 @@ def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
         ("images", lambda _: dict(lab.now.images)),
         ("digest_of", lambda _, name: lab.now.images.get(name)),
         ("devices", lambda _: lab.now.devices),
+        ("_known_to_compose", lambda _: []),
         ("other_networks", lambda _: lab.now.networks),
         ("container_state", lambda _, name: (lab.now.states.get(name, "missing"), "")),
     ):  # fmt: skip
