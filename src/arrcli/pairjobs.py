@@ -21,8 +21,10 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import ipaddress
+import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -44,6 +46,7 @@ from arrcli import (
     prepare,
     safeupdate,
     snapshot,
+    systemd,
     updater,
 )
 from arrcli import commands as cmd
@@ -139,12 +142,31 @@ def _shims() -> bool:
     return False
 
 
-def _wake_docker() -> None:
-    """Docker waits for the NAS when the server starts (``arr nas``) and may have given up."""
-    if shutil.which("systemctl") and Path("/run/systemd/system").is_dir():
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            subprocess.run(["systemctl", "start", "docker"], capture_output=True, check=False,
-                           timeout=150)  # fmt: skip
+def _wake_docker(hangs: bool = False) -> None:
+    """Docker waits for the NAS when the server starts (``arr nas``) and may have given up.
+    ``hangs``: it gives no answer, but its containers have to stop now. Only a docker that starts
+    anew can do that, and ``systemctl restart`` would wait for the old one to end by itself."""
+    if not systemd.Watch.available():
+        return
+    if hangs:
+        show = ["systemctl", "show", "--property=ActiveState,MainPID", "docker"]
+        out = subprocess.run(show, capture_output=True, text=True, check=False).stdout
+        about = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        if about.get("ActiveState") == "active":  # it is neither starting nor ending just now
+            _kill(int(about.get("MainPID") or 0))
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        subprocess.run(["systemctl", "start", "docker"], capture_output=True, check=False,
+                       timeout=150)  # fmt: skip
+
+
+def _kill(pid: int) -> None:
+    """And wait until it is gone, or ``systemctl start`` thinks that it runs."""
+    for _ in range(50 if pid else 0):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            return
+        time.sleep(0.1)
 
 
 def _docker_answers(job: Job) -> bool:
@@ -163,11 +185,11 @@ def _need_docker(job: Job) -> None:
 
 
 def stop(job: Job) -> None:
-    if _docker_answers(job):
-        job.ctx.docker.halt()
-    elif _shims():  # docker is gone, its containers are not: only docker can end them
-        _wake_docker()
-        job.ctx.docker.halt()
+    if not _docker_answers(job):
+        if not _shims():
+            return
+        _wake_docker(hangs=True)  # its containers go on without it, and only docker can end them
+    job.ctx.docker.halt()
 
 
 def wanted(job: Job, state: State) -> List[str]:
@@ -325,7 +347,7 @@ def _copy(job: Job, settled: bool) -> None:
     index = Index(server=job.member.name, settled=settled, about=about)
     report = paircopy.write(_places(job), job.local, job.box, job.member.seal, term, index)
     _keep(job, report)
-    _remember_images(job, about["images"])
+    _remember_images(job, about.get("images", {}))
     if settled:
         (job.local.folder / DIRTY_FILE).unlink(missing_ok=True)
     else:

@@ -178,7 +178,8 @@ class Loop:
 
     def leave(self) -> None:
         """Without a watcher no service may run."""
-        _say("Der Wächter hört auf. Die Dienste halten an.")
+        active = self.watch.role == pairwatch.ACTIVE
+        _say("Der Wächter hört auf." + (" Die Dienste halten an." if active else ""))
         self.watch.leave()
         deadline = pair.clock() + 100
         while pair.clock() < deadline:

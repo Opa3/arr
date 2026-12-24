@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
+import subprocess
 import threading
 import time
 import urllib.error
@@ -535,18 +537,24 @@ def test_and_back_again(both: Lab) -> None:
 def test_what_no_copy_had_is_kept(both: Lab) -> None:
     """nas1 fails right after a change, and comes back when nas2 has the lead."""
     one, two = both.one, both.two
-    one.config("radarr/config.xml").write_text("<ApiKey>not in a copy</ApiKey>")
-    both.fail_over(one, two)
-    two.job("copy")
-    one.job("stop")
-    one.job("practice")
-    assert one.config("radarr/config.xml").read_text() == "<ApiKey>one</ApiKey>"
-    kept = list(one.local.folder.glob("before-*"))
-    assert len(kept) == 1
-    file = kept[0] / "config/radarr/config.xml"
-    assert file.read_text() == "<ApiKey>not in a copy</ApiKey>"
+
+    def fail_after(change: str) -> List[Path]:
+        one.config("radarr/config.xml").write_text(f"<ApiKey>{change}</ApiKey>")
+        both.fail_over(one, two)
+        two.job("copy")
+        one.job("stop")
+        one.job("practice")
+        assert one.config("radarr/config.xml").read_text() == "<ApiKey>one</ApiKey>"
+        return list(one.local.folder.glob("before-*/config/radarr/config.xml"))
+
+    kept = fail_after("not in a copy")
+    assert [file.read_text() for file in kept] == ["<ApiKey>not in a copy</ApiKey>"]
     one.job("practice")  # nothing new to keep, and that stays
-    assert file.exists()
+    assert kept[0].exists()
+    kept[0].parents[2].rename(one.local.folder / "before-2026-01-01-000000")
+    both.change_over(two, one)
+    kept = fail_after("not in a copy either")  # only the newest: they may be big
+    assert [file.read_text() for file in kept] == ["<ApiKey>not in a copy either</ApiKey>"]
 
 
 def test_a_copy_never_goes_over_running_services(both: Lab) -> None:
@@ -746,6 +754,37 @@ def test_a_server_whose_docker_is_gone(both: Lab, monkeypatch: pytest.MonkeyPatc
     assert both.change_over(one, both.two) == ""
     assert both.two.config("radarr/config.xml").read_text() == "<ApiKey>new</ApiKey>"
     assert "radarr" in both.two.running
+
+
+@pytest.mark.parametrize("state", ["active", "activating"])
+def test_a_docker_that_hangs(both: Lab, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    """Its containers go on without it. Somebody has to end them before the other server starts."""
+    one, real, asked = both.one, subprocess.run, []
+
+    def run(command: List[str], **how: Any) -> Any:
+        if command[0] != "systemctl":
+            return real(command, **how)
+        asked.append(command[1])
+        if command[1] == "start":
+            one.docker = True
+        text = f"MainPID={dockerd.pid}\nActiveState={state}\n"
+        return subprocess.CompletedProcess(command, 0, text, "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(systemd.Watch, "available", lambda: True)
+    monkeypatch.setattr(pairjobs, "_shims", lambda: bool(one.running))
+    one.docker = False
+    with subprocess.Popen(["sleep", "60"]) as dockerd:
+        one.job("stop")
+        assert asked == ["show", "start"] and not one.running
+        if state == "active":
+            assert dockerd.wait(10) == -signal.SIGKILL
+        else:  # it only takes its time
+            assert dockerd.poll() is None
+            dockerd.kill()
+    one.docker = False
+    one.job("stop")  # nothing of docker runs here, so nobody needs it
+    assert asked == ["show", "start"]
 
 
 def test_downloads_after_the_last_copy(both: Lab, capsys: Capture[str]) -> None:
