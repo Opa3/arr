@@ -450,6 +450,25 @@ Bazarr, Jellyfin und qBittorrent und mit den Rechten aus dem Katalog (`cap_drop:
 - Recyclarr legt mit den Dateien von `arr` die Profile an; neben Filmarrs Profil „Filmarr“ ändert keiner
   der beiden, was der andere eingetragen hat (Filmarr aus seinem Quelltext)
 
+Zwei Server (`arr pair`) danach, nach 0.4.0: zwei Server und ein NAS als drei Container mit systemd 255,
+jeder mit eigener Adresse und eigenem Docker 29.1 (einer mit der neuen Ablage für Images, einer mit der
+alten), die Medien über SSHFS, eine eigene Registry, und 16 Dienste mit den echten Images, darunter
+Jellyfin, Seerr, Audiobookshelf, qBittorrent, SABnzbd, Backrest, Dockhand und der Socket-Proxy (AudioARR
+und Filmarr aus ihrem Quelltext):
+
+- `setup` und `join`: der zweite Server lädt genau dieselben Images
+- `switch`, hin und zurück: je nach Dienst 15 bis 45 Sekunden Pause. Danach sind Anmeldungen, Hör- und
+  Filmpositionen, Benutzer, Torrents (ohne neue Prüfung), API-Keys und alle Verbindungen da
+- ein harter Ausfall: nach 3 Minuten und 22 Sekunden sind alle Dienste auf dem anderen gestartet. Es fehlt,
+  was nach der letzten Kopie kam, und Backrest sichert im selben Repository weiter
+- das NAS weg, für beide und nur für den aktiven; alles stromlos und danach ein Start ohne Netz; ein
+  sauberer Neustart; ein belegter Port; Docker neu gestartet, ganz weg und hängend (`kill -STOP`)
+- ein Update von AudioARR, Filmarr und Radarr und ein anderes `ARR_SUBNET`: beides kommt mit
+- ein neuer zweiter Server anstelle eines kaputten, `leave` auf beiden, die Nachricht (an einen Nachbau von
+  ntfy)
+- 60 000 kleine Dateien in den Einstellungen: eine Kopie, in der sich nichts geändert hat, kostet 5 Sekunden
+  Rechenzeit und bringt 6,5 MB aufs NAS (das Verzeichnis der Dateien)
+
 ## Was noch nicht gegen echte Dienste lief
 
 Gebaut nach Dokumentation und Quellen und mit Nachbauten getestet, aber nicht an der echten Sache
@@ -472,6 +491,9 @@ probiert:
   Geräten geprüft), die Auflistung der Freigaben mit `showmount` und `smbclient`, Hardlinks und
   Besitzer über SMB mit `forceuid`, die Reihenfolge beim Hochfahren mit `docker.service` und
   `RequiresMountsFor=`, ein LXC-Container; ebenso, dass `arr restore` es auf dem neuen Server einbindet
+- zwei Server mit einem echten NAS über NFS oder SMB (auch dort muss sich `claim-…` nur einmal anlegen
+  lassen), mit zwei echten Rechnern, denen jemand den Strom nimmt, und mit einem echten Pangolin mit zwei
+  Zielen: seine Seite stammt aus der Anleitung, die Pfade für die Health Checks antworten
 - die Installation von Docker auf echten Systemen: das Skript von get.docker.com ist bekannt,
   aber von `install.sh` nur im Trockenlauf geprüft; die Pakete für Arch (`docker`,
   `docker-compose`) und openSUSE (`docker`, `docker-compose`) stammen aus den Paketlisten der

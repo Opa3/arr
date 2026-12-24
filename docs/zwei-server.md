@@ -74,8 +74,8 @@ Passwort fürs NAS in `ARR_NAS_PASSWORD`, die Site in `ARR_NEWT_ID` und `ARR_NEW
 ## Was danach anders ist
 
 - **Ändern, aktualisieren, dazunehmen: immer auf dem aktiven Server.** Der andere bekommt es mit der
-  nächsten Kopie, auch neue Images, und zwar genau dieselben. Dort lehnt `arr` solche Befehle ab und sagt,
-  wer dran ist.
+  nächsten Kopie, auch neue Images, und zwar genau dieselben; die alten räumt er selbst weg. Dort lehnt
+  `arr` solche Befehle ab und sagt, wer dran ist.
 - **Docker startet dort nichts mehr von selbst.** Das macht der Wächter `arr-pair`, ein systemd-Dienst, und
   nur auf dem Server, der dran ist. Auch `docker start` von Hand geht auf dem anderen nicht: so kann nach
   einem Stromausfall nichts doppelt laufen.
@@ -218,4 +218,5 @@ an; ist auch systemd stehen geblieben, laufen sie für kurze Zeit auf beiden. Da
 beim Verlust des NAS so in einem Zugriff feststeckt, dass Docker ihn nicht beenden kann. Ganz ausschließen
 ließe sich das nur mit einer Steckdose, die der andere Server abschaltet.
 
-Was davon mit echten Diensten ausprobiert ist und was nicht, steht in [Entwicklung](entwicklung.md#zwei-server).
+Was davon mit echten Diensten ausprobiert ist und was nicht, steht in
+[Entwicklung](entwicklung.md#was-gegen-echte-dienste-lief).
