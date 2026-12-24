@@ -139,6 +139,38 @@ def test_a_nas_that_is_gone_for_a_day(tmp_path: Path, monkeypatch: pytest.Monkey
     assert len(started) == before + 2
 
 
+def test_a_folder_below_the_nas_is_not_the_nas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Docker makes a folder where it wants to mount something, also while the NAS is away."""
+    root = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+    line = root + f"36 1 {{}} / {tmp_path} rw shared:1 - {{}} 192.168.1.10:/media rw\n"
+    mounts = tmp_path / "mountinfo"
+    monkeypatch.setenv("ARR_MOUNTINFO", str(mounts))
+    mounts.write_text(line.format("0:51", "nfs4"), encoding="utf-8")
+    box = Box.of(tmp_path, (os.getuid(), os.getgid()), f"{tmp_path}/")
+    box.make()
+    assert box.exchange(write={LEASE: b"mine"}, read=[LEASE])["read"] == {LEASE: b"mine"}
+
+    mounts.write_text(root, encoding="utf-8")
+    with pytest.raises(NoBox, match="nicht eingebunden"):
+        box.exchange(write={LEASE: b"alone"})
+    assert (box.folder / LEASE).read_bytes() == b"mine"
+
+    real = pair.helper
+
+    def meanwhile(*args: object) -> object:
+        mounts.write_text(line.format("0:52", "nfs4"), encoding="utf-8")
+        return real(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pair, "helper", meanwhile)
+    mounts.write_text(line.format("0:51", "nfs4"), encoding="utf-8")
+    with pytest.raises(NoBox, match="gerade neu eingebunden"):
+        box.exchange(list=True)
+    mounts.write_text(line.format("0:50", "autofs"), encoding="utf-8")
+    assert box.exchange(list=True)["list"]  # there it comes when somebody asks for it
+
+
 def test_only_names_never_paths(folder: Path) -> None:
     with pytest.raises(ValueError, match="not a name"):
         pairbox.exchange({"write": {"../outside": text(b"x")}})

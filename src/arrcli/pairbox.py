@@ -7,28 +7,40 @@ this runs as the user the services run as.
 
     pairbox.py FOLDER exchange            a JSON request on stdin, the answer on stdout
     pairbox.py FOLDER put NAME            stdin becomes the file NAME, as a whole or not at all
-    pairbox.py FOLDER get NAME            the file on stdout
+    pairbox.py FOLDER get NAME MOST       the file on stdout, not more than so many bytes of it
     pairbox.py FOLDER make                make the folder
     pairbox.py FOLDER drop                remove the folder with what arr put in it
     pairbox.py FOLDER recent SINCE SUB…   what came into these folders since then
+
+Every service that sees the media folder can write there, too, and it lives in a container while
+this runs on the server itself. So no link is followed, and nothing is read without an end.
 """
 
 import base64
 import contextlib
 import errno
+import itertools
 import json
 import os
 import re
+import secrets
 import shutil
+import stat
 import sys
 import time
 
-NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 MISSING = 3
 """Exit code: the folder is not there. Nobody makes it but ``make``: an empty media folder means
 that the NAS is not mounted."""
 FULL = 4
 """Exit code: no room, or this user has used up what they may have."""
+SMALL = 64 * 1024
+"""Bytes of what ``exchange`` reads: a signed record is much smaller."""
+PART = 1024 * 1024
+MANY = 10_000
+"""Files in the folder. arr has less than a hundred there."""
+DAY = 86400
 
 
 def main(args):
@@ -39,32 +51,49 @@ def main(args):
     if action == "make":
         os.makedirs(folder, 0o700, exist_ok=True)
         return 0
-    if not os.path.isdir(folder):
+    try:
+        here = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
         return MISSING
-    os.chdir(folder)
+    os.fchdir(here)
     if action == "drop":
         os.chdir("/")
         shutil.rmtree(folder)
     elif action == "put":
         replace(checked(rest[0]), sys.stdin.buffer)
     elif action == "get":
-        with open(checked(rest[0]), "rb") as source:
-            shutil.copyfileobj(source, sys.stdout.buffer, 1024 * 1024)
+        with opened(rest[0], os.O_RDONLY, "rb") as source:
+            for part in parts(source, int(rest[1])):
+                sys.stdout.buffer.write(part)
     else:
         json.dump(exchange(json.load(sys.stdin)), sys.stdout)
     return 0
 
 
 def checked(name):
-    if not NAME.match(name):
+    if not NAME.fullmatch(name):
         raise ValueError(f"not a name: {name!r}")
     return name
 
 
+def opened(name, flags, mode):
+    return os.fdopen(os.open(checked(name), flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), mode)
+
+
+def parts(source, most):
+    while most > 0:
+        part = source.read(min(most, PART))
+        if not part:
+            return
+        most -= len(part)
+        yield part
+
+
 def exchange(ask):
     """Several small steps in one go, in this order: ``create`` a file that must not exist yet,
-    ``swap`` one that must still have the content expected, ``write``, ``delete``, ``read``,
-    ``list`` (names and sizes). ``then`` in ``create``: files to write if it worked."""
+    ``swap`` one that must still have the content expected, ``write``, ``delete`` (as far as it
+    goes), ``sweep`` (what was cut off long ago), ``read``, ``list`` (names and sizes). ``then`` in
+    ``create``: files to write if it worked."""
     answer = {}
     if "create" in ask:
         step = ask["create"]
@@ -79,15 +108,31 @@ def exchange(ask):
             write_all({step["name"]: step["data"]})
     write_all(ask.get("write", {}))
     for name in ask.get("delete", []):
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(checked(name))
+        remove(checked(name))
+    if ask.get("sweep"):
+        for name, info in everything():
+            if name.startswith("new-") and info.st_mtime < time.time() - DAY:
+                remove(name)
     if "read" in ask:
         answer["read"] = {name: encode(read(checked(name))) for name in ask["read"]}
     if ask.get("list"):
-        answer["list"] = {
-            entry.name: entry.stat(follow_symlinks=False).st_size for entry in os.scandir(".")
-        }
+        answer["list"] = {name: info.st_size for name, info in everything()}
     return answer
+
+
+def everything():
+    """The files that arr could have made: nothing else has a name like that, or is no file."""
+    for entry in list(itertools.islice(os.scandir("."), MANY)):
+        with contextlib.suppress(FileNotFoundError):
+            info = entry.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and NAME.fullmatch(entry.name):
+                yield entry.name, info
+
+
+def remove(name):
+    """What cannot go must not keep the rest from being done."""
+    with contextlib.suppress(OSError):
+        os.unlink(name)
 
 
 def encode(data):
@@ -99,11 +144,16 @@ def decode(text):
 
 
 def read(name):
+    """``None`` if it is not there, and also if it is nothing arr could have written."""
     try:
-        with open(name, "rb") as source:
-            return source.read()
-    except FileNotFoundError:
-        return None
+        with opened(name, os.O_RDONLY, "rb") as source:
+            info = os.fstat(source.fileno())
+            if stat.S_ISREG(info.st_mode) and info.st_size <= SMALL:
+                return b"".join(parts(source, SMALL))
+    except OSError as error:
+        if error.errno not in (errno.ENOENT, errno.ELOOP, errno.EISDIR, errno.ENXIO):
+            raise
+    return None
 
 
 def write_all(files):
@@ -140,13 +190,13 @@ def create(name, data):
 
 def replace(name, source):
     """The file as a whole: who reads it sees the old or the new one."""
-    temporary = f"new-{name}-{os.getpid()}"
+    temporary = f"new-{name}-{secrets.token_hex(6)}"
     try:
-        with open(temporary, "wb") as out:
+        with opened(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, "wb") as out:
             if isinstance(source, bytes):
                 out.write(source)
             else:
-                shutil.copyfileobj(source, out, 1024 * 1024)
+                shutil.copyfileobj(source, out, PART)
             out.flush()
             os.fsync(out.fileno())
         for wait in (0.2, 0.5, 1, None):
@@ -165,7 +215,7 @@ def replace(name, source):
 
 def overwrite(name, data):
     """On a full NAS there may be no room for a second file, but there is for the same one."""
-    with open(name, "r+b") as out:
+    with opened(name, os.O_RDWR, "r+b") as out:
         out.write(data)
         out.truncate()
         out.flush()

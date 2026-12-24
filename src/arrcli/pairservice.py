@@ -3,13 +3,15 @@ in a loop and gives it a pair of hands (``Jobs``).
 
 What if the watcher itself fails? The unit is started again whatever happens, and a watcher that
 starts looks how old its last signature is: too old, and the first thing it does is to stop the
-services. The same if it hangs: systemd misses its sign of life and ends it.
+services. The same if it hangs: systemd misses its sign of life and ends it. And if it cannot start
+any more, systemd stops the services with a line of shell (``_last_resort``).
 """
 
 from __future__ import annotations
 
 import contextlib
 import os
+import shlex
 import signal
 import socket
 import subprocess
@@ -19,7 +21,8 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from arrcli import gate, pair, pairjobs, pairwatch, prepare, systemd
+from arrcli import gate, pair, pairjobs, pairwatch, systemd
+from arrcli.compose import PROJECT
 from arrcli.config import Home
 from arrcli.pair import Local
 from arrcli.pairwatch import Done, Watch
@@ -152,8 +155,7 @@ class Loop:
         local = Local(self.home)
         member = local.member()
         gate.run_folder().mkdir(parents=True, exist_ok=True)
-        address = prepare.host_ip()
-        return Watch(member, local, pairjobs.box_of(member), self.jobs, address, say=_say)
+        return Watch(member, local, pairjobs.box_of(member), self.jobs, say=_say)
 
     def run(self) -> None:
         notify("READY=1")
@@ -205,6 +207,20 @@ def unit_file() -> Path:
     return systemd.Watch().folder / UNIT
 
 
+def _last_resort() -> str:
+    """Whenever the watcher has ended, for whatever reason, and without a line of arr or Python: if
+    the last signature is too old, no service may run. Else a watcher that cannot start (arr is
+    broken after an update of itself) would leave them running, and the other server takes over."""
+    file, folder = gate.run_folder() / pairwatch.RUN_FILE, gate.gate()
+    age = f"{pairwatch.LIMIT} seconds ago"
+    return "; ".join([
+        f'[ -z "$(find {shlex.quote(str(file))} -newermt "{age}" 2>/dev/null)" ] || exit 0',
+        f"rmdir {shlex.quote(str(folder))} 2>/dev/null",
+        f"docker ps --quiet --filter label=com.docker.compose.project={PROJECT} "
+        "| xargs --no-run-if-empty docker stop -t 20",
+    ])  # fmt: skip
+
+
 def unit_text(home: Home) -> str:
     parts = (sys.executable, systemd.program(), "--home", home.path)
     command = " ".join(systemd.quoted(part) for part in parts)
@@ -222,6 +238,7 @@ def unit_text(home: Home) -> str:
         "Type=notify",
         f"ExecStart={command} pair watch",
         "ExecReload=/bin/kill -HUP $MAINPID",
+        f"ExecStopPost=/bin/sh -c {systemd.quoted(_last_resort())}",
         "Restart=always",
         "RestartSec=5",
         "# It gives a sign every few seconds. Whoever hangs cannot stop the services in time.",
@@ -271,8 +288,19 @@ def switch_off() -> None:
 
 
 def new_code() -> None:
-    """After ``arr self-update``."""
+    """After ``arr self-update``. A watcher that runs is better than a newer one that does not."""
     if unit_file().exists() and available():
+        source = str(Path(__file__).resolve().parents[1])
+        code = f"import sys; sys.path.insert(0, {source!r}); import arrcli.paircli"
+        done = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=False, cwd="/"
+        )
+        if done.returncode != 0:
+            last = (done.stderr.strip().splitlines() or ["?"])[-1]
+            raise UserError(
+                f"Das neue arr startet nicht ({last}). Die Dienste laufen weiter, aber der Wächter "
+                "von arr pair kann bis zur nächsten Korrektur keine Kopien machen."
+            )
         problem = _systemctl("reload-or-restart", UNIT)
         if problem:
             raise UserError(f"Der Wächter von arr pair läuft noch mit dem alten arr: {problem}")

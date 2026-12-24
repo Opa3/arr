@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any, List
@@ -13,7 +14,7 @@ import pytest
 
 from arrcli import compose, gate, monitor
 from arrcli.config import Home, State
-from arrcli.docker import Docker
+from arrcli.docker import Docker, _binds_of
 from arrcli.ui import UserError
 
 OWN = """\
@@ -321,30 +322,88 @@ def test_what_does_not_stop_is_killed_and_then_named(
     assert asked[5:] == ["ps"]
 
 
-def test_every_own_service_of_a_pair_is_behind_the_gate(
+def test_every_service_of_a_pair_is_behind_the_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Also one that the small reader of names does not see."""
+    """Also one that only compose finds (``name: *anchor``)."""
     docker, asked = installed(tmp_path, ["movies"]), []
+    code = [0]
 
     def run(command: List[str], **kwargs: Any) -> Any:
         asked.append(command)
         known = [*docker.home.load_state().services(), "plain", "other"]
-        return subprocess.CompletedProcess(command, 0, "\n".join(known), "")
+        text = json.dumps({"services": {name: {} for name in known}})
+        return subprocess.CompletedProcess(command, code[0], text, "yaml: line 1")
 
     monkeypatch.setattr("arrcli.docker.subprocess.run", run)
-    own = docker.home.custom_file
-    own.write_text("services:\n  plain:\n    image: x\n  other: &other\n    image: y\n")
-    assert str(tmp_path / gate.OVERRIDE) not in docker.base() and not asked  # no pair
+    monkeypatch.setenv("ARR_PAIR_RUN", str(tmp_path / "run"))
+    own, override = docker.home.custom_file, tmp_path / gate.OVERRIDE
+    assert str(override) not in docker.base() and not asked  # no pair
     (tmp_path / gate.FOLDER).mkdir()
     for _ in range(3):
-        assert docker.base()[-1] == str(tmp_path / gate.OVERRIDE)
-    text = (tmp_path / gate.OVERRIDE).read_text()
+        assert docker.base()[-1] == str(override)
+    text = override.read_text()
     assert all(f"\n  {name}:\n" in text for name in ("radarr", "plain", "other"))
     assert len(asked) == 1 and gate.OVERRIDE not in " ".join(asked[0])
-    own.write_text(own.read_text() + "  one-more: *other\n")
+    own.write_text("services:\n")
     docker.base()
     assert len(asked) == 2
+
+    code[0] = 1
+    own.write_text("services:\nnothing:")
+    assert docker.base()[-1] == str(override) and override.read_text() == text  # to look
+    gate.open_gate()
+    with pytest.raises(UserError, match="yaml: line 1"):  # one without the gate must not start
+        docker.compose("up", "-d")
+    override.unlink()
+    assert str(override) not in docker.base()
+
+
+def test_what_a_service_mounts_of_this_server() -> None:
+    config = {
+        "services": {
+            "own": {"volumes": [
+                {"type": "bind", "source": "/mnt/a$$b", "target": "/x"},
+                {"type": "volume", "source": "disk", "target": "/y"},
+                {"type": "volume", "source": "share", "target": "/z"},
+                {"type": "volume", "source": "plain", "target": "/p"},
+                {"type": "tmpfs", "target": "/t"},
+            ]},
+            "none": {},
+        },
+        "volumes": {
+            "disk": {"driver_opts": {"type": "none", "o": "rw,bind", "device": "/mnt/disk"}},
+            "share": {"driver_opts": {"type": "cifs", "o": "ro", "device": "//nas/media"}},
+            "plain": {"name": "arr_plain"},
+        },
+    }  # fmt: skip
+    assert _binds_of(config) == {"own": [("/mnt/a$b", "/x"), ("/mnt/disk", "/y")], "none": []}
+
+
+def test_the_folder_of_the_pair_is_hidden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARR_PAIR_RUN", str(tmp_path / "run"))
+    nas, link = tmp_path / "mnt/nas", tmp_path / "media"
+    nas.mkdir(parents=True)
+    link.symlink_to(nas)
+    sources = [str(link), str(nas), str(tmp_path / "mnt"), str(nas / "movies"), "/", "/etc"]
+    services = {
+        "radarr": [(str(link), "/data")],
+        "own": [(str(tmp_path / "mnt"), "/m$nt"), (str(nas), "/m$nt/nas"), ("/etc", "/etc")],
+        "all": [("/", "/host/")],
+        "part": [(str(nas / "movies"), "/movies")],
+    }
+    gate.hide(str(link), sources)
+    assert gate.hidden() == {}  # it is not there: Docker would make one on the NAS
+    (nas / gate.FOLDER).mkdir()
+    gate.hide(str(link), sources)
+    text = gate.override(services)
+    whole = str(nas / gate.FOLDER).lstrip("/")
+    found = re.findall(r'^  (\w+):$|target: "(.*)"$', text, re.MULTILINE)
+    assert [name or at for name, at in found if at != gate.INSIDE] == [
+        "radarr", "/data/.arr-pair", "own", "/m$$nt/nas/.arr-pair", "all", f"/host/{whole}", "part",
+    ]  # fmt: skip
+    assert text.count("create_host_path: false") == text.count("read_only: true") == 7
+    assert gate.may_look(str(link)) and gate.may_look(str(tmp_path / "gone"))
 
 
 def test_an_old_image_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

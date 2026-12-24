@@ -47,10 +47,11 @@ from arrcli.config import State, owner_of
 from arrcli.context import Context
 from arrcli.pair import HELD, LEASE, WISH, BoxError, Local, Member, NoBox, Seal
 from arrcli.paircopy import Index, Shelf
-from arrcli.pairjobs import Job, when
+from arrcli.pairjobs import MORE, Job, when
 from arrcli.pairwatch import (
     ACTIVE,
     BRINGING,
+    FEW,
     FRESH,
     HANDING,
     LEAD_FILE,
@@ -202,6 +203,7 @@ def _setup(ctx: Context, a: argparse.Namespace) -> int:
     c.say("    Server das NAS 90 Sekunden lang nicht, hält er sie an.")
     c.say("  - Dafür starten die Dienste jetzt einmal neu.")
     _warn_about(ctx, env)
+    _warn_about_the_folder(c, media)
     if not c.confirm("So einrichten?", default=True):
         c.say("Abgebrochen.")
         return 1
@@ -212,7 +214,7 @@ def _setup(ctx: Context, a: argparse.Namespace) -> int:
     local = Local(home)
     try:
         local.save_member(member)
-        local.save(LEAD_FILE, {"term": 1})
+        local.save(LEAD_FILE, {"term": 1, "behind": False})
         off = pairjobs.exited_ones(monitor.parse_ps(ctx.docker.ps_text()))
         Shelf(local).save(Index(about={"exited": off, "resting": off}), {})
         begin(1)
@@ -240,6 +242,15 @@ def _warn_about(ctx: Context, env: Dict[str, str]) -> None:
         ctx.console.warn(text)
 
 
+def _warn_about_the_folder(c: Console, media: str) -> None:
+    if not gate.may_look(media):
+        c.warn(
+            f"Das NAS lässt root nicht in {media}. Deshalb kann arr den Ordner {gate.FOLDER} dort "
+            "nicht vor den Diensten verstecken: einer, der gekapert ist, könnte die Übernahme "
+            "stören."
+        )
+
+
 def _clear_the_nas(c: Console, box: pair.Box) -> None:
     try:
         there = box.exchange(list=True)["list"]
@@ -255,7 +266,8 @@ def _clear_the_nas(c: Console, box: pair.Box) -> None:
 
 def _first_lease(member: Member, box: pair.Box) -> None:
     lease = member.seal.sign(LEASE, {
-        "term": 1, "server": member.id, "name": member.name, "state": HELD, "to": "", "beat": 0,
+        "term": 1, "server": member.id, "name": member.name, "state": HELD, "to": "", "why": "",
+        "copy": "", "run": 0, "beat": 0,
     })  # fmt: skip
     claim = member.seal.sign(pair.claim_file(1), {"server": member.id})
     step = {"name": pair.claim_file(1), "data": claim, "then": {LEASE: lease}}
@@ -330,6 +342,7 @@ def _join(ctx: Context, a: argparse.Namespace) -> int:
     )  # fmt: skip
     box = pairjobs.box_of(member)
     lease = _lease(member, box, media)
+    _warn_about_the_folder(c, media)
     _make_room(c, member, box, lease["server"])
     index = _first_copy(c, member, box)
     about = index.about
@@ -343,11 +356,13 @@ def _join(ctx: Context, a: argparse.Namespace) -> int:
     if NEWT in about["services"]:
         _ask_newt(ctx, a, member)
     gate.close_gate()
+    if pair.load_json(local.member_file).get("key") != member.key:
+        local.drop()  # a join that broke off, for another pair: so are the copies known there
     local.save_member(member)
     c.say("")
     c.say(f"Einstellungen von {index.server} holen, danach die Images. Das kann dauern.")
     job = Job(ctx, local, member, box)
-    pairjobs.practice(job)
+    pairjobs.practice(job, index.name)
     warning = home.remember()
     if warning:
         c.warn(warning)
@@ -422,26 +437,29 @@ def _lease(member: Member, box: pair.Box, media: str) -> Dict[str, Any]:
 
 def _make_room(c: Console, member: Member, box: pair.Box, active: str) -> None:
     """A pair has two. The active one would wait for ever for a second one that broke."""
-    old = [n for n in box.exchange(list=True)["list"] if n.startswith("server-")]
-    old = [n for n in old if n != pair.server_file(active)]
+    files = pair.server_files(box.exchange(list=True)["list"])
+    old: Dict[str, str] = {}
+    for start in range(0, len(files), FEW):
+        for file, raw in box.exchange(read=files[start : start + FEW])["read"].items():
+            record = member.seal.read(file, raw)
+            if record and file != pair.server_file(active):
+                old[file] = record["name"]
     if not old:
         return
-    found = box.exchange(read=old)["read"]
-    names = [(member.seal.read(n, found[n]) or {}).get("name", "?") for n in old]
-    c.warn(f"Das Paar hat schon einen zweiten Server: {', '.join(names)}")
+    c.warn(f"Das Paar hat schon einen zweiten Server: {', '.join(old.values())}")
     c.say("  Gibt es ihn noch, dann dort zuerst: sudo arr pair leave. Ist er kaputt oder neu")
     c.say("  aufgesetzt, kommt dieser hier an seine Stelle.")
     if not c.confirm("Ersetzen?", default=False):
         raise UserError("Abgebrochen, es ist nichts geändert.")
-    box.exchange(delete=old)
+    box.exchange(delete=list(old))
 
 
 def _first_copy(c: Console, member: Member, box: pair.Box) -> paircopy.Index:
     told = False
     for _ in range(360):
-        names = paircopy.newest(box.exchange(list=True)["list"])
-        if names:
-            index = paircopy.load(box, member.seal, names[0])
+        lease = member.seal.read(LEASE, box.exchange(read=[LEASE])["read"][LEASE]) or {}
+        if lease.get("copy"):
+            index = paircopy.load(box, member.seal, lease["copy"])
             files = pairjobs.count(len(index.files), "Datei")
             c.ok(f"Kopie von {index.server}, {when(index.made)}: {files}.")
             if index.arr != __version__:
@@ -669,9 +687,9 @@ def _switch(ctx: Context, a: argparse.Namespace) -> int:
     if not c.confirm("Jetzt wechseln?", default=True):
         c.say("Abgebrochen.")
         return 1
-    term = status["term"]
-    wish = member.seal.sign(WISH, {"to": to_id, "term": term})
-    pairjobs.box_of(member).exchange(write={WISH: wish})
+    term, box = status["term"], pairjobs.box_of(member)
+    wish = {"to": to_id, "term": term, "id": secrets.token_hex(8)}
+    box.exchange(write={WISH: member.seal.sign(WISH, wish)})
 
     def there(now: Dict[str, Any]) -> bool:
         return now.get("role") == ACTIVE and now.get("phase") == RUNNING and now["term"] > term
@@ -680,7 +698,12 @@ def _switch(ctx: Context, a: argparse.Namespace) -> int:
         other = now.get("peer") or {}
         return now.get("role") not in (ACTIVE, None) and other.get("phase") == RUNNING
 
-    _follow(c, gone if here else there)
+    try:
+        _follow(c, gone if here else there)
+    except BaseException:
+        with contextlib.suppress(BoxError):  # not some time later, when nobody expects it
+            box.exchange(delete=[WISH])
+        raise
     c.ok(f"Die Dienste laufen jetzt auf {to_name}.")
     return 0
 
@@ -811,8 +834,11 @@ def _job(ctx: Context, a: argparse.Namespace) -> int:
         raise UserError(f"Aufgabe {name!r} gibt es nicht.")
     try:
         notes = pairjobs.run(ctx, name, rest)
-    except (UserError, OSError) as error:
+    except UserError as error:
         service.answer(False, str(error))
+        raise
+    except OSError as error:  # the name of the file may say too much for a message to the phone
+        service.answer(False, f"{error.strerror or error.__class__.__name__} ({MORE}).")
         raise UserError(str(error)) from None
     service.answer(True, " ".join(notes))
     return 0

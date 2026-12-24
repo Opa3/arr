@@ -14,7 +14,7 @@ import pytest
 
 from arrcli import gate, pair, paircopy, snapshot
 from arrcli.config import Home
-from arrcli.pair import Box, Local, Seal
+from arrcli.pair import LEASE, Box, Local, Seal
 from arrcli.paircopy import PIECE, Index, Report
 from arrcli.ui import UserError
 
@@ -202,7 +202,8 @@ def test_a_broken_database_does_not_stop_the_rest(one: Server, two: Server) -> N
     file.write_bytes(file.read_bytes()[:3000])
     one.put("config/sonarr/config.xml", "two")
     report = one.copy()
-    assert len(report.notes) == 1 and "radarr.db" in report.notes[0]
+    ((path, problem),) = report.notes
+    assert path == "config/radarr/radarr.db" and "ließ sich nicht kopieren" in problem
     two.bring_in()
     assert count(two.config / "radarr" / "radarr.db") == 3  # the last good one
     assert (two.config / "sonarr" / "config.xml").read_text() == "two"
@@ -228,7 +229,7 @@ def test_what_no_service_makes_by_itself(
     (one.config / "radarr" / "/".join(["a"] * 105)).mkdir(parents=True)
     try:
         huge(one, "config/radarr/huge")
-        notes = " ".join(one.copy().notes)
+        notes = " ".join(problem for _path, problem in one.copy().notes)
         assert "radarr/huge gibt sich als" in notes and "mehr als 100 Ordner" in notes
         for name in ("radarr/config.xml", "radarr/db"):
             huge(two, f"config/{name}")
@@ -387,6 +388,47 @@ def test_a_pack_that_is_missing_is_made_again(one: Server, two: Server, nas: Pat
     one.copy()
     two.bring_in()
     assert (two.config / "radarr" / "config.xml").read_text() == "x" * 100
+
+
+def test_a_pack_that_was_damaged_is_made_again(
+    one: Server, two: Server, nas: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server that made it only looks whether it is there. So who finds the damage takes it
+    away: here the one that waits, and then the first one itself while it puts packs together."""
+
+    def damage() -> None:
+        pack = next(file for file in (nas / gate.FOLDER).iterdir() if file.name.startswith("pack-"))
+        pack.write_bytes(bytes(len(pack.read_bytes())))
+
+    one.put("config/covers", os.urandom(3000))
+    one.copy()
+    damage()
+    with pytest.raises(paircopy.Damaged) as error:
+        two.bring_in()
+    paircopy.drop_damaged(two.box, error.value)
+    one.copy()
+    two.bring_in()
+    assert two.tree() == one.tree()
+    monkeypatch.setattr(paircopy, "MANY", 0)
+    damage()
+    with pytest.raises(paircopy.Damaged):
+        one.copy()
+    one.copy()
+    two.bring_in()
+    assert two.tree() == one.tree()
+
+
+def test_a_name_on_the_nas_says_nothing(one: Server, two: Server, nas: Path) -> None:
+    one.put("config/x", "1")
+    one.copy()
+    (nas / gate.FOLDER / "index-999999-000001").write_bytes(b"")
+    (nas / gate.FOLDER / "index-000001-000007").write_bytes(b"")
+    assert one.copy().index.name == "index-000001-000002"
+    two.box.exchange(write={LEASE: SEAL.sign(LEASE, {"term": 1, "copy": "index-000001-000005"})})
+    assert one.copy().index.name == "index-000001-000006"  # its own memory had been lost
+    two.box.exchange(write={LEASE: SEAL.sign(LEASE, {"term": 2})})
+    with pytest.raises(UserError, match="übernommen"):
+        one.copy()
 
 
 def test_after_a_takeover_only_the_changes_travel(one: Server, two: Server) -> None:

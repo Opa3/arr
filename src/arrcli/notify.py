@@ -4,6 +4,7 @@ The address is a secret, whoever has it can write there. It never shows up in an
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -17,12 +18,23 @@ _DISCORD = ("discord.com", "discordapp.com")
 
 def check(url: str) -> None:
     """``UserError`` if this cannot be such an address."""
-    parts = urllib.parse.urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname or len(parts.path) < 2:
+    if not _good(url):
         raise UserError(
             "ARR_NOTIFY_URL ist die Adresse eines ntfy-Themas (https://ntfy.sh/mein-thema) oder "
-            "eines Discord-Webhooks."
+            "eines Discord-Webhooks, ohne Leerzeichen und ohne name:passwort@ davor."
         )
+
+
+def _good(url: str) -> bool:
+    if not (url.isascii() and url.isprintable() and " " not in url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        parts.port  # noqa: B018  (raises if it is no number)
+    except ValueError:
+        return False
+    right = parts.scheme in ("http", "https") and parts.hostname and "@" not in parts.netloc
+    return bool(right and len(parts.path) > 1)
 
 
 def _request(url: str, title: str, text: str) -> urllib.request.Request:
@@ -49,6 +61,9 @@ def send(url: str, title: str, text: str) -> None:
             pass
     except urllib.error.HTTPError as error:
         raise UserError(f"Die Nachricht wurde abgelehnt (HTTP {error.code}).") from None
-    except (OSError, ValueError) as error:
+    except OSError as error:
         reason = getattr(error, "reason", error)
+        raise UserError(f"Die Nachricht ging nicht raus: {reason}") from None
+    except (ValueError, http.client.HTTPException) as error:  # the text of these names the address
+        reason = error.__class__.__name__
         raise UserError(f"Die Nachricht ging nicht raus: {reason}") from None

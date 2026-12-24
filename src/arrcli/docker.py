@@ -37,8 +37,8 @@ class Docker:
         self.sink = sink
         """Where the output of ``compose`` goes instead of the terminal: the screen of ``arr``
         reads it to show how far a command is."""
-        self._read_before: Tuple[List[bytes], List[str]] = ([], [])
-        """The files of compose, and the services in them."""
+        self._read_before: Tuple[List[bytes], Dict[str, List[Tuple[str, str]]]] = ([], {})
+        """The files of compose, and what ``_binds`` found in them."""
 
     def with_sink(self, sink: Sink) -> Docker:
         """The same docker, but its ``compose`` output goes to ``sink``."""
@@ -93,13 +93,21 @@ class Docker:
             cmd += ["-f", str(self.home.path / gate.OVERRIDE)]
         return cmd
 
-    def _write_override(self) -> bool:
+    def _write_override(self, starting: bool = False) -> bool:
         """The file that puts every service behind the gate of a pair, the person's own ones too.
         False if it is out of date and this user may not write it: they can look then, but not
         start anything (``compose``)."""
         file = self.home.path / gate.OVERRIDE
-        own = [*self.home.custom_services(), *self._known_to_compose()]
-        text = gate.override(dict.fromkeys([*self.home.load_state().services(), *own]))
+        try:
+            services = self._binds()
+        except UserError:
+            if starting:  # one that is not in there would start again by itself
+                raise
+            return file.exists()
+        if starting and os.geteuid() == 0:
+            sources = {source for mounts in services.values() for source, _ in mounts}
+            gate.hide(self.home.env().get("MEDIA_ROOT", ""), sorted(sources))
+        text = gate.override(services)
         with contextlib.suppress(OSError):
             if file.read_text(encoding="utf-8") == text:
                 return True
@@ -109,19 +117,19 @@ class Docker:
             return False
         return True
 
-    def _known_to_compose(self) -> List[str]:
-        """Every service in the files, if the person has written any, also one with a ``profile``.
-        The small reader of names (``Home.custom_services``) misses some (``name: &anchor``), and
-        without the gate Docker would start those by itself. Empty if compose cannot say it."""
-        names: List[str] = []
-        with contextlib.suppress(OSError, UserError):
-            text = [file.read_bytes() for file in (self.home.custom_file, self.home.compose_file)]
-            if text == self._read_before[0]:
-                return self._read_before[1]
-            ask = ["--profile", "*", "config", "--services"]
-            names = self._read([*self._with_own(), *ask]).split()
-            self._read_before = (text, names)
-        return names
+    def _binds(self) -> Dict[str, List[Tuple[str, str]]]:
+        """Every service in the files, also one with a ``profile``, and what it mounts of this
+        server: ``("/mnt/nas", "/data")``. ``UserError`` if compose cannot say it."""
+        names = (self.home.compose_file, self.home.custom_file, self.home.env_file)
+        text = [name.read_bytes() if name.exists() else b"" for name in names]
+        if text != self._read_before[0]:
+            ask = ["--profile", "*", "config", "--format", "json"]
+            try:
+                config = dict(json.loads(self._read([*self._with_own(), *ask])))
+            except ValueError:
+                raise UserError("Docker Compose sagt nicht, was in den Dateien steht.") from None
+            self._read_before = (text, _binds_of(config))
+        return self._read_before[1]
 
     STARTING = ("up", "start", "restart", "create", "run")
     """The compose commands that make containers run: not while the NAS is missing."""
@@ -134,7 +142,7 @@ class Docker:
         if args and args[0] in self.STARTING:
             gate.require_open(self.home.path)
             nas.require_mounted(nas.System(), self.home.load_state().nas)
-            if gate.paired(self.home.path) and not self._write_override():
+            if gate.paired(self.home.path) and not self._write_override(starting=True):
                 raise UserError("Bei zwei Servern darf das nur root: sudo arr …")
         if args and args[0] in self.CREATING:
             self._make_network()
@@ -581,3 +589,21 @@ class Docker:
         return result.returncode != 0 and any(
             word in text for word in ("unauthorized", "denied", "authentication")
         )
+
+
+def _binds_of(config: Dict[str, Any]) -> Dict[str, List[Tuple[str, str]]]:
+    """From what ``compose config`` says (it writes ``$$`` for a ``$``). A volume can be a folder of
+    this server, too (``driver_opts`` with ``o: bind``)."""
+    volumes = config.get("volumes") or {}
+    found: Dict[str, List[Tuple[str, str]]] = {}
+    for name, service in (config.get("services") or {}).items():
+        found[name] = []
+        for mount in service.get("volumes") or []:
+            kind, source = mount.get("type", ""), mount.get("source", "")
+            if kind == "volume":
+                how = (volumes.get(source) or {}).get("driver_opts") or {}
+                source = how.get("device", "") if "bind" in how.get("o", "").split(",") else ""
+            if kind in ("bind", "volume") and source:
+                target = mount.get("target", "")
+                found[name].append((source.replace("$$", "$"), target.replace("$$", "$")))
+    return found

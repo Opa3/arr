@@ -9,8 +9,10 @@ They share one folder on the NAS, ``.arr-pair`` in the media folder (``Box``). I
 - ``index-…`` and ``pack-…``: the copies of the settings (``paircopy.py``), encrypted.
 
 Everybody who may write in the media folder could write there too, so everything is signed with the
-key that only the two servers have (``Seal``). In the folder of arr each server keeps ``.arr-pair``
-(``Local``): that key and who it is.
+key that only the two servers have (``Seal``), and no name counts without what is in the file. What
+no signature can tell is whether somebody has put an old one back: so whatever is read here must be
+newer than what was there before. In the folder of arr each server keeps ``.arr-pair`` (``Local``):
+that key and who it is.
 
 Nothing here decides anything or talks to docker: that is ``pairwatch.py``.
 """
@@ -32,7 +34,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import IO, Any, Dict, List, Optional, Tuple
+from typing import IO, Any, Dict, Iterable, List, Optional, Tuple
 
 from arrcli import envfile, files, gate, nas, pairbox
 from arrcli.config import Home
@@ -41,6 +43,8 @@ from arrcli.ui import UserError
 FORMAT = 1
 SIZE = 1024
 """Signed records are filled up to a multiple of this."""
+MOST = 256 * 1024 * 1024
+"""Bytes of a file that is read as a whole. The list of a copy with a million files has 100 MB."""
 
 LEASE = "lease"
 WISH = "wish"
@@ -178,13 +182,19 @@ class Box:
     """The folder on the NAS. Each call is a process of its own (see ``pairbox.py``) that gets a
     time to answer; after that it is killed and nobody waits for it."""
 
-    def __init__(self, folder: Path, owner: Optional[Tuple[int, int]] = None) -> None:
+    def __init__(
+        self, folder: Path, owner: Optional[Tuple[int, int]] = None, mount: str = ""
+    ) -> None:
         self.folder = folder
         self.owner = owner if os.geteuid() == 0 else None
+        self.mount = os.path.normpath(mount) if mount else ""
+        """Where the NAS is mounted, if arr knows. While it is not, there may be a folder of the
+        same name on this server itself: Docker makes one if a container starts just then
+        (``gate.override``). Whoever took that one for the NAS would go on with the lead."""
 
     @classmethod
-    def of(cls, media: Path, owner: Tuple[int, int]) -> Box:
-        return cls(media / gate.FOLDER, owner)
+    def of(cls, media: Path, owner: Tuple[int, int], mount: str = "") -> Box:
+        return cls(media / gate.FOLDER, owner, mount)
 
     def exchange(self, timeout: float = 10, **ask: Any) -> Dict[str, Any]:
         """See ``pairbox.exchange``. Contents are ``bytes`` here."""
@@ -201,10 +211,10 @@ class Box:
         self._run(["put", name], source, 60 + size / 500_000)
 
     def get(self, name: str, target: IO[bytes], size: int) -> None:
-        self._run(["get", name], b"", 60 + size / 500_000, target)
+        self._run(["get", name, str(size)], b"", 60 + size / 500_000, target)
 
     def read(self, name: str, timeout: float = 120) -> bytes:
-        return self._run(["get", name], b"", timeout)
+        return self._run(["get", name, str(MOST)], b"", timeout)
 
     def make(self) -> None:
         self._run(["make"], b"", 30)
@@ -221,17 +231,26 @@ class Box:
         self, args: List[str], source: Any, timeout: float, target: Any = subprocess.PIPE,
         folder: Optional[Path] = None,
     ) -> bytes:  # fmt: skip
+        before = self._mounted()
         code, out, error = helper([str(folder or self.folder), *args], source, timeout,
                                   target, self.owner)  # fmt: skip
         if code is None:
             raise BoxError(f"Das NAS antwortet nicht ({self.folder}).")
         if code == pairbox.MISSING:
             raise NoBox(f"{self.folder} ist nicht da. Ist das NAS eingebunden?")
+        if self._mounted().device != before.device and before.fstype != "autofs":
+            raise NoBox(f"{self.folder}: das NAS wurde gerade neu eingebunden.")
         if code == pairbox.FULL:
             raise BoxError("Auf dem NAS ist kein Platz mehr.")
         if code != 0:
             raise BoxError(f"{self.folder}: {error.strip() or f'Code {code}'}")
         return out
+
+    def _mounted(self) -> nas.Mount:
+        mounts = nas.System().mounts()
+        if self.mount and not any(os.path.normpath(m.mountpoint) == self.mount for m in mounts):
+            raise NoBox(f"In {self.mount} ist das NAS nicht eingebunden.")
+        return nas.mount_of(str(self.folder), mounts) or nas.Mount("/", "", "")
 
 
 def _encode(value: Any) -> Any:
@@ -295,7 +314,9 @@ def helper(
     process = subprocess.Popen(
         [sys.executable, "-I", "-c", program, *args],
         stdin=subprocess.PIPE if isinstance(source, bytes) else source,
-        stdout=target, stderr=subprocess.PIPE, cwd="/", start_new_session=True, **extra,
+        stdout=target, stderr=subprocess.PIPE, cwd="/", start_new_session=True,
+        env={"PATH": os.environ.get("PATH", "")},  # ours may hold the code of the pair
+        **extra,
     )  # fmt: skip
     try:
         out, error = process.communicate(
@@ -379,13 +400,18 @@ def server_file(server: str) -> str:
     return f"server-{server}"
 
 
+def server_files(names: Iterable[str]) -> List[str]:
+    return sorted(name for name in names if re.fullmatch(r"server-[0-9a-f]{8}", name))
+
+
 def claim_file(term: int) -> str:
     return f"claim-{term:06d}"
 
 
-def highest_claim(names: Dict[str, int]) -> int:
-    terms = [int(n[6:]) for n in names if re.match(r"^claim-\d{6,}$", n)]
-    return max(terms, default=0)
+def claims(names: Iterable[str]) -> List[int]:
+    """The terms that files are named after. Anybody can make such a file: what is in it counts."""
+    found = [re.fullmatch(r"claim-(\d{6,9})", name) for name in names]
+    return sorted(int(one.group(1)) for one in found if one)
 
 
 # --- the status everybody on this server may read -------------------------------------------------
@@ -403,12 +429,16 @@ def load_json(file: Path) -> Dict[str, Any]:
         return {}
 
 
-def save_json(file: Path, data: Dict[str, Any]) -> None:
-    """For files without secrets: everybody may read them."""
+def save_json(file: Path, data: Dict[str, Any], age: float = 0) -> None:
+    """For files without secrets: everybody may read them. ``age``: the file says that it is so many
+    seconds old."""
     file.parent.mkdir(parents=True, exist_ok=True)
     temporary = file.with_name(file.name + ".new")
     temporary.write_text(json.dumps(data), encoding="utf-8")
     temporary.chmod(0o644)
+    if age:
+        then = time.time() - age
+        os.utime(temporary, (then, then))
     os.replace(temporary, file)
 
 

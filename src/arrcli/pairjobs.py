@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List
 
 from arrcli import (
     backrest,
@@ -70,6 +70,8 @@ IMAGES_FILE = "images.json"
 """``now``: the images of the services (as in a copy). ``old``: those that have a newer one."""
 ASIDE = "before-"
 MISSING = "fehlt"
+MORE = "Näheres: `journalctl -u arr-pair`"
+"""Where the names of files are. They may say too much for a message."""
 TRIES = 3
 """So many of the last copies are tried if one is broken."""
 
@@ -100,7 +102,7 @@ class Job:
 
 def box_of(member: Member) -> Box:
     puid, pgid = member.owner
-    return Box.of(Path(member.own["MEDIA_ROOT"]), (puid, pgid))
+    return Box.of(Path(member.own["MEDIA_ROOT"]), (puid, pgid), member.nas.get("mount", ""))
 
 
 @contextlib.contextmanager
@@ -374,34 +376,74 @@ def _keep(job: Job, report: Report) -> None:
         "changed": report.changed, "sent": report.sent, "seconds": round(report.seconds, 1),
         "at": time.time(),
     })  # fmt: skip
-    for text in report.notes[:3]:
-        job.note(text)
-    if len(report.notes) > 3:
-        job.note(f"und noch {count(len(report.notes) - 3, 'Datei')}.")
+    whose: Dict[str, int] = {}
+    for path, problem in report.notes:
+        job.ctx.console.warn(f"{path}: {problem}")
+        whose[paircopy.owner_of(path)] = whose.get(paircopy.owner_of(path), 0) + 1
+    if whose:  # a note goes to the other server and to the phone: no names of files in there
+        text = ", ".join(f"{name} ({count(number, 'Datei')})" for name, number in whose.items())
+        job.note(f"Nicht alles ließ sich kopieren: {text} ({MORE}).")
     job.ctx.console.ok(
         f"Kopie von {when(index.made)}: {count(report.changed, 'Datei')}, "
         f"{report.sent / 1e6:.1f} MB, {report.seconds:.1f} s."
     )
 
 
-def bring(job: Job) -> Index:
+def bring(job: Job, newest: str = "") -> None:
+    _bring_newest(job, newest)
+
+
+def _bring_newest(job: Job, newest: str, repair: bool = False) -> Index:
+    """``newest``: the copy that the marker told of. ``repair``: the active server is there and can
+    make again what is damaged on the NAS."""
     if gate.is_open():
         raise UserError("Hier laufen die Dienste: eine Kopie kommt nicht darüber.")
     _remember_own(job)
+    here, half = Shelf(job.local).index(), job.local.folder / HALF_FILE
+    newer = bool(job.local.load(DIRTY_FILE)) and not half.exists()
+    """The services went on here with the copy that is here."""
+    if newer and here.name and here.name == newest:
+        return here
     names = paircopy.newest(job.box.exchange(list=True)["list"])
-    if not names:
-        raise UserError("Auf dem NAS liegt noch keine Kopie der Einstellungen.")
-    problem: Optional[UserError] = None
-    for name in names[:TRIES]:
+    newest = newest or next(iter(names), "")
+    problems: Dict[str, UserError] = {}
+    for name in _candidates(names, newest, here.name):
+        if newer and name == here.name:
+            break
         try:
             index = paircopy.load(job.box, job.member.seal, name)
             _bring(job, index)
-            return index
         except UserError as error:
-            problem = error
-            job.note(f"{name}: {error}")
-    assert problem
-    raise problem
+            problems[name] = error
+            job.ctx.console.warn(f"{name}: {error}")
+            if repair:
+                paircopy.drop_damaged(job.box, error)
+            continue
+        if paircopy.number(name) < paircopy.number(newest):
+            _not_the_newest(job, problems, newest, f"Genommen ist die von {when(index.made)}.")
+        return index
+    if not here.name or half.exists():
+        missing = UserError("Auf dem NAS fehlt die neueste Kopie der Einstellungen.")
+        raise problems.get(newest) or next(iter(problems.values()), missing)
+    _not_the_newest(job, problems, newest, f"Hier bleibt es bei der von {when(here.made)}.")
+    return here
+
+
+def _not_the_newest(job: Job, problems: Dict[str, UserError], newest: str, text: str) -> None:
+    why = problems.get(newest, "Sie fehlt auf dem NAS.")
+    job.note(f"Die neueste Kopie ließ sich nicht nehmen. {why} {text}")
+
+
+def _candidates(names: List[str], newest: str, here: str) -> List[str]:
+    """Which copies to try, one after the other. A name says nothing: anybody can make a file that
+    looks like a newer one. A real one that the marker does not know yet has the next number.
+
+    Never back to an older one than was here already. Somebody could put one there again that he
+    has kept: with an account in it that is long gone, or with the images of that time."""
+    known, mine = paircopy.number(newest), paircopy.number(here)
+    names = [name for name in names if paircopy.number(name) >= mine]
+    above = [name for name in names if paircopy.number(name) > known]
+    return [*above[-2:], *names[len(above) :][:TRIES]]
 
 
 def _bring(job: Job, index: Index) -> None:
@@ -411,13 +453,16 @@ def _bring(job: Job, index: Index) -> None:
         dirty.setdefault("aside", ASIDE + time.strftime("%Y-%m-%d-%H%M%S"))
         job.local.save(DIRTY_FILE, dirty)  # if this run is cut off, the next one goes on in there
         aside = job.local.folder / dirty["aside"]
-        aside.mkdir(mode=0o700, exist_ok=True)
-    job.local.save(HALF_FILE, {"name": index.name})
-    # An update that was cut off here: there is nothing left of it to put right.
-    safeupdate.journal_file(job.ctx.home).unlink(missing_ok=True)
-    report = paircopy.bring_in(index, _places(job), job.local, job.box, job.member.seal, aside)
+
+    def begin() -> None:
+        job.local.save(HALF_FILE, {"name": index.name})
+        # An update that was cut off here: there is nothing left of it to put right.
+        safeupdate.journal_file(job.ctx.home).unlink(missing_ok=True)
+
+    places, seal = _places(job), job.member.seal
+    report = paircopy.bring_in(index, places, job.local, job.box, seal, aside, begin)
     _adapt(job, index)
-    (job.local.folder / HALF_FILE).unlink()
+    (job.local.folder / HALF_FILE).unlink(missing_ok=True)
     if aside:
         _only_the_newest(job, aside)
         (job.local.folder / DIRTY_FILE).unlink()
@@ -477,9 +522,9 @@ def _listeners(job: Job, state: State) -> None:
         backrest.Systemd().switch_off()
 
 
-def practice(job: Job) -> None:
+def practice(job: Job, newest: str = "") -> None:
     with safeupdate.alone(job.ctx.home, wait=True):  # an update from when this one had the lead
-        index = bring(job)
+        index = _bring_newest(job, newest, repair=True)
     _need_docker(job)
     bring_images(job, index)
     _drop_old_images(job)

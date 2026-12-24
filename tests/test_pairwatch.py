@@ -23,6 +23,8 @@ class Nas:
 
     def __init__(self) -> None:
         self.files: Optional[Dict[str, bytes]] = {}
+        self.copies: Dict[str, float] = {}
+        """How new the settings in each copy are."""
 
     def lease(self) -> Dict[str, Any]:
         assert self.files is not None
@@ -35,6 +37,8 @@ class FakeBox:
     def __init__(self, world: World, nas: Nas) -> None:
         self.world, self.nas = world, nas
         self.reachable = True
+        self.deaf = 0
+        """So many answers get lost: the NAS did what it was asked, but this server never hears."""
         self.trap: Optional[Exception] = None
 
     def exchange(self, timeout: float = 10, **ask: Any) -> Dict[str, Any]:
@@ -64,6 +68,10 @@ class FakeBox:
             files.pop(name, None)
         answer["read"] = {name: files.get(name) for name in ask.get("read", [])}
         answer["list"] = {name: len(data) for name, data in files.items()}
+        if self.deaf:
+            self.deaf -= 1
+            self.world.now += timeout
+            raise BoxError("Das NAS antwortet nicht.")
         return answer
 
 
@@ -80,6 +88,7 @@ class FakeWork:
         self.takes = {"stop": 20, "start": 15, "copy": 8, "bring": 10, "practice": 30, "final": 25,
                       "mount": 3}  # fmt: skip
         self.fails: Dict[str, str] = {}
+        self.notes: Dict[str, str] = {}
 
     def start(self, name: str, *args: str) -> None:
         assert not self.running, f"{name} while {self.running} runs"
@@ -87,10 +96,17 @@ class FakeWork:
         self.jobs.append(name)
         if name == "start":
             assert gate.is_open()
+            assert not self.server.half, "the services start with half a copy"
+            newest = max(self.server.world.nas.copies, default="")
+            new = self.server.world.nas.copies.get(newest, 0)
+            assert self.server.settings >= new, "the services start with old settings"
             if name not in self.fails:
                 self.server.up = True  # the first container is there at once
         if name in ("practice", "bring"):
             assert not self.server.up, "the settings change under a running service"
+            self.server.half = True
+        if name in ("copy", "final"):
+            self.server.settings = self.server.world.now
 
     def finished(self) -> Optional[Done]:
         if not self.running or self.server.world.now < self.until:
@@ -100,16 +116,21 @@ class FakeWork:
             return Done(name, False, self.fails[name])
         if name in ("stop", "final"):
             self.server.up = False
+        nas = self.server.world.nas
+        if name not in ("stop", "start", "mount") and not self.server.box.reachable:
+            return Done(name, False, "Das NAS antwortet nicht.")
         if name in ("copy", "final"):
             term = self.server.watch.term
             self.server.copies += 1
             copy = f"index-{term:06d}-{self.server.copies:06d}"
-            assert self.server.world.nas.files is not None
-            self.server.world.nas.files[copy] = b"x"
+            assert nas.files is not None
+            nas.files[copy], nas.copies[copy] = b"x", self.server.settings
             self.server.local.save("copy.json", {"name": copy})
         if name in ("practice", "bring"):
-            self.server.local.save("copy.json", {"name": self.server.watch.newest})
-        return Done(name, True, "")
+            copy = max(nas.copies, default="")
+            self.server.half, self.server.settings = False, nas.copies.get(copy, 0)
+            self.server.local.save("copy.json", {"name": copy})
+        return Done(name, True, self.notes.get(name, ""))
 
     def kill(self) -> None:
         self.running = ""
@@ -130,6 +151,10 @@ class Server:
         self.up = False
         """The services run."""
         self.copies = 0
+        self.settings = 0.0
+        """When they changed the last time (as far as a copy knew it)."""
+        self.half = False
+        """A copy has been brought in only half."""
         self.on = False
         self.asleep_until = 0.0
         self.said: List[str] = []
@@ -185,7 +210,7 @@ class World:
         self.servers = [self.one, self.two]
         self.both: List[float] = []
 
-    def save(self, file: Path, data: Dict[str, Any]) -> None:
+    def save(self, file: Path, data: Dict[str, Any], age: float = 0) -> None:
         self.store[str(file)] = json.loads(json.dumps(data))
 
     def start(self) -> World:
@@ -196,7 +221,7 @@ class World:
             LEASE, {"term": 1, "server": self.one.member.id, "name": "nas1", "state": HELD,
                     "to": "", "beat": 0},
         )  # fmt: skip
-        self.one.local.save("lead.json", {"term": 1})
+        self.one.local.save("lead.json", {"term": 1, "behind": False})
         self.one.boot()
         self.two.boot()
         self.until(lambda: self.one.watch.phase == "running", 120)
@@ -255,6 +280,15 @@ def test_the_active_server_dies(world: World) -> None:
     two.crash()
     world.until(lambda: one.up, 400)
     assert not world.both
+
+
+def test_what_a_takeover_tells(world: World) -> None:
+    two = world.two
+    two.work.notes = {"bring": "Es fehlt die neueste Kopie.", "start": "Es kam 1 Download dazu."}
+    world.one.crash()
+    world.until(lambda: bool(two.work.words), 400)
+    assert two.work.words[0].endswith("nas2. Es fehlt die neueste Kopie. Es kam 1 Download dazu.")
+    assert two.watch.brought == ""
 
 
 def test_nobody_is_told_twice_that_the_other_is_away(world: World) -> None:
@@ -418,6 +452,50 @@ def test_a_marker_that_was_deleted(world: World) -> None:
     assert world.one.up and not world.two.up
 
 
+def test_an_old_marker_put_back(world: World) -> None:
+    """Its signature is right. Whoever has kept it from the last change could send the services over
+    to the other server while they run on this one. The active one cannot know what the other one
+    gets to see, so in the end they run nowhere."""
+    one, two = world.one, world.two
+    seen: Dict[str, bytes] = {}
+
+    def given() -> bool:
+        assert world.nas.files is not None
+        if world.nas.lease()["state"] == "released":
+            seen[LEASE] = world.nas.files[LEASE]
+        return two.up
+
+    wish = {"term": world.nas.lease()["term"], "to": two.member.id}
+    assert world.nas.files is not None
+    world.nas.files[WISH] = SEAL.sign(WISH, wish)
+    world.until(given, 200)
+    world.nas.files[WISH] = SEAL.sign(WISH, {"term": two.watch.term, "to": one.member.id})
+    world.until(lambda: one.up, 200)
+    assert SEAL.read(LEASE, seen[LEASE])["to"] == two.member.id  # type: ignore[index]
+    world.run(600)
+    jobs = len(two.work.jobs)
+    for _ in range(300):
+        for name in [name for name in world.nas.files if name.startswith("claim-")]:
+            del world.nas.files[name]
+        world.nas.files[LEASE] = seen[LEASE]
+        world.run(2)
+    assert two.role == STANDBY and "Marker" in two.watch.trouble
+    assert not {"bring", "start"} & set(two.work.jobs[jobs:]) and not world.both
+    assert not one.up and one.work.told[-1] == "Dienste auf nas1 angehalten"
+    assert one.work.words[-1].startswith("Auf dem NAS setzt etwas den Marker immer wieder zurück.")
+
+
+def test_a_nas_that_went_back_once(world: World) -> None:
+    """Its owner took a snapshot back. The active one puts that right, and nobody notices."""
+    assert world.nas.files is not None
+    before = dict(world.nas.files)
+    world.run(1000)
+    world.nas.files = before
+    world.run(600)
+    assert world.one.up and not world.two.up and not world.one.work.told
+    assert "stop" not in world.one.work.jobs[-3:] and not world.one.watch.trouble
+
+
 def test_somebody_without_the_key_cannot_take_over(world: World) -> None:
     assert world.nas.files is not None
     other = Seal(b"x" * 32)
@@ -431,7 +509,8 @@ def test_somebody_without_the_key_cannot_take_over(world: World) -> None:
 def wish(world: World, to: Server, term: int = 0) -> None:
     assert world.nas.files is not None
     term = term or world.nas.lease()["term"]
-    world.nas.files[WISH] = SEAL.sign(WISH, {"to": to.member.id, "term": term})
+    record = {"to": to.member.id, "term": term, "id": str(world.now)}
+    world.nas.files[WISH] = SEAL.sign(WISH, record)
 
 
 def test_changing_over_by_command(world: World) -> None:
@@ -605,7 +684,7 @@ def test_stopping_is_tried_until_it_works(world: World) -> None:
     assert one.up and one.role == OFF  # back in time, but first everything has to be off
     assert not gate.is_open()
     del one.work.fails["stop"]
-    world.until(lambda: one.role == ACTIVE, 60)
+    world.until(lambda: one.work.running == "start", 60)
     assert one.work.jobs[-2:] == ["stop", "start"]
 
 
@@ -616,7 +695,7 @@ def test_a_server_that_was_frozen(world: World) -> None:
     one.asleep_until = world.now + 600
     one.up = False  # frozen: nothing of it runs
     world.until(lambda: two.up, 400)
-    world.now = max(world.now, one.asleep_until)
+    world.run(one.asleep_until - world.now)
     one.up = True
     world.until(lambda: not one.up, 60)
     assert one.role == STANDBY and two.up
@@ -652,16 +731,18 @@ def test_whatever_happens_never_both(world: World, seed: int) -> None:
             server.crash()
         elif what < 0.6 and not server.on:
             server.boot()
-        elif what < 0.8:
+        elif what < 0.75:
             server.box.reachable = not server.box.reachable
+        elif what < 0.82:
+            server.box.deaf = chance.choice([1, 2, 5])
         elif what < 0.9:
             wish(world, server)
         elif server.on:
             server.restart_watcher()
-        world.run(chance.choice([4, 20, 60, 100, 200, 400]))
+        world.run(chance.choice([4, 6, 10, 20, 60, 100, 200, 400]))
     assert not world.both
     for server in world.servers:
-        server.box.reachable = True
+        server.box.reachable, server.box.deaf = True, 0
         if not server.on:
             server.boot()
     world.run(3 * pairwatch.SILENT)

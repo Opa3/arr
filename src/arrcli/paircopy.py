@@ -31,15 +31,16 @@ import time
 import zlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import IO, Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import IO, Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from arrcli import __version__, files
-from arrcli.pair import Box, Local, Seal
+from arrcli.pair import LEASE, Box, BoxError, Local, Seal
 from arrcli.snapshot import (
     BESIDE,
     CONFIG,
     HOME,
     Found,
+    Notes,
     belongs_to_a_database,
     opened,
     signature,
@@ -56,8 +57,8 @@ SMALL = 16 * 1024 * 1024
 MANY = 40
 """With more packs than this the small ones are put together."""
 
-INDEX = re.compile(r"^index-(\d{6,})-(\d{6,})$")
-STORED = re.compile(r"^(?:new-)?(?:index|pack)-(\d{6,})-")
+INDEX = re.compile(r"index-(\d{6,9})-(\d{6,9})")
+STORED = re.compile(r"(?:new-)?(?:index|pack)-(\d{6,9})-[0-9a-f-]+")
 
 # --- an index ------------------------------------------------------------------------------------
 
@@ -98,13 +99,13 @@ class Index:
 
 
 def number(name: str) -> Tuple[int, int]:
-    found = INDEX.match(name)
+    found = INDEX.fullmatch(name)
     return (int(found.group(1)), int(found.group(2))) if found else (0, 0)
 
 
 def newest(names: Iterable[str]) -> List[str]:
     """The indexes among these names, the newest one first."""
-    return sorted((n for n in names if INDEX.match(n)), key=number, reverse=True)
+    return sorted((n for n in names if INDEX.fullmatch(n)), key=number, reverse=True)
 
 
 class Shelf:
@@ -225,6 +226,21 @@ def _digest(seal: Seal, name: str, source: IO[bytes]) -> str:
     return digest.hexdigest()
 
 
+class Damaged(UserError):
+    """A pack on the NAS is not what was put there. Only the server that made it can do it again:
+    it sees from the names what is missing, so the damaged one has to go (``drop_damaged``)."""
+
+    def __init__(self, pack: str) -> None:
+        super().__init__("Ein Teil der Kopie auf dem NAS ist beschädigt.")
+        self.pack = pack
+
+
+def drop_damaged(box: Box, error: UserError) -> None:
+    if isinstance(error, Damaged):
+        with contextlib.suppress(BoxError):
+            box.exchange(delete=[error.pack])
+
+
 def fetch(box: Box, seal: Seal, index: Index, name: str, spool: Path) -> Path:
     """A pack from the NAS, checked and readable, in ``spool``."""
     size, signature = index.packs[name]
@@ -234,7 +250,7 @@ def fetch(box: Box, seal: Seal, index: Index, name: str, spool: Path) -> Path:
             box.get(name, file, size)
             file.seek(0)
             if _digest(seal, name, file) != signature:
-                raise UserError(f"{name} auf dem NAS ist beschädigt.")
+                raise Damaged(name)
             file.seek(0)
             with open(plain, "wb") as target:
                 _done(seal.cipher("-d", file, target))
@@ -254,7 +270,7 @@ class Report:
     sent: int = 0
     """Bytes that went to (or came from) the NAS."""
     seconds: float = 0
-    notes: List[str] = field(default_factory=list)
+    notes: Notes = field(default_factory=list)
     """What did not go as it should, without stopping the rest."""
 
 
@@ -266,9 +282,12 @@ def write(
     started = time.monotonic()
     shelf = Shelf(local)
     before, known = shelf.index(), shelf.known()
-    listing: Dict[str, int] = box.exchange(list=True)["list"]
-    last = max([number(name) for name in [*listing, before.name]] or [(0, 0)])
-    if last[0] > term:
+    answer = box.exchange(read=[LEASE], list=True)
+    listing: Dict[str, int] = answer["list"]
+    lease = seal.read(LEASE, answer["read"][LEASE]) or {}
+    # Not by the names on the NAS: anybody can make up a high one.
+    last = max(number(before.name), number(lease.get("copy", "")))
+    if max(last[0], lease.get("term", 0)) > term:
         raise UserError("Der andere Server hat inzwischen übernommen.")
     index.name = f"index-{term:06d}-{last[1] + 1:06d}"
     index.made = time.time()
@@ -283,6 +302,9 @@ def write(
                 _take_in(found, places, index, before, known, now_known, pieces, packer, report)
             _put_together(index, packs, pieces, packer, before)
             packer.finish()
+        except Damaged as error:
+            drop_damaged(box, error)
+            raise
         finally:
             packer.drop()
     index.pieces = {
@@ -331,7 +353,7 @@ def _take_in(
         except FileNotFoundError:
             return
         except UserError as error:
-            report.notes.append(f"{path}: {error}")
+            report.notes.append((path, str(error)))
             entry = before.files.get(path)
             if entry and entry[0] == "f" and all(sha in pieces for sha in entry[6]):
                 index.files[path] = entry  # better the one from before than one half written
@@ -406,11 +428,11 @@ def _tidy(box: Box, listing: Dict[str, int], term: int, indexes: List[Index]) ->
         keep |= set(index.packs)
     gone = []
     for name in listing:
-        found = STORED.match(name)
+        found = STORED.fullmatch(name)
         if found and int(found.group(1)) <= term and name not in keep:
             gone.append(name)
-    if gone:
-        box.exchange(timeout=120, delete=gone)
+    if gone or any(name.startswith("new-") for name in listing):
+        box.exchange(timeout=120, delete=gone, sweep=True)
 
 
 # --- bringing a copy in --------------------------------------------------------------------------
@@ -422,16 +444,21 @@ def load(box: Box, seal: Seal, name: str) -> Index:
 
 def bring_in(
     index: Index, places: Dict[str, Path], local: Local, box: Box, seal: Seal,
-    aside: Optional[Path] = None,
+    aside: Optional[Path] = None, begin: Callable[[], None] = lambda: None,
 ) -> Report:  # fmt: skip
     """Make the folders of this server what ``index`` says. The services must not run. ``aside``:
-    what is replaced or removed goes there instead of being lost."""
+    what is replaced or removed goes there instead of being lost. ``begin`` is called when all is
+    at hand, right before the first change."""
     started = time.monotonic()
     shelf = Shelf(local)
+    if number(index.name) < number(shelf.index().name):
+        raise UserError("Auf diesem Server ist schon eine neuere Kopie.")
     for path in index.files:
         _check(path)
     for place in places.values():
         files.make_folder(place)
+    if aside:
+        aside.mkdir(mode=0o700, exist_ok=True)
     known = shelf.known()
     here = {found.path: (found.info, signature(found)) for found in walk(places, [])}
     tree = Tree(places, aside)
@@ -447,7 +474,7 @@ def bring_in(
         report.sent = sum(index.packs[name][0] for name in packs)
         _room(places, 2 * report.sent + sum(index.files[path][5] for path in todo))
         plain = {name: fetch(box, seal, index, name, spool) for name in packs}
-        known = {path: entry for path, entry in known.items() if path in here}
+        begin()
         _clear(index, tree, here, set(todo))
         _folders_and_links(index, tree, here)
         for path in todo:
@@ -462,10 +489,16 @@ def bring_in(
     return report
 
 
+def owner_of(path: str) -> str:
+    """The service that a file of a copy belongs to. (Its name may tell too much.)"""
+    top, *parts = path.split("/")
+    return parts[0] if top == CONFIG and parts else "arr"
+
+
 def _check(path: str) -> None:
     top, *rest = path.split("/")
     if top not in (HOME, CONFIG) or any(part in ("", ".", "..") for part in rest) or "\0" in path:
-        raise UserError(f"In der Kopie steht ein Pfad, den arr nicht anlegt: {path!r}")
+        raise UserError("In der Kopie steht ein Pfad, den arr nicht anlegt.")
 
 
 def _same(entry: List[Any], here: Any, known: Optional[List[Any]]) -> bool:
@@ -511,7 +544,8 @@ def _content(
                 opened[pack].seek(offset)
                 data = _unwrap(opened[pack].read(length))
             if hashlib.sha256(data).hexdigest() != sha:
-                raise UserError(f"Der Inhalt von {path} stimmt nicht mit der Kopie überein.")
+                who = owner_of(path)
+                raise UserError(f"Eine Datei von {who} stimmt nicht mit der Kopie überein.")
             yield data
 
 
@@ -585,7 +619,7 @@ class Tree:
 
     def put(self, path: str, entry: List[Any], content: Iterator[bytes]) -> None:
         """A file: written next to the old one, then in its place at once."""
-        _kind, mode, uid, gid, mtime, _size, _parts = entry
+        _kind, _mode, uid, gid, mtime, _size, _parts = entry
         with self.above(path) as (folder, name):
             temporary = f".arr-new-{secrets.token_hex(6)}"
             handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
@@ -596,7 +630,7 @@ class Tree:
                     out.flush()
                     if os.geteuid() == 0:
                         os.fchown(out.fileno(), uid, gid)
-                    os.fchmod(out.fileno(), mode)
+                    os.fchmod(out.fileno(), _rights(entry))
                     os.utime(out.fileno(), ns=(mtime, mtime))
                 for beside in BESIDE:  # of the old database: it would spoil the new one
                     self._remove(folder, name + beside, path + beside)
@@ -622,10 +656,7 @@ class Tree:
             info = os.stat(name, dir_fd=folder, follow_symlinks=False)
         except FileNotFoundError:
             return
-        # What is kept already comes from a run that was cut off. That one took what was here
-        # before, and now there is a file of the copy in its place.
-        fresh = self.aside and not os.path.lexists(self.aside / path)
-        if self.aside and fresh and self._keep(folder, name, self.aside / path, info):
+        if self.aside and self._keep(folder, name, self.aside, path, info):
             return
         if stat.S_ISDIR(info.st_mode):
             files.remove_in(folder, name)
@@ -633,22 +664,39 @@ class Tree:
             os.unlink(name, dir_fd=folder)
 
     @staticmethod
-    def _keep(folder: int, name: str, target: Path, info: os.stat_result) -> bool:
-        """Put it to what is kept. False if it is still in its place, too (on another drive)."""
+    def _keep(folder: int, name: str, aside: Path, path: str, info: os.stat_result) -> bool:
+        """Put it to what is kept. False if it is still in its place (on another drive it is there
+        twice then). What is kept may hold links of the services, and none is followed."""
+        *parts, last = path.split("/")
+        there = files.open_folder(aside)
         try:
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            os.rename(name, target, src_dir_fd=folder)
-            return True
-        except (NotADirectoryError, FileExistsError):  # one run found a file here, one a folder
-            return False
-        except OSError as error:
-            if error.errno != errno.EXDEV:
-                raise
-        if stat.S_ISREG(info.st_mode) and not files.is_hollow(info):
-            handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
-            with os.fdopen(handle, "rb") as source, open(target, "wb") as out:
-                os.fchmod(out.fileno(), 0o600)
-                shutil.copyfileobj(source, out, PIECE)
+            for part in parts:
+                with contextlib.suppress(FileExistsError):
+                    os.mkdir(part, 0o700, dir_fd=there)
+                step = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=there)
+                os.close(there)
+                there = step
+            with contextlib.suppress(FileNotFoundError):
+                os.stat(last, dir_fd=there, follow_symlinks=False)
+                # From a run that was cut off. That one took what was here before, and now there
+                # is a file of the copy in its place.
+                return False
+            try:
+                os.rename(name, last, src_dir_fd=folder, dst_dir_fd=there)
+                return True
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+            if stat.S_ISREG(info.st_mode) and not files.is_hollow(info):
+                old = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+                with os.fdopen(old, "rb") as source:
+                    new = os.open(last, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=there)
+                    with os.fdopen(new, "wb") as out:
+                        shutil.copyfileobj(source, out, PIECE)
+        except NotADirectoryError:  # one run found a file here, one a folder
+            pass
+        finally:
+            os.close(there)
         return False
 
     def dress(self, index: Index) -> None:
@@ -658,10 +706,27 @@ class Tree:
             if entry[0] == "l":
                 continue
             with self.above(path) as (folder, name), contextlib.suppress(FileNotFoundError):
-                info = os.stat(name, dir_fd=folder, follow_symlinks=False)
-                if [stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid] != entry[1:4]:
-                    _own(name, entry[2], entry[3], folder)
-                    os.chmod(name, entry[1], dir_fd=folder)
+                handle = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=folder)
+                try:
+                    _dress(handle, entry)
+                finally:
+                    os.close(handle)
+
+
+def _rights(entry: List[Any]) -> int:
+    """Without what lets a program run as somebody else: only a service could have set that."""
+    return int(entry[1]) & (0o3777 if entry[0] == "d" else 0o777)
+
+
+def _dress(handle: int, entry: List[Any]) -> None:
+    info = os.fstat(handle)
+    now = [stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid]
+    if now == [_rights(entry), *entry[2:4]] or stat.S_ISLNK(info.st_mode):
+        return
+    itself = f"/proc/self/fd/{handle}"  # not by its name: something else may have that by now
+    if os.geteuid() == 0:
+        os.chown(itself, entry[2], entry[3])
+    os.chmod(itself, _rights(entry))
 
 
 def _own(name: str, uid: int, gid: int, folder: int) -> None:

@@ -10,6 +10,11 @@ other one is about to take over, and stops its services. ``LIMIT`` and the time 
 below ``PATIENCE``, so the services never run twice. If the NAS itself is gone, both stand still,
 and the one that had the lead goes on when it is back.
 
+**Old things.** Somebody (or a snapshot of the NAS) may put the folder back to how it was. So a term
+never goes down, and a signature only counts if the one before it was still there. That is no
+protection against somebody who shows each server something else at the right moment: whoever may
+write in the folder can make both run. The services cannot, they do not see it (``gate.py``).
+
 **Nothing by itself.** Docker cannot start the containers without the gate (``gate.py``), and only
 this file opens it.
 
@@ -21,14 +26,14 @@ decides, and gets everything it touches handed in, so that the tests can play bo
 from __future__ import annotations
 
 import contextlib
-import re
 import time
 import traceback
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, NamedTuple, Optional, Protocol
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Protocol, Set, Tuple
 
 from arrcli import __version__, gate, pair, paircopy
-from arrcli.pair import HELD, LEASE, RELEASED, WISH, Box, BoxError, Local, Member, Seal
+from arrcli.pair import HELD, LEASE, RELEASED, WISH, Box, BoxError, Local, Member
 
 TICK = 2
 BEAT = 30
@@ -61,6 +66,30 @@ BRINGING, STARTING, RUNNING, HANDING = "bringing", "starting", "running", "handi
 
 LEAD_FILE = "lead.json"
 RUN_FILE = "watch.json"
+FEW = 8
+"""So many files are read of those whose names anybody could have made up."""
+
+
+@dataclass
+class Lead:
+    """What this server must not forget, whatever happens to it (``lead.json``)."""
+
+    term: int = 0
+    """The highest one it knows of; its own one while it is active."""
+    behind: bool = True
+    """Another server had the lead since the services ran here, or only a part of a copy has come
+    in: before they start here again, all of the newest one has to."""
+    why: str = ""
+    """Why this server took over, until the person knows."""
+    wishes: List[str] = field(default_factory=list)
+    """Those of this term that had their answer."""
+    run: int = 0
+    """Goes up whenever the watcher starts."""
+
+    @classmethod
+    def of(cls, local: Local) -> Lead:
+        raw = local.load(LEAD_FILE)
+        return cls(**{key: raw[key] for key in cls.__dataclass_fields__ if key in raw})
 
 
 class Done(NamedTuple):
@@ -90,22 +119,28 @@ class Work(Protocol):
 class Peer:
     """What is known of the other server."""
 
-    def __init__(self, file: str, since: float) -> None:
+    def __init__(self, file: str, since: float, new: bool = False) -> None:
         self.file = file
-        self.raw: Optional[bytes] = None
         self.record: Dict[str, Any] = {}
         self.since = since
+        self.new = new
+        """It came while we were here."""
+        self.last: Tuple[int, int] = (0, 0)
         self.seen: Optional[float] = None
         """When it last wrote something new."""
 
-    def take(self, raw: Optional[bytes], seal: Seal, now: float) -> None:
-        if raw == self.raw:
+    def take(self, record: Dict[str, Any], now: float) -> None:
+        number = (record["run"], record["beat"])
+        if number <= self.last:
             return
-        record = seal.read(self.file, raw)
-        if record:
-            # What was there when we came may be a day old: only a change says that it is alive.
-            self.seen = now if self.raw is not None else self.seen
-            self.raw, self.record = raw, record
+        # What was there when we came may be a day old: only something newer says that it is alive.
+        if self.record or self.new:
+            self.seen = now
+        self.last, self.record = number, record
+
+    def left(self, now: float) -> None:
+        """Its file is gone. If it comes back, there is something new in it."""
+        self.record, self.seen, self.since, self.new = {}, None, now, True
 
     def fresh(self, now: float) -> bool:
         return self.seen is not None and now - self.seen < FRESH
@@ -121,22 +156,27 @@ class Watch:
         local: Local,
         box: Box,
         work: Work,
-        address: str = "",
         clock: Callable[[], float] = pair.clock,
         say: Callable[[str], None] = print,
     ) -> None:
         self.member, self.local, self.box, self.work = member, local, box, work
-        self.address, self.clock, self.say = address, clock, say
+        self.clock, self.say = clock, say
         self.seal = member.seal
         now = self.began = clock()
         self.role = OFF
         self.phase = ""
-        self.term = int(local.load(LEAD_FILE).get("term", 0))
-        """The highest term this server knows of; its own one while it is active."""
+        self.lead = Lead.of(local)
+        with contextlib.suppress(OSError):  # whatever happens, the services need their watcher
+            # Also by the clock: should the file get lost, the number still goes up.
+            self._remember(run=max(self.lead.run + 1, int(time.time())))
         self.lease: Optional[Dict[str, Any]] = None
         self.lease_raw: Optional[bytes] = None
         self.signed = now
         """When the lead was signed the last time (when that began)."""
+        self.sure = True
+        """What this server wrote last as the marker was still there the next time."""
+        self.tried = 0
+        """The term that somebody else had won already."""
         self.watched: Any = None
         self.watched_since: Optional[float] = None
         """Since when the lease of the other server is as it is; ``None``: the NAS was away."""
@@ -159,19 +199,38 @@ class Watch:
         self.give_to = ""
         """The services are stopped and copied, and this server gets the lead."""
         self.give_why = ""
+        self.brought = ""
+        """What there is to say about the copy that this server took over with."""
         self.newest = ""
+        """The newest copy that the marker told of."""
         self.names: Dict[str, int] = {}
+        self.names_first: Optional[Set[str]] = None
+        """What was there when we came."""
         self.sees = ""
         """The other server, if it is there. It reads that this one knows of it."""
         self.peer = Peer("", now)
+        self.peers: Dict[str, Peer] = {}
+        """More than one if somebody put the file of an earlier one back."""
+        self.strangers: Dict[str, int] = {}
+        """Files that look like that of a server and are none, and how often each was read."""
         self.trouble = ""
         """What the NAS or the lead is about."""
         self.problem = ""
         """What the last job could not do."""
         self.problem_since: Optional[float] = None
         self.told: Dict[str, bool] = {}
-        self.why = ""
+        self.why = self.lead.why
         self._go_on()
+
+    @property
+    def term(self) -> int:
+        return self.lead.term
+
+    def _remember(self, **what: Any) -> None:
+        lead = replace(self.lead, **what)
+        if lead != self.lead:
+            self.local.save(LEAD_FILE, asdict(lead))
+            self.lead = lead
 
     # --- start and end ----------------------------------------------------------------------
 
@@ -241,6 +300,8 @@ class Watch:
         self.trouble = ""
         calm = self.phase not in (BRINGING, HANDING) and self.sees
         self.next_beat = now + (BEAT if self.role == ACTIVE and calm else LOOK)
+        if self.role == ACTIVE and not self.sure:
+            self.next_beat = now + RETRY
 
     def _me(self) -> bytes:
         """The file that tells the other server how this one is."""
@@ -248,60 +309,89 @@ class Watch:
         self.sees = self.peer.record["id"] if self.peer.fresh(self.clock()) else ""
         copy = self.local.load("copy.json")
         return self.seal.sign(pair.server_file(self.member.id), {
-            "id": self.member.id, "name": self.member.name, "address": self.address,
-            "arr": __version__, "role": self.role, "phase": self.phase,
-            "copy": copy.get("name", ""), "made": copy.get("made", 0), "problem": self.problem,
-            "sees": self.sees,
-            "beat": self.beat_number, "time": time.time(),
+            "id": self.member.id, "name": self.member.name, "arr": __version__,
+            "role": self.role, "phase": self.phase,
+            "copy": copy.get("name", ""), "made": copy.get("made", 0),
+            "problem": self.problem[:1000], "sees": self.sees,
+            "run": self.lead.run, "beat": self.beat_number,
         })  # fmt: skip
 
     def _ask(self, **ask: Any) -> Dict[str, Any]:
         """One call to the NAS, with what goes along every time."""
-        read = [*ask.pop("read", []), WISH, *([self.peer.file] if self.peer.file else [])]
+        servers = self._servers()
+        read = [*ask.pop("read", []), WISH, *servers]
         write = {pair.server_file(self.member.id): self._me(), **ask.pop("write", {})}
         answer = self.box.exchange(read=read, write=write, list=True, **ask)
-        now = self.clock()
-        before, self.names = self.names, answer["list"]
-        others = [n for n in self.names if re.match(r"^server-[0-9a-f]{8}$", n)]
-        others = [n for n in others if n != pair.server_file(self.member.id)]
-        if self.peer.file in others:
-            self.peer.take(answer["read"][self.peer.file], self.seal, now)
-        elif self.peer.file or others:  # the first one, a new one in its place, or it left
-            self.peer = Peer(others[0] if others else "", now)
-            if before and self.peer.file not in before:
-                self.peer.raw = b""  # it came while we were here: that is a sign of life
-            self.told.pop("peer", None)
-        indexes = paircopy.newest(self.names)
-        self.newest = indexes[0] if indexes else ""
+        self.names = answer["list"]
+        if self.names_first is None:
+            self.names_first = set(self.names)
+        self._hear({name: answer["read"][name] for name in servers}, self.names_first)
         return answer
+
+    def _servers(self) -> List[str]:
+        """The files of the other server: one, unless somebody has made up more of them."""
+        own = pair.server_file(self.member.id)
+        found = [name for name in pair.server_files(self.names) if name != own]
+        return sorted(found, key=lambda n: (n not in self.peers, self.strangers.get(n, 0)))[:FEW]
+
+    def _hear(self, files: Dict[str, Optional[bytes]], first: Set[str]) -> None:
+        now = self.clock()
+        for name, raw in files.items():
+            record = self.seal.read(name, raw)
+            if record is None:
+                self.strangers[name] = self.strangers.get(name, 0) + 1
+                continue
+            self.peers.setdefault(name, Peer(name, now, name not in first)).take(record, now)
+        for peer in self.peers.values():
+            if peer.record and peer.file not in self.names:
+                peer.left(now)
+        there = [peer for peer in self.peers.values() if peer.record]
+        peer = max(there, key=lambda one: (one.seen or 0, one.last), default=Peer("", now))
+        if peer.file != self.peer.file:  # the first one, a new one in its place, or it left
+            self.peer = peer
+            self.told.pop("peer", None)
 
     # --- having the lead --------------------------------------------------------------------
 
     def _lease(self, term: int) -> bytes:
+        copy = self.local.load("copy.json").get("name", "")
         return self.seal.sign(LEASE, {
             "term": term, "server": self.member.id, "name": self.member.name,
             "state": RELEASED if self.give_to else HELD, "to": self.give_to,
-            "why": self.give_why if self.give_to else "", "beat": self.beat_number,
+            "why": self.give_why if self.give_to else "",
+            "copy": max(self.newest, copy, key=paircopy.number),
+            "run": self.lead.run, "beat": self.beat_number,
         })  # fmt: skip
 
+    def _swap(self) -> Tuple[Dict[str, Any], bytes]:
+        new = self._lease(self.term)
+        return self._ask(swap={"name": LEASE, "expect": self.lease_raw, "data": new}), new
+
     def _sign(self, now: float) -> None:
-        for _ in range(2):
-            new = self._lease(self.term)
-            swap = {"name": LEASE, "expect": self.lease_raw, "data": new}
-            answer = self._ask(swap=swap)
-            if answer["swapped"]:
-                break
+        answer, new = self._swap()
+        still = answer["swapped"]
+        if not still:
             found = self.seal.read(LEASE, answer["found"])
             if found and (found["term"], found["server"] != self.member.id) > (self.term, False):
                 self._lost(found, answer["found"])
                 return
-            self.lease_raw = answer["found"]  # ours, from before a restart, or none at all
-        else:
-            raise BoxError("Der Marker auf dem NAS ließ sich nicht erneuern.")
-        self.lease_raw, self.signed = new, now
+            # Not the one this server wrote last. It may have started anew since, or the answer got
+            # lost, or somebody has put the folder back to how it was. Then the other server may
+            # not have seen a thing of this one: so it writes anew, but that only counts as a
+            # signature once it is still there the next time.
+            self.lease_raw = answer["found"]
+            answer, new = self._swap()
+            if not answer["swapped"]:
+                raise BoxError("Der Marker auf dem NAS ließ sich nicht erneuern.")
+        self.lease_raw = new
         if self.give_to:
             self._given()
             return
+        before, self.sure = self.sure, still
+        if still:
+            self.signed = now
+        elif not before:
+            raise BoxError("Auf dem NAS setzt etwas den Marker immer wieder zurück.")
         if answer["read"][WISH] is not None and self.phase == RUNNING:
             self._read_wish(answer["read"][WISH])
 
@@ -338,14 +428,18 @@ class Watch:
         self._not_active(role)
 
     def _read_wish(self, raw: bytes) -> None:
-        wish = self.seal.read(WISH, raw)
-        if wish and wish.get("term") == self.term and wish.get("to") != self.member.id:
-            if self.peer.fresh(self.clock()):
+        wish = self.seal.read(WISH, raw) or {}
+        number = wish.get("id", "")
+        for_the_other = wish.get("term") == self.term and wish.get("to") != self.member.id
+        if for_the_other and number not in self.lead.wishes:
+            there = self.peer.fresh(self.clock())
+            self.waited += 1
+            if not there and self.waited < 4:  # it may have started just now: look again
+                return
+            self._remember(wishes=[*self.lead.wishes, number])  # somebody could put it back
+            if there:
                 self._hand_over("Gewechselt per Befehl")
-            else:  # it may have started just now: look once or twice more
-                self.waited += 1
-                if self.waited < 4:
-                    return
+            else:
                 self.say("Wechseln geht nicht: der andere Server meldet sich nicht.")
         self.waited = 0
         self.box.exchange(delete=[WISH])
@@ -370,35 +464,48 @@ class Watch:
 
     # --- not having the lead ----------------------------------------------------------------
 
-    def _see(self, lease: Dict[str, Any], raw: Optional[bytes], now: float) -> None:
+    def _see(
+        self, lease: Dict[str, Any], raw: Optional[bytes], now: float, claimed: int = 0
+    ) -> None:
         self.lease, self.lease_raw = lease, raw
-        sight = (raw, pair.highest_claim(self.names))
-        if sight != self.watched or self.watched_since is None:
-            self.watched, self.watched_since = sight, now
+        if (raw, claimed) != self.watched or self.watched_since is None:
+            self.watched, self.watched_since = (raw, claimed), now
+        self.newest = max(self.newest, lease.get("copy", ""), key=paircopy.number)
         if lease["term"] > self.term:
-            self.term = lease["term"]
-            self.local.save(LEAD_FILE, {"term": self.term})
+            self._remember(term=lease["term"], wishes=[])
+        if lease["server"] != self.member.id:
+            self._remember(behind=True)
+
+    def _claimed(self, term: int) -> int:
+        """The next term, if a server has won it already and there is no marker of it yet. 0 if
+        not: a name alone says nothing."""
+        above = [pair.claim_file(one) for one in pair.claims(self.names) if one > term][:FEW]
+        found = self.box.exchange(read=above)["read"] if above else {}
+        return max(pair.claims(n for n in found if self.seal.read(n, found[n])), default=0)
 
     def _look(self, now: float) -> None:
         answer = self._ask(read=[LEASE])
         lease = self.seal.read(LEASE, answer["read"][LEASE])
-        if lease is None:
-            # Not silence: somebody deleted it, or this is another folder. Who is active writes it
-            # again. Nobody takes over because something is missing.
+        if lease is None or lease["term"] < self.term:
+            # Not silence: somebody deleted it or put an old one there, or this is another folder.
+            # Who is active writes it again. Nobody takes over because something is missing.
             self.watched_since = None
             raise BoxError("Auf dem NAS fehlt der Marker, wer dran ist, oder er ist beschädigt.")
-        self._see(lease, answer["read"][LEASE], now)
-        mine = lease["server"] == self.member.id
-        self.role = OFF if mine and lease["state"] == HELD else STANDBY
-        why = self._may_take(lease, mine, now)
+        claimed = self._claimed(lease["term"])
+        self._see(lease, answer["read"][LEASE], now, claimed)
+        mine = lease["server"] == self.member.id and lease["state"] == HELD
+        self.role = OFF if mine else STANDBY
+        why = self._may_take(lease, claimed, mine, now)
         if why is not None and now >= self.not_before and not self.must_stop:
-            self._take(lease, mine, why, now)
+            self._take(max(claimed, self.term), why, now)
 
-    def _may_take(self, lease: Dict[str, Any], mine: bool, now: float) -> Optional[str]:
+    def _may_take(
+        self, lease: Dict[str, Any], claimed: int, mine: bool, now: float
+    ) -> Optional[str]:  # fmt: skip
         """Why this server may take the lead, ``None`` if it may not."""
         assert self.watched_since is not None
-        if pair.highest_claim(self.names) <= lease["term"]:
-            if mine and lease["state"] == HELD:
+        if not claimed:
+            if mine:
                 return ""
             if lease["state"] == RELEASED and lease["to"] == self.member.id:
                 return str(lease["why"])
@@ -406,24 +513,32 @@ class Watch:
             return f"{lease['name']} hat sich {PATIENCE // 60} Minuten nicht gemeldet"
         return None
 
-    def _take(self, lease: Dict[str, Any], mine: bool, why: str, now: float) -> None:
-        term = max(lease["term"], pair.highest_claim(self.names)) + 1
+    def _take(self, last: int, why: str, now: float) -> None:
+        """Win the term after ``last``."""
+        if self.lead.behind:
+            # On the disk before it happens: the answer may get lost, or this server its power. The
+            # next time the marker has its name on it, as if the services had always run here.
+            self._remember(why=why or self.lead.why or "Eine Übernahme war unterbrochen")
+        term = max(last, self.tried) + 1
         new = self._lease(term)
         name = pair.claim_file(term)
         claim = self.seal.sign(name, {"server": self.member.id})
-        old = [n for n in self.names if n.startswith("claim-") and n < pair.claim_file(term - 2)]
+        old = [pair.claim_file(one) for one in pair.claims(self.names) if one < term - 2]
         answer = self.box.exchange(
             create={"name": name, "data": claim, "then": {LEASE: new}}, delete=old
         )
         if not answer["created"]:
-            self.watched_since = None  # the other one was faster
+            # The other one was faster. Or there is only a file with that name: then nothing will
+            # come of it, and the next time this server goes past it.
+            self.tried, self.watched_since = term, None
             return
         self.work.kill()
-        self.term, self.lease_raw, self.signed = term, new, now
-        self.local.save(LEAD_FILE, {"term": term})
-        self.role, self.phase = ACTIVE, STARTING if mine else BRINGING
-        self.why, self.failures, self.next_try = why, 0, now
-        self.say("Die Dienste laufen wieder an." if mine else f"Dieser Server übernimmt. {why}.")
+        self._remember(term=term, wishes=[])
+        self.lease_raw, self.signed, self.sure = new, now, False
+        self.role, self.phase = ACTIVE, BRINGING if self.lead.behind else STARTING
+        self.why, self.failures, self.next_try = self.lead.why, 0, now
+        self.say(f"Dieser Server übernimmt. {self.why}." if self.why
+                 else "Die Dienste laufen wieder an.")  # fmt: skip
 
     # --- jobs -------------------------------------------------------------------------------
 
@@ -438,18 +553,19 @@ class Watch:
                 self.next_mount = now + MOUNT
                 self.work.start("mount")
         elif self.role == ACTIVE and self.phase == BRINGING:
-            self.work.start("bring")
-        elif self.role == ACTIVE and self.phase == STARTING:
+            self.work.start("bring", self.newest)
+        elif self.role == ACTIVE and self.phase == STARTING and self.sure:
             gate.open_gate()
             self.work.start("start", *(["taken"] if self.why else []))
         elif self.role == ACTIVE and self.phase == RUNNING and now >= self.next_copy:
             self.next_copy = now + COPY
             self.work.start("copy")
         elif self.role == STANDBY and self.newest and now >= self.next_practice:
-            copy = self.local.load("copy.json")
-            if copy.get("name") != self.newest or self.problem:
+            here = self.local.load("copy.json").get("name", "")
+            if paircopy.number(here) < paircopy.number(self.newest) or self.problem:
                 self.next_practice = now + PRACTICE
-                self.work.start("practice")
+                self._remember(behind=True)  # until it is through, half of it may be missing
+                self.work.start("practice", self.newest)
 
     def _finished(self, done: Done) -> None:
         now = self.clock()
@@ -469,9 +585,11 @@ class Watch:
         if done.name in ("bring", "start") and self.role == ACTIVE and self.phase != HANDING:
             if done.ok:
                 if done.name == "bring":
-                    self.phase, self.failures = STARTING, 0
+                    with contextlib.suppress(OSError):  # at worst it is brought in once more
+                        self._remember(behind=False)
+                    self.phase, self.failures, self.brought = STARTING, 0, done.text
                 else:
-                    self._runs(now, done.text)
+                    self._runs(now, f"{self.brought} {done.text}".strip())
                 return
             self.failures += 1
             self.next_try = now + 30
@@ -488,6 +606,8 @@ class Watch:
             self.next_practice = now + COPY
         elif done.name == "copy" and not done.ok:
             self.next_copy = now + 60
+        elif done.name == "copy":
+            self.next_beat = now  # the marker tells which copy is the newest
 
     def _three_times(self, done: Done, now: float) -> None:
         """What did not work three times will not work now."""
@@ -558,7 +678,9 @@ class Watch:
             )
         elif any(stood):
             self.work.tell(f"Dienste auf {self.member.name} laufen wieder", "Alles wie vorher.")
-        self.why = ""
+        self.why = self.brought = ""
+        with contextlib.suppress(OSError):  # at worst it is told once more
+            self._remember(why="")
 
     # --- the other server -------------------------------------------------------------------
 
@@ -595,7 +717,8 @@ class Watch:
             "peer": {**peer.record, "age": age, "fresh": peer.fresh(now)} if peer.record else {},
         })  # fmt: skip
         if self.role == ACTIVE:
-            _save_run({"term": self.term, "signed": self.signed, "phase": self.phase})
+            run = {"term": self.term, "signed": self.signed, "phase": self.phase}
+            _save_run(run, now - self.signed)
 
 
 def _run_file() -> Path:
@@ -606,8 +729,10 @@ def _load_run() -> Dict[str, Any]:
     return pair.load_json(_run_file())
 
 
-def _save_run(data: Dict[str, Any]) -> None:
-    pair.save_json(_run_file(), data)
+def _save_run(data: Dict[str, Any], age: float = 0) -> None:
+    """The time of the file is the one of the last signature: a shell can read that much
+    (``pairservice._last_resort``)."""
+    pair.save_json(_run_file(), data, age)
 
 
 def begin(term: int) -> None:
