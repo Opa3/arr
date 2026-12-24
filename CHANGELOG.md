@@ -21,6 +21,20 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   eingerichtet hat, behält Konto und Bibliotheken; `arr connect --dry-run` zeigt vorher, was geschähe.
 - Mit AudioARR gibt es im Medienordner einen Ordner `ebooks`; `arr connect` trägt ihn in AudioARR ein.
   Eingeschaltet werden E-Books damit nicht.
+- **Zwei Server, einer springt ein**: mit `arr pair` haben zwei Server dieselben Dienste und
+  Einstellungen, die Medien liegen auf einem NAS. Die Dienste laufen immer nur auf einem. Fällt er aus,
+  übernimmt der andere von selbst, nach etwa vier Minuten. Alles dazu: [Zwei Server](docs/zwei-server.md).
+  - `sudo arr pair setup` auf dem Server, der alles hat, `sudo arr pair join` auf dem zweiten. Danach
+    kommen Änderungen und Images von selbst mit.
+  - `sudo arr pair switch` wechselt auf Wunsch, zum Beispiel vor einem Update des Servers. Dabei geht
+    nichts verloren; bei einem Ausfall höchstens, was in den letzten fünf Minuten geschah.
+  - Die Einstellungen kommen alle fünf Minuten verschlüsselt aufs NAS, nur was sich geändert hat, ohne
+    die Dienste anzuhalten.
+  - Nie laufen die Dienste auf beiden: wer das NAS nicht mehr erreicht, hält seine an, und Docker startet
+    dort nichts mehr von selbst, auch nicht nach einem Stromausfall.
+  - Mit Pangolin merkt von außen niemand etwas: jede Ressource bekommt ein zweites Ziel.
+  - Auf Wunsch eine Nachricht aufs Handy (ntfy) oder an Discord: `sudo arr config set ARR_NOTIFY_URL`.
+  - In der Oberfläche: Taste `z`.
 - **Auf einen neuen Server umziehen**: `sudo arr backup ORDNER --move` packt alles ein, `sudo arr restore
   DATEI` stellt es auf dem neuen Server wieder her, mit Einstellungen, Zugängen, API-Keys und laufenden
   Torrents. Ist dort noch kein `arr`: `get.sh … --restore DATEI` holt Docker, `arr` und die Sicherung in
@@ -73,6 +87,11 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 - `arr install` nennt am Ende nur noch, was wirklich von Hand bleibt.
 - `arr backup` fragt nach dem Ordner, wenn keiner angegeben ist, und sagt, was deine eigenen Dienste
   außerhalb von `arr` ablegen und deshalb nicht in der Sicherung ist.
+
+### Behoben
+
+- Ein Dienst, der einmal nicht starten konnte, weil sein Port belegt war, lief beim nächsten Start ohne
+  Netz, und Docker meldete trotzdem Erfolg. `arr` legt so einen Container jetzt neu an.
 
 ## [0.4.0] - 2026-12-23
 

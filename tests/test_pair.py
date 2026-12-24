@@ -811,7 +811,7 @@ def test_who_works_with_docker_does_it_on_the_other_server(both: Lab, capsys: Ca
 @pytest.mark.parametrize(
     "command",
     [["start"], ["restart", "radarr"], ["update"], ["update", "audioarr"], ["add", "series"],
-     ["config", "set", "TZ", "Europe/Paris"], ["updater", "on"], ["updater", "run"]],
+     ["config", "set", "TZ", "Europe/Paris"], ["updater", "on"], ["updater", "run"], ["connect"]],
     ids=" ".join,
 )  # fmt: skip
 def test_not_on_the_server_that_waits(both: Lab, capsys: Capture[str], command: List[str]) -> None:

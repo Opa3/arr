@@ -17,7 +17,8 @@ Diese Anleitung geht von vorn nach hinten durch: [Voraussetzungen](#1-voraussetz
 [eigene Dienste](#8-eigene-dienste), [Einstellungen und Geheimnisse](#9-einstellungen-und-geheimnisse),
 [Aktualisieren und Sichern](#10-aktualisieren-und-sichern),
 [neben YAMS](#11-arr-neben-yams-oder-mit-einem-vorhandenen-system) und die
-[Fehlersuche](#12-fehlersuche).
+[Fehlersuche](#12-fehlersuche). Eine eigene Seite haben [zwei Server, von denen einer
+einspringt](zwei-server.md), wenn der andere ausfällt.
 
 ## 1. Voraussetzungen
 
@@ -268,6 +269,9 @@ keine Container, solange dort nichts eingebunden ist. Bei einem unprivilegierten
 Benutzer-IDs verschoben (Proxmox rechnet 100000 drauf): `PUID:PGID` passt dann nicht zu den Rechten
 am NAS, sondern zur verschobenen Nummer.
 
+**Ein zweiter Server, der einspringt?** Mit den Medien auf dem NAS geht das: fällt der eine aus,
+übernimmt der andere mit denselben Diensten und Einstellungen, siehe [Zwei Server](zwei-server.md).
+
 ## 3. Pakete und Dienste
 
 Ein **Paket** ist, was du haben willst; es bringt die Dienste mit, die es braucht. Dienste, die
@@ -486,6 +490,7 @@ Braucht einer deiner Dienste mehr, steht das in `compose.custom.yaml` (`cap_add`
 | `arr proxy …` | Domain und Reverse Proxy: `status`, `setup`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
 | `arr docker …` | was Dockhand, Autoheal, Watchtower und der Beszel-Agent mit Docker dürfen: `status`, `full DIENST`, `limited DIENST`, siehe [Docker-Zugang](#docker-zugang) |
 | `arr newt …` | Pangolin-Verbindung: `status`, `allow DIENST`, `deny DIENST`, siehe [Pangolin (Newt)](#pangolin-newt) |
+| `arr pair …` | zwei Server mit denselben Diensten, fällt einer aus, übernimmt der andere: `setup`, `join`, `status`, `switch`, `code`, `leave`, siehe [Zwei Server](zwei-server.md) |
 | `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#8-eigene-dienste) |
 | `arr connect [Dienst …] [--in Dienst] [--list]` | die Dienste ineinander und in AudioARR und Filmarr eintragen: alles, einzelne oder X nur in Y; `--list` zeigt Stand und Adressen, siehe [verbinden.md](verbinden.md) |
 | `arr credentials [--show-keys]` | die Zugänge, die `arr` angelegt hat |
@@ -516,7 +521,7 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
  ○ SABnzbd         gestoppt              –          –            http://192.168.1.20:8080
 
  Jellyfin: Filme und Serien ansehen
- ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   n NAS   d Domain und Proxy   b Sichern   a Alle   q Ende
+ ↑↓ wählen   Enter Menü   s Start   x Stopp   r Neustart   l Logs   v VPN   c Verbindungen   p Pakete und 4K   n NAS   d Domain und Proxy   b Sichern   z Zwei Server   a Alle   q Ende
 ```
 
 - **CPU** ist, wie bei `docker stats`, Prozent **eines** Kerns: ein Container, der vier Kerne
@@ -558,6 +563,9 @@ Konsolen-Programmen kennt. Ohne Terminal oder ohne Installation zeigt `arr` wie 
   zurückspielen (`arr backup`, `arr restore`), siehe [Aktualisieren und
   Sichern](#10-aktualisieren-und-sichern). `arr` fragt im normalen Terminal nach dem Ordner oder der
   Datei.
+- `z` ist **Zwei Server**: diesen Server zum ersten von zweien machen, danach ansehen, wer dran ist, und
+  wechseln (`arr pair`), siehe [Zwei Server](zwei-server.md). Gehört der Server zu einem Paar, steht das
+  auch immer unter der Kopfzeile.
 - `p` zeigt die **Pakete**, auch Filme und Serien in 4K. Mit der **Leertaste** wählst du ein Paket
   an oder ab (`[x]` heißt: soll installiert sein; was sich ändert, steht dahinter: *kommt dazu*,
   *wird entfernt*), mit **Enter** übernimmst du alles auf einmal, `q` verwirft die Auswahl. Ein
@@ -1034,6 +1042,9 @@ besser den Dienst aus dem Tunnel nehmen (`arr vpn remove NAME`).
 Server selbst veröffentlicht (über die Adresse des Docker-Hosts). Das zu sperren ist eine Regel
 in der Firewall des Servers; `arr` schreibt keine.
 
+**Zwei Server?** Pangolin nimmt für eine Ressource zwei Ziele und merkt selbst, welcher Server gerade
+antwortet, siehe [Zwei Server](zwei-server.md#pangolin).
+
 Nicht probiert ist die Verbindung selbst, mit einem echten Pangolin ([Entwicklung](entwicklung.md)).
 
 ## 7. Nach der Installation: was von Hand bleibt
@@ -1189,7 +1200,8 @@ Bedienung dafür:
 | `arr config apply` | `compose.yaml` neu schreiben, prüfen und die Container neu erstellen, deren Einstellungen sich geändert haben |
 | `arr config regenerate` | nur die Dateien neu schreiben und prüfen, ohne etwas zu starten |
 
-Als Geheimnis gilt jeder Name mit `KEY`, `PASSWORD`, `SECRET` oder `TOKEN` und `OPENVPN_USER`.
+Als Geheimnis gilt jeder Name mit `KEY`, `PASSWORD`, `SECRET` oder `TOKEN`, dazu `OPENVPN_USER` und
+`ARR_NOTIFY_URL` (die Adresse für [Nachrichten](zwei-server.md#nachrichten) bei zwei Servern).
 Für sie lehnt `arr` den Wert in der Befehlszeile ab, weil er dort in der Prozessliste und im Verlauf
 der Shell stünde. Ein Beispiel für den Ablauf:
 
@@ -1370,7 +1382,8 @@ alles zurück; das ist auch der Weg, wenn die Sicherung in der Cloud liegt.
 
 Ein Befehl auf dem alten Server packt alles ein, einer auf dem neuen stellt es wieder her: dieselben
 Dienste mit ihren Einstellungen, Benutzern, API-Keys, laufenden Torrents, deinen eigenen Diensten aus
-`compose.custom.yaml` und den Zugangsdaten des NAS.
+`compose.custom.yaml` und den Zugangsdaten des NAS. (Sollen beide Server bleiben und einer für den
+anderen einspringen: [Zwei Server](zwei-server.md).)
 
 **1. Auf dem alten Server:**
 
@@ -1435,7 +1448,8 @@ löschen: sie enthält alle Passwörter.
 eingebunden war: bei SMB fragt `arr` nach Benutzer und Passwort.
 
 **arr selbst** aktualisierst du mit `arr self-update` (ein `git pull`), oder mit `get.sh` noch einmal. Die neue Version schreibt
-`compose.yaml` beim nächsten Lauf neu; deine `.env` und `compose.custom.yaml` bleiben.
+`compose.yaml` beim nächsten Lauf neu; deine `.env` und `compose.custom.yaml` bleiben. Bei [zwei
+Servern](zwei-server.md) auf beiden.
 
 ## 11. arr neben YAMS oder mit einem vorhandenen System
 
@@ -1513,6 +1527,8 @@ YAMS und sichert vorher beides.
 | `arr nas check`: „Hardlinks gehen hier nicht“ | bei SMB normal. Importe kopieren dann; die Dateien liegen doppelt, bis die Downloads nicht mehr geseedet werden. NFS wäre die Lösung. |
 | Eingebunden, aber in Jellyfin ist die Bibliothek leer | die Container haben den Ordner gesehen, bevor das NAS dort eingebunden war: `arr restart`. |
 | Nichts geht, weil `.env` kaputt ist | `arr config regenerate` meldet, was fehlt. Eine Sicherung davon liegt in jeder `arr backup`-Datei; `sudo arr restore DATEI` spielt alles zurück, auch über eine kaputte Installation. |
+| „Dieser Server gehört zu einem Paar und ist gerade nicht dran“ | die Dienste laufen auf dem anderen der [zwei Server](zwei-server.md), und nur dort lässt sich etwas ändern. `arr pair status` zeigt, wer dran ist, `sudo arr pair switch` wechselt. |
+| Docker meldet „bind source path does not exist: /run/arr-pair/active“ | das ist die Sperre der [zwei Server](zwei-server.md): dieser ist gerade nicht dran, oder sein Wächter läuft nicht (`arr pair status`). Von Hand starten geht dann absichtlich nicht. |
 | `arr restore` meldet „keine vollständige Sicherung“ | die Datei wurde beim Kopieren abgeschnitten. `ls -l` muss auf beiden Servern dieselbe Größe zeigen; noch einmal kopieren. Ausgepackt ist dann noch nichts. |
 | Nach dem Umzug ist alles da, aber es startet nicht: „Die Medien sind noch nicht da“ | der Medienordner ist leer oder am falschen Ort. Festplatte einhängen oder kopieren, dann `sudo arr start`. |
 

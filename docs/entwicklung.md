@@ -33,7 +33,15 @@ src/arrcli/
   updatercli.py          `arr updater`: ein, aus, Stand
   backup.py              eine Sicherung schreiben, lesen, auspacken und an ihren Platz tauschen
   backupcli.py           `arr backup`, `arr restore`: Fragen, Docker, was auf einem neuen Server anders ist
-  gate.py                Namen der Dateien, die nur zu diesem Server gehören
+  gate.py                zwei Server: die Sperre vor den Containern, und was nur zu diesem Server gehört
+  pair.py                zwei Server: ihr gemeinsamer Ordner auf dem NAS, Schlüssel und Unterschrift
+  pairbox.py             die Zugriffe darauf, als eigenes kleines Programm mit Zeitgrenze
+  pairwatch.py           der Wächter: entscheidet, wer dran ist (fasst selbst nichts an)
+  pairservice.py         der Wächter als Dienst von systemd
+  pairjobs.py            was er tun lässt: anhalten, starten, kopieren, einspielen
+  paircopy.py            die Kopie der Einstellungen: in Stücken, verschlüsselt, nur Änderungen
+  paircli.py             `arr pair`
+  notify.py              Nachrichten an ntfy oder Discord
   snapshot.py            was zu einer Kopie der Einstellungen gehört; Datenbanken im Betrieb lesen
   mirror.py              einen Ordner auf dem Stand der Einstellungen halten (nur was sich änderte)
   backrest.py            Backrest: erste Einstellung, Platte, Auftrag und Antwort als Dateien
@@ -196,6 +204,35 @@ an; `_SCHEMA` ist die Fassung, die `arr` schreibt. Der Schlüssel des Repository
 Die Platte erkennt `arr` an einem leeren Ordner `.arr-disk-<Nummer>` darauf. Fangen die Sicherungen neu an
 (anderer `BACKUP_ROOT`, neue Platte), nimmt `arr` in `config.json` die `guid` des alten Repositorys heraus:
 nur dann legt Backrest ein neues an, sonst schlüge jede Sicherung fehl (`backrest._new_place`).
+
+## Zwei Server
+
+Was `arr pair` tut und was es verspricht, steht in [Zwei Server](zwei-server.md). Auf beiden Servern läuft
+derselbe Wächter (`arr-pair.service`); sie reden nur über den Ordner `.arr-pair` auf dem NAS. Regeln:
+
+- **Nie auf beiden, im Zweifel auf keinem.** Wer so lange nicht unterschreiben kann (`LIMIT`), dass der
+  andere gleich übernimmt (`PATIENCE`), hält an, ohne zu fragen. Wer an diesen Zeiten dreht, lässt Platz fürs
+  Anhalten dazwischen. Jeder misst mit seiner eigenen Uhr (`pair.clock`), die Uhrzeiten der beiden werden nie
+  verglichen.
+- **Wer übernimmt, entscheidet das NAS**: `claim-<Nummer>` lässt sich nur einmal anlegen (`O_EXCL`).
+- **Nur der Wächter öffnet die Sperre.** `Docker.compose` hängt bei einem Paar `compose.pair.yaml` an: jeder
+  Dienst, auch jeder eigene, bekommt den Ordner `/run/arr-pair/active` mit `create_host_path: false`. Docker
+  weigert sich, einen Container zu starten, dessen Ordner fehlt, auch bei `restart: unless-stopped`.
+- **Der Wächter wartet auf nichts.** Was dauern kann, ist ein Auftrag in einem eigenen Prozess
+  (`arr pair job …`, `pairjobs.py`), den er jederzeit beenden darf und der danach noch einmal laufen kann.
+  Auch jeder Griff aufs NAS ist ein Prozess, als `PUID:PGID` und mit Zeitgrenze (`pairbox.py`).
+- **Was jeder Server für sich hat**, steht an zwei Stellen: `gate.OWN` (Werte in der `.env`) und
+  `snapshot.wanted` (Dateien im Ordner von `arr`). Alles andere kommt mit der Kopie, auch was ein neuer
+  Befehl dort ablegt.
+- **Ein neuer Befehl, der etwas ändert oder startet**, ruft zuerst `gate.require_open`. Was einem Paar den
+  Boden wegzieht (anderes NAS, anderer Benutzer), ruft `gate.require_single`.
+- Was auf dem NAS liegt, kann jeder ändern, der auf die Freigabe darf. Darum ist alles unterschrieben
+  (`pair.Seal`), und nichts wird gelesen, bevor die Unterschrift stimmt.
+
+`test_pairwatch.py` spielt beide Wächter gegen ein erfundenes NAS mit einer eigenen Uhr durch, auch
+Stunden voller Pech (`test_whatever_happens_never_both`): wer an `pairwatch.py` arbeitet, lässt das einmal mit
+ein paar hundert Startwerten laufen. `test_pair.py` spielt die Befehle und Aufträge mit zwei Ordnern und
+einem erfundenen Docker. `ARR_PAIR_RUN` verlegt `/run/arr-pair`.
 
 ## Einen VPN-Anbieter dazunehmen
 

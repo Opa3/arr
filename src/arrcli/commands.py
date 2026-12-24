@@ -1201,6 +1201,8 @@ def _pairs(values: Optional[List[str]], what: str) -> Dict[str, str]:
 
 def cmd_connect(ctx: Context, a: argparse.Namespace) -> int:
     if ctx.home.installed():
+        if not (a.list or a.dry_run):
+            gate.require_open(ctx.home.path)
         state, env = ctx.home.load_state(), ctx.home.env()
         return _connect_managed(ctx, state, env, a)
     if not a.config_root:
