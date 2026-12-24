@@ -30,7 +30,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Pattern, Tuple
 
-from arrcli import envfile, files
+from arrcli import envfile, files, gate
 from arrcli.config import DEFAULT_HOME, STATE_VERSION, Home, State, state_from
 from arrcli.ui import UserError
 
@@ -96,10 +96,12 @@ class Backup:
 
 
 def _wanted(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
-    """No caches, no older backups (nor the one being written) and nothing an ``arr restore`` left
-    in the folder of arr."""
+    """No caches, no older backups (nor the one being written), nothing an ``arr restore`` left in
+    the folder of arr, and not who this server is in a pair: another one must not be the same."""
     name = info.name.rsplit("/", 1)[-1]
     if ARCHIVE.match(name) or name == STAGE or name.startswith(KEPT):
+        return None
+    if info.name in (f"{HOME}/{gate.FOLDER}", f"{HOME}/{gate.OVERRIDE}"):
         return None
     skip = _UPDATE_COPIES.match(info.name) or _CACHES.search(info.name)
     return None if skip else info
@@ -397,7 +399,7 @@ class Exchange:
 
     def _stays(self, name: str) -> bool:
         return (
-            name in (STAGE, "lost+found", self.apart)
+            name in (STAGE, gate.FOLDER, "lost+found", self.apart)
             or name.startswith(KEPT)
             or bool(ARCHIVE.match(name))
         )

@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
-from arrcli import envfile, files, nas
+from arrcli import envfile, files, gate, nas
 from arrcli.catalog import SERVICES, updatable
 from arrcli.config import Home, config_folders
 from arrcli.context import Context
@@ -198,7 +198,8 @@ def alone(home: Home, wait: bool) -> Iterator[None]:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:
-            raise UserError("Gerade läuft schon ein Update. Stand: arr updater") from None
+            other = " oder die Kopie für den zweiten Server" if gate.paired(home.path) else ""
+            raise UserError(f"Gerade läuft schon ein Update{other}. Stand: arr updater") from None
         yield
 
 

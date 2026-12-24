@@ -16,7 +16,19 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from arrcli import __version__, firstrun, install, nascli, newt, prepare, proxy, safeupdate, vpn
+from arrcli import (
+    __version__,
+    firstrun,
+    gate,
+    install,
+    nascli,
+    newt,
+    notify,
+    prepare,
+    proxy,
+    safeupdate,
+    vpn,
+)
 from arrcli.catalog import (
     CADDY,
     GLUETUN,
@@ -585,6 +597,7 @@ def cmd_stop(ctx: Context, a: argparse.Namespace) -> int:
 
 
 def cmd_restart(ctx: Context, a: argparse.Namespace) -> int:
+    gate.require_open(ctx.home.path)  # before anything is stopped
     names = _with_tunnel(ctx, a.services)
     ctx.docker.compose("stop", *names)
     ctx.docker.compose("up", "-d", *names)
@@ -615,6 +628,7 @@ def cmd_pull(ctx: Context, a: argparse.Namespace) -> int:
 def _update_apps(ctx: Context, a: argparse.Namespace) -> int:
     """``arr update audioarr``: only this app, with a copy of its settings and a way back."""
     c = ctx.console
+    gate.require_open(ctx.home.path)
     for name in a.services:
         if name not in updatable(list(SERVICES)):
             raise UserError(
@@ -667,6 +681,7 @@ def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
     if a.services:
         return _update_apps(ctx, a)
     c = ctx.console
+    gate.require_open(ctx.home.path)
     state, env = _load(ctx)
     changes = {"AUDIOARR_VERSION": a.audioarr, "FILMARR_VERSION": a.filmarr}
     for key, value in changes.items():
@@ -706,6 +721,8 @@ def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
 def cmd_destroy(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     names = _with_tunnel(ctx, a.services)
+    if not names:
+        gate.require_single(ctx.home.path, "alles zu entfernen")
     target = ", ".join(names) if names else "alle Container und das Netz von arr"
     c.warn(f"Das entfernt: {target}. Ordner mit Einstellungen und Medien bleiben.")
     if not c.confirm("Wirklich?", default=False):
@@ -974,6 +991,8 @@ def _check_value(key: str, value: str) -> None:
         raise UserError(f"„{value}“ ist keine Version wie 1.2.3.")
     if key in ("ARR_SUBNET", "ARR_NEWT_SUBNET"):
         proxy.check_subnet(value, key)
+    if key == "ARR_NOTIFY_URL":
+        notify.check(value)
     if key in ("ARR_PROXY_TRUSTED", "ARR_CADDY_IP", "ARR_NEWT_IP"):
         raise UserError(f"{key} rechnet arr selbst aus. Wer der Proxy ist: arr proxy set")
 
@@ -1010,6 +1029,8 @@ def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> Non
     else:
         value = a.value
     _check_value(key, value)
+    if key in ("PUID", "PGID", "MEDIA_ROOT"):
+        gate.require_single(ctx.home.path, f"ein anderer Wert für {key}")
     value = install.check_known_setting(key, value)
     if key == "ARR_DOMAIN":
         value = proxy.normalize_host(value)  # a pasted address becomes the name
@@ -1496,6 +1517,11 @@ def cmd_self_update(ctx: Context, a: argparse.Namespace) -> int:
             "git steht darüber). Nur eine eigene private Kopie von arr braucht GITHUB_TOKEN."
         )
     ctx.console.ok("arr ist aktuell. Die Versionen der Dienste ändert das nicht (arr update).")
+    if gate.paired(ctx.home.path):
+        from arrcli import pairservice  # it uses this file
+
+        pairservice.new_code()
+        ctx.console.say("Zwei Server brauchen dasselbe arr: `arr self-update` auch auf dem andern.")
     return 0
 
 

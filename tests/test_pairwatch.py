@@ -1,0 +1,524 @@
+"""Two watchers and one NAS, in a world with its own time: who runs the services, and never both."""
+
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+import pytest
+
+from arrcli import gate, pair, pairwatch
+from arrcli.config import Home
+from arrcli.pair import HELD, LEASE, WISH, BoxError, Local, Member, NoBox, Seal
+from arrcli.pairwatch import ACTIVE, LIMIT, OFF, PATIENCE, STANDBY, Done, Watch
+
+KEY = pair.code_of(b"k" * 32)
+SEAL = Seal(b"k" * 32)
+
+
+class Nas:
+    """The shared folder, with the same steps as ``pairbox.exchange``."""
+
+    def __init__(self) -> None:
+        self.files: Optional[Dict[str, bytes]] = {}
+
+    def lease(self) -> Dict[str, Any]:
+        assert self.files is not None
+        found = SEAL.read(LEASE, self.files[LEASE])
+        assert found
+        return found
+
+
+class FakeBox:
+    def __init__(self, world: World, nas: Nas) -> None:
+        self.world, self.nas = world, nas
+        self.reachable = True
+
+    def exchange(self, timeout: float = 10, **ask: Any) -> Dict[str, Any]:
+        if not self.reachable:
+            self.world.now += timeout  # it hangs until time is up
+            raise BoxError("Das NAS antwortet nicht.")
+        files = self.nas.files
+        if files is None:
+            raise NoBox("nicht da")
+        answer: Dict[str, Any] = {}
+        if "create" in ask:
+            step = ask["create"]
+            answer["created"] = step["name"] not in files
+            if answer["created"]:
+                files[step["name"]] = step["data"]
+                files.update(step["then"])
+        if "swap" in ask:
+            step = ask["swap"]
+            answer["found"] = files.get(step["name"])
+            answer["swapped"] = answer["found"] == step["expect"]
+            if answer["swapped"]:
+                files[step["name"]] = step["data"]
+        files.update(ask.get("write", {}))
+        for name in ask.get("delete", []):
+            files.pop(name, None)
+        answer["read"] = {name: files.get(name) for name in ask.get("read", [])}
+        answer["list"] = {name: len(data) for name, data in files.items()}
+        return answer
+
+
+class FakeWork:
+    """Jobs that take their time. ``stop`` and ``start`` change what runs on that server."""
+
+    def __init__(self, server: Server) -> None:
+        self.server = server
+        self.running = ""
+        self.until = 0.0
+        self.jobs: List[str] = []
+        self.told: List[str] = []
+        self.takes = {"stop": 20, "start": 15, "copy": 8, "bring": 10, "practice": 30, "final": 25,
+                      "mount": 3}  # fmt: skip
+        self.fails: Dict[str, str] = {}
+
+    def start(self, name: str, *args: str) -> None:
+        assert not self.running, f"{name} while {self.running} runs"
+        self.running, self.until = name, self.server.world.now + self.takes[name]
+        self.jobs.append(name)
+        if name == "start":
+            assert gate.is_open()
+            if name not in self.fails:
+                self.server.up = True  # the first container is there at once
+        if name in ("practice", "bring"):
+            assert not self.server.up, "the settings change under a running service"
+
+    def finished(self) -> Optional[Done]:
+        if not self.running or self.server.world.now < self.until:
+            return None
+        name, self.running = self.running, ""
+        if name in self.fails:
+            return Done(name, False, self.fails[name])
+        if name in ("stop", "final"):
+            self.server.up = False
+        if name in ("copy", "final"):
+            term = self.server.watch.term
+            self.server.copies += 1
+            copy = f"index-{term:06d}-{self.server.copies:06d}"
+            assert self.server.world.nas.files is not None
+            self.server.world.nas.files[copy] = b"x"
+            self.server.local.save("copy.json", {"name": copy})
+        if name in ("practice", "bring"):
+            self.server.local.save("copy.json", {"name": self.server.watch.newest})
+        return Done(name, True, "")
+
+    def kill(self) -> None:
+        self.running = ""
+
+    def tell(self, title: str, text: str) -> None:
+        self.told.append(title)
+
+
+class Server:
+    def __init__(self, world: World, name: str, folder: Path) -> None:
+        self.world, self.name = world, name
+        self.run = folder / "run"
+        self.local = Local(Home(folder / "arr"))
+        self.local.make()
+        self.member = Member(id=(name[-1] * 8), name=name, key=KEY)
+        self.box = FakeBox(world, world.nas)
+        self.up = False
+        """The services run."""
+        self.copies = 0
+        self.on = False
+        self.asleep_until = 0.0
+        self.said: List[str] = []
+        self.work = FakeWork(self)
+        self.watch: Watch = None  # type: ignore[assignment]
+
+    def boot(self) -> None:
+        """Power on: nothing is in /run, Docker starts nothing by itself."""
+        self.here()
+        gate.close_gate()
+        self.world.store.pop(str(self.run / pairwatch.RUN_FILE), None)
+        self.up = False
+        self.on = True
+        self.restart_watcher()
+
+    def restart_watcher(self) -> None:
+        self.here()
+        self.work = FakeWork(self)
+        self.watch = Watch(
+            self.member, self.local, self.box, self.work,  # type: ignore[arg-type]
+            clock=lambda: self.world.now, say=self.said.append,
+        )  # fmt: skip
+
+    def crash(self) -> None:
+        self.on = self.up = False
+
+    def here(self) -> None:
+        self.world.patch.setenv("ARR_PAIR_RUN", str(self.run))
+
+    def tick(self) -> None:
+        if self.on and self.world.now >= self.asleep_until:
+            self.here()
+            self.watch.tick()
+
+    @property
+    def role(self) -> str:
+        return self.watch.role
+
+
+class World:
+    def __init__(self, folder: Path, patch: pytest.MonkeyPatch) -> None:
+        self.now = 1000.0
+        self.patch = patch
+        self.nas = Nas()
+        patch.setattr(pair, "clock", lambda: self.now)
+        self.store: Dict[str, Dict[str, Any]] = {}
+        """The small files of both servers. (In memory: hours pass here in a second.)"""
+        patch.setattr(pair, "load_json", lambda file: self.store.get(str(file), {}))
+        patch.setattr(pair, "save_json", self.save)
+        patch.setattr(Local, "save", lambda local, name, data: self.save(local.folder / name, data))
+        self.one = Server(self, "nas1", folder / "one")
+        self.two = Server(self, "nas2", folder / "two")
+        self.servers = [self.one, self.two]
+        self.both: List[float] = []
+
+    def save(self, file: Path, data: Dict[str, Any]) -> None:
+        self.store[str(file)] = json.loads(json.dumps(data))
+
+    def start(self) -> World:
+        """As ``arr pair setup`` and ``join`` leave them: the first one has the lead."""
+        assert self.nas.files is not None
+        self.nas.files[pair.claim_file(1)] = b""
+        self.nas.files[LEASE] = SEAL.sign(
+            LEASE, {"term": 1, "server": self.one.member.id, "name": "nas1", "state": HELD,
+                    "to": "", "beat": 0},
+        )  # fmt: skip
+        self.one.local.save("lead.json", {"term": 1})
+        self.one.boot()
+        self.two.boot()
+        self.until(lambda: self.one.watch.phase == "running", 120)
+        self.run(400)
+        assert (self.one.role, self.two.role) == (ACTIVE, STANDBY)
+        assert self.one.up and not self.two.up
+        return self
+
+    def run(self, seconds: float) -> None:
+        end = self.now + seconds
+        while self.now < end:
+            self.now += 2
+            for server in self.servers:
+                server.tick()
+            if self.one.up and self.two.up:
+                self.both.append(self.now)
+
+    def until(self, what: Callable[[], bool], most: float) -> float:
+        start = self.now
+        while not what():
+            assert self.now - start < most, "that took too long"
+            self.run(2)
+        return self.now - start
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    return World(tmp_path, monkeypatch).start()
+
+
+def test_quiet_days(world: World) -> None:
+    one, two = world.one, world.two
+    world.run(4 * 3600)
+    assert one.up and not two.up
+    assert one.work.jobs.count("copy") in range(46, 51)
+    assert two.work.jobs.count("practice") in range(4, 7)  # every hour, not every copy
+    assert not one.work.told and not two.work.told
+    status = pair.load_status()
+    assert status["role"] == STANDBY and status["holder"] == "nas1"
+    assert status["peer"]["role"] == ACTIVE and status["peer"]["fresh"]
+
+
+def test_the_active_server_dies(world: World) -> None:
+    one, two = world.one, world.two
+    one.crash()
+    took = world.until(lambda: two.up, 400)
+    assert PATIENCE - 40 <= took <= PATIENCE + 60
+    world.run(60)
+    assert two.work.jobs[-3:] == ["bring", "start", "copy"]
+    assert two.work.told == ["nas2 hat übernommen"]
+    assert world.nas.lease()["term"] == 3
+    one.boot()  # and it comes back: it does not get in the way, and stays ready
+    world.run(600)
+    assert two.up and not one.up
+    assert one.role == STANDBY and "practice" in one.work.jobs
+    two.crash()
+    world.until(lambda: one.up, 400)
+    assert not world.both
+
+
+def test_nobody_is_told_twice_that_the_other_is_away(world: World) -> None:
+    world.two.crash()
+    world.run(3600)
+    assert world.one.up and world.one.work.told == ["nas2 meldet sich nicht"]
+    world.two.boot()
+    world.run(120)
+    assert world.one.work.told[-1] == "nas2 ist wieder da"
+
+
+def test_a_quick_reboot_changes_nothing(world: World) -> None:
+    world.one.crash()
+    world.run(100)
+    world.one.boot()
+    world.run(120)
+    assert world.one.up and not world.two.up and not world.both
+    assert "bring" not in world.one.work.jobs  # its own settings are the newest
+
+
+def test_the_watcher_starts_again_without_a_break(world: World) -> None:
+    one = world.one
+    one.here()
+    one.restart_watcher()
+    world.run(60)
+    assert one.up and one.role == ACTIVE and "stop" not in one.work.jobs
+    assert world.nas.lease()["term"] == 2
+
+
+def test_a_watcher_that_was_away_too_long_stops_first(world: World) -> None:
+    one = world.one
+    one.on = False  # killed, and the containers go on
+    world.run(LIMIT + 10)
+    one.on = True
+    one.restart_watcher()
+    assert one.work.jobs == ["stop"]
+    world.run(200)
+    assert one.up and not world.both
+
+
+def test_the_nas_is_gone_for_both(world: World) -> None:
+    one, two = world.one, world.two
+    one.box.reachable = two.box.reachable = False
+    took = world.until(lambda: not one.up, 200)
+    assert took <= LIMIT + 60
+    world.run(3600)
+    assert not one.up and not two.up
+    assert one.role == OFF and "NAS" in one.watch.trouble
+    one.box.reachable = two.box.reachable = True
+    world.until(lambda: one.up, 60)  # the one that had them goes on
+    world.run(600)
+    assert one.up and not two.up and not world.both
+    assert one.work.told == ["Dienste auf nas1 angehalten", "Dienste auf nas1 laufen wieder"]
+
+
+def test_only_the_active_server_loses_the_nas(world: World) -> None:
+    one, two = world.one, world.two
+    one.box.reachable = False
+    world.until(lambda: two.up, 400)
+    assert not one.up
+    one.box.reachable = True
+    world.run(600)
+    assert two.up and not one.up and not world.both
+    assert one.role == STANDBY
+
+
+def test_the_nas_is_not_mounted_after_a_reboot(world: World) -> None:
+    """An empty media folder is no reason to think that the other server is silent."""
+    files, world.nas.files = world.nas.files, None
+    world.run(1000)
+    assert not world.one.up and not world.two.up
+    world.nas.files = files
+    world.until(lambda: world.one.up, 60)
+    world.run(300)
+    assert not world.both
+
+
+def test_a_marker_that_was_deleted(world: World) -> None:
+    assert world.nas.files is not None
+    del world.nas.files[LEASE]
+    world.run(600)
+    assert world.one.up and not world.two.up
+    assert world.nas.lease()["server"] == world.one.member.id
+    world.nas.files[LEASE] = b"rubbish"
+    world.run(600)
+    assert world.one.up and not world.two.up
+
+
+def test_somebody_without_the_key_cannot_take_over(world: World) -> None:
+    assert world.nas.files is not None
+    other = Seal(b"x" * 32)
+    record = {"term": 99, "server": "f" * 8, "name": "x", "state": HELD, "to": "", "beat": 1}
+    world.nas.files[LEASE] = other.sign(LEASE, record)
+    world.nas.files[WISH] = other.sign(WISH, {"to": world.two.member.id, "term": 2})
+    world.run(300)
+    assert world.one.up and world.nas.lease()["term"] == 2
+
+
+def wish(world: World, to: Server, term: int = 0) -> None:
+    assert world.nas.files is not None
+    term = term or world.nas.lease()["term"]
+    world.nas.files[WISH] = SEAL.sign(WISH, {"to": to.member.id, "term": term})
+
+
+def test_changing_over_by_command(world: World) -> None:
+    one, two = world.one, world.two
+    wish(world, two)
+    took = world.until(lambda: two.up, 200)
+    assert took < 120
+    assert one.work.jobs[-1] == "final" and not world.both
+    world.run(400)
+    assert two.work.jobs.count("bring") == 1
+    assert one.role == STANDBY and "practice" in one.work.jobs
+    assert world.nas.files is not None and WISH not in world.nas.files
+    wish(world, one)
+    world.until(lambda: one.up, 200)
+    assert not world.both
+
+
+def test_an_old_wish_counts_for_nothing(world: World) -> None:
+    wish(world, world.two, 7)
+    world.run(100)
+    assert world.one.up and world.nas.files is not None and WISH not in world.nas.files
+
+
+def test_a_change_without_the_other_server(world: World) -> None:
+    world.two.crash()
+    world.run(200)
+    wish(world, world.two)
+    world.run(150)
+    assert world.one.up and "meldet sich nicht" in world.one.said[-1]
+
+
+def test_a_change_right_after_joining(world: World) -> None:
+    """The active server has not seen a sign of life of the new one yet. The wish waits for it."""
+    world.two.crash()
+    world.run(400)
+    world.one.here()
+    world.one.restart_watcher()
+    world.two.boot()
+    wish(world, world.two)
+    world.until(lambda: world.two.up, 200)
+    assert not world.both
+
+
+def test_a_change_whose_last_copy_fails(world: World) -> None:
+    world.one.work.fails["final"] = "Platz"
+    wish(world, world.two)
+    world.run(300)
+    assert world.one.up and not world.two.up and not world.both
+
+
+def test_the_other_server_dies_right_after_the_change(world: World) -> None:
+    one, two = world.one, world.two
+    wish(world, two)
+    world.until(lambda: one.role == STANDBY, 200)
+    two.crash()
+    world.until(lambda: one.up, PATIENCE + 60)
+    assert not world.both
+
+
+def test_a_takeover_that_does_not_work_gives_back(world: World) -> None:
+    one, two = world.one, world.two
+    two.work.fails["bring"] = "keine Kopie"
+    one.crash()
+    world.run(PATIENCE + 200)
+    assert not two.up and two.role == STANDBY
+    assert two.work.told == ["nas2 kann nicht übernehmen"]
+    one.boot()
+    world.until(lambda: one.up, 120)
+    assert not world.both
+
+
+def test_services_that_do_not_start_are_tried_again(world: World) -> None:
+    one, two = world.one, world.two
+    two.work.fails["start"] = "Port 80 ist belegt"
+    one.crash()
+    world.run(PATIENCE + 300)
+    assert two.role == ACTIVE and two.watch.problem == "Port 80 ist belegt"
+    assert two.work.told == ["nas2 kann nicht übernehmen"]
+    del two.work.fails["start"]
+    world.until(lambda: two.up, 60)
+    world.run(60)
+    assert two.watch.problem == ""
+
+
+def test_the_server_is_shut_down(world: World) -> None:
+    one = world.one
+    one.here()
+    one.watch.leave()
+    assert not gate.is_open() and one.work.running == "stop"
+
+
+def test_stopping_is_tried_until_it_works(world: World) -> None:
+    one = world.one
+    one.work.fails["stop"] = "Docker antwortet nicht"
+    one.box.reachable = False
+    world.until(lambda: one.watch.problem == "Docker antwortet nicht", 200)
+    one.box.reachable = True
+    world.run(20)
+    assert one.up and one.role == OFF  # back in time, but first everything has to be off
+    assert not gate.is_open()
+    del one.work.fails["stop"]
+    world.until(lambda: one.role == ACTIVE, 60)
+    assert one.work.jobs[-2:] == ["stop", "start"]
+
+
+def test_a_server_that_was_frozen(world: World) -> None:
+    """The host of a virtual machine stops it for ten minutes. Its containers go on where they
+    were, there is no way around that. The watcher must see at once that it is too late."""
+    one, two = world.one, world.two
+    one.asleep_until = world.now + 600
+    one.up = False  # frozen: nothing of it runs
+    world.until(lambda: two.up, 400)
+    world.now = max(world.now, one.asleep_until)
+    one.up = True
+    world.until(lambda: not one.up, 60)
+    assert one.role == STANDBY and two.up
+
+
+def test_a_frozen_server_nobody_noticed(world: World) -> None:
+    """Too long without a signature: it stops before it signs again. The other server could be
+    taking over in this very moment."""
+    world.two.crash()
+    world.one.asleep_until = world.now + LIMIT + 60
+    world.run(LIMIT + 62)
+    assert world.one.work.running == "stop" and world.one.role == OFF
+    world.run(60)
+    assert world.one.up
+
+
+def test_nothing_starts_without_the_gate(world: World) -> None:
+    for server in world.servers:
+        server.here()
+        assert gate.is_open() == server.up
+
+
+@pytest.mark.parametrize("seed", range(25))
+def test_whatever_happens_never_both(world: World, seed: int) -> None:
+    """Hours of bad luck: power cuts, a NAS that comes and goes, wishes. Then quiet, and exactly one
+    server has to run the services."""
+    chance = random.Random(seed)
+    for _ in range(40):
+        server = chance.choice(world.servers)
+        what = chance.random()
+        if what < 0.3 and server.on:
+            server.crash()
+        elif what < 0.6 and not server.on:
+            server.boot()
+        elif what < 0.8:
+            server.box.reachable = not server.box.reachable
+        elif what < 0.9:
+            wish(world, server)
+        elif server.on:
+            server.restart_watcher()
+        world.run(chance.choice([4, 20, 60, 100, 200, 400]))
+    assert not world.both
+    for server in world.servers:
+        server.box.reachable = True
+        if not server.on:
+            server.boot()
+    world.run(3 * pairwatch.SILENT)
+    assert [server.up for server in world.servers].count(True) == 1
+    assert sorted(server.role for server in world.servers) == [ACTIVE, STANDBY]
+    assert not world.both
+
+
+def test_the_status_is_only_believed_while_it_is_new(world: World) -> None:
+    world.two.here()
+    assert pair.load_status()["name"] == "nas2"
+    world.now += 100
+    assert pair.load_status() == {}

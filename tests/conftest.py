@@ -31,6 +31,8 @@ def isolated_home_pointer(
     """Tests must never read or write the real /etc/arr/home or $ARR_HOME."""
     monkeypatch.setenv("ARR_HOME_FILE", str(tmp_path_factory.mktemp("pointer") / "home"))
     monkeypatch.delenv("ARR_HOME", raising=False)
+    # Nor what a pair of servers keeps in /run.
+    monkeypatch.setenv("ARR_PAIR_RUN", str(tmp_path_factory.mktemp("run")))
 
 
 @pytest.fixture

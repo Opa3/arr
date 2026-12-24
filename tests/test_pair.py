@@ -1,0 +1,992 @@
+"""``arr pair`` with two servers in two folders and a third folder as the NAS. Docker and systemd
+are played, everything between them is real: the files, the copies, the marker on the NAS."""
+
+# ruff: noqa: F811  (the fixtures of test_cli.py are imported and asked for by name)
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Set
+
+import pytest
+
+from arrcli import envfile, gate, notify, pair, paircli, pairjobs, pairservice, safeupdate, updater
+from arrcli.cli import main
+from arrcli.config import Home
+from arrcli.context import Context
+from arrcli.docker import Docker
+from arrcli.pair import LEASE, WISH, Box, Local, Member, Seal
+from arrcli.pairwatch import ACTIVE, BRINGING, OFF, RUNNING, STANDBY, Done
+from arrcli.ui import Console, UserError
+from test_cli import Calls, calls  # noqa: F401  (a fixture)
+
+pytestmark = pytest.mark.skipif(not Seal.available(), reason="openssl is not installed")
+
+RADARR = "lscr.io/linuxserver/radarr:latest"
+
+
+class Server:
+    """One of the two: its folder of arr, its ``/run``, its docker."""
+
+    def __init__(self, lab: Lab, name: str) -> None:
+        self.lab, self.name, self.host = lab, name, name
+        self.path = lab.folder / name / "arr"
+        self.states: Dict[str, str] = {}
+        """Its containers: running or exited."""
+        self.images = {RADARR: "radarr@sha256:1"}
+        self.brought: List[str] = []
+        self.devices: List[Any] = []
+        self.systemd = lab.folder / name / "systemd"
+
+    def here(self) -> Server:
+        """From now on this is the server where everything happens."""
+        patch = self.lab.patch
+        patch.setenv("ARR_PAIR_RUN", str(self.lab.folder / self.name / "run"))
+        patch.setenv("ARR_SYSTEMD_DIR", str(self.systemd))
+        patch.setattr("arrcli.paircli.platform.node", lambda: self.host)
+        self.lab.now = self
+        return self
+
+    def arr(self, *args: str) -> int:
+        self.here()
+        return main(["--home", str(self.path), "-y", *args])
+
+    def job(self, name: str, *args: str) -> str:
+        """What the watcher starts. Returns the notes."""
+        self.here()
+        if name == "start":
+            gate.open_gate()
+        elif name in ("stop", "final"):
+            gate.close_gate()
+        home = Home(self.path)
+        return " ".join(pairjobs.run(Context(home, Console(True), Docker(home)), name, list(args)))
+
+    @property
+    def local(self) -> Local:
+        return Local(Home(self.path))
+
+    @property
+    def member(self) -> Member:
+        return self.local.member()
+
+    @property
+    def env(self) -> Dict[str, str]:
+        return envfile.read(self.path / ".env")
+
+    @property
+    def running(self) -> Set[str]:
+        return {name for name, state in self.states.items() if state == "running"}
+
+    def config(self, name: str) -> Path:
+        file = self.path / "config" / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        return file
+
+    def status(self, **values: Any) -> None:
+        """What its watcher says about it."""
+        self.here()
+        member = self.member
+        copy = self.local.load("copy.json")
+        pair.save_status({
+            "at": pair.clock(), "name": member.name, "id": member.id, "term": 1, "role": STANDBY,
+            "phase": "", "job": "", "why": "", "trouble": "", "problem": "", "newest": "",
+            "quiet": 0, "holder": "", "copy": copy, "peer": {}, **values,
+        })  # fmt: skip
+
+    def seen(self, **values: Any) -> Dict[str, Any]:
+        """This one as the other server sees it."""
+        return {"id": self.member.id, "name": self.member.name, "role": STANDBY, "phase": "",
+                "problem": "", "arr": paircli.__version__, "age": 3, "fresh": True,
+                **values}  # fmt: skip
+
+
+class Lab:
+    def __init__(self, folder: Path, patch: pytest.MonkeyPatch) -> None:
+        self.folder, self.patch = folder, patch
+        self.media = folder / "media"
+        self.media.mkdir()
+        self.one, self.two = Server(self, "nas1"), Server(self, "nas2")
+        self.now = self.one
+        self.watchers: List[str] = []
+        self.mounts("nfs4", "nas:/media")
+
+    def mounts(self, kind: str = "", source: str = "") -> None:
+        """What the servers have mounted: ``/run``, and the media if there is a ``kind``."""
+        lines = ["1 0 8:1 / / rw - ext4 /dev/sda1 rw", f"2 1 0:2 / {self.folder} rw - tmpfs run rw"]
+        if kind:
+            lines.append(f"3 2 0:3 / {self.media} rw - {kind} {source} rw")
+        (self.folder / "mountinfo").write_text("\n".join(lines) + "\n")
+
+    @property
+    def shared(self) -> Path:
+        return self.media / gate.FOLDER
+
+    def lease(self) -> Dict[str, Any]:
+        found = self.one.member.seal.read(LEASE, (self.shared / LEASE).read_bytes())
+        assert found
+        return found
+
+    def change_over(self, old: Server, new: Server) -> str:
+        """What the watchers do for ``arr pair switch``."""
+        old.job("final")
+        new.job("bring")
+        term = new.local.load("lead.json").get("term", 1) + 1
+        for server in (old, new):
+            server.local.save("lead.json", {"term": term})
+        return new.job("start", "taken")
+
+    def fail_over(self, old: Server, new: Server) -> str:
+        """The old one is gone without a word."""
+        old.here()
+        gate.close_gate()  # after a crash there is nothing left in /run
+        old.states = dict.fromkeys(old.states, "exited")
+        new.job("bring")
+        new.local.save("lead.json", {"term": new.local.load("lead.json").get("term", 1) + 1})
+        return new.job("start", "taken")
+
+
+@pytest.fixture
+def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
+    lab = Lab(tmp_path, monkeypatch)
+    for name, value in (
+        ("ARR_MOUNTINFO", tmp_path / "mountinfo"), ("ARR_FSTAB", tmp_path / "fstab"),
+        ("ARR_NAS_DIR", tmp_path / "etc"), ("TMPDIR", tmp_path),
+    ):  # fmt: skip
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.setattr("arrcli.paircli.os.geteuid", lambda: 0)
+    # The folders of a test belong to whoever runs it, so that one has to be the user on the NAS.
+    monkeypatch.setattr(Box, "of", classmethod(lambda cls, media, _: cls(media / gate.FOLDER)))
+    monkeypatch.setattr("arrcli.paircli.time.sleep", lambda _s: None)
+    monkeypatch.setattr("arrcli.backupcli._addresses", lambda docker: [f"{lab.now.name}.example"])
+    monkeypatch.setattr("arrcli.commands._ports_in_use", lambda ports: [])
+
+    def switch_on(home: Home) -> None:
+        lab.watchers.append(f"{lab.now.name} on")
+        pairservice.unit_file().parent.mkdir(exist_ok=True)
+        pairservice.unit_file().write_text(pairservice.unit_text(home))
+        active = gate.is_open()
+        lab.now.status(role=ACTIVE if active else STANDBY, phase=RUNNING if active else "",
+                       holder="" if active else "nas1")  # fmt: skip
+
+    def switch_off() -> None:
+        lab.watchers.append(f"{lab.now.name} off")
+        pairservice.unit_file().unlink(missing_ok=True)
+
+    monkeypatch.setattr(pairservice, "available", lambda: True)
+    monkeypatch.setattr(pairservice, "switch_on", switch_on)
+    monkeypatch.setattr(pairservice, "switch_off", switch_off)
+
+    def compose(self: Docker, *args: str, capture: bool = False, check: bool = True) -> str:
+        calls.compose.append(args)
+        named = [a for a in args[1:] if not a.startswith("-")]
+        if args[0] in Docker.STARTING:
+            gate.require_open(self.home.path)
+            if gate.paired(self.home.path):
+                assert self._write_override()
+            lab.now.states.update(dict.fromkeys(named or self.home.load_state().services(),
+                                                "running"))  # fmt: skip
+        elif args[0] == "stop":
+            lab.now.states.update(dict.fromkeys(named or lab.now.states, "exited"))
+        elif args[0] == "down":
+            lab.now.states.clear()
+        return ""
+
+    def halt(self: Docker, seconds: int = 20) -> None:
+        lab.now.states = dict.fromkeys(lab.now.states, "exited")
+
+    def bring_image(self: Docker, name: str, address: str) -> None:
+        lab.now.images[name] = address
+        lab.now.brought.append(address)
+
+    for name, fake in (
+        ("compose", compose), ("halt", halt), ("bring_image", bring_image),
+        ("ps_text", lambda _: "".join(f"{n}|{s}||{n}\n" for n, s in lab.now.states.items())),
+        ("running", lambda _: sorted(lab.now.running)),
+        ("running_services", lambda _: sorted(lab.now.running)),
+        ("project_containers", lambda _, running=False: []),
+        ("images", lambda _: dict(lab.now.images)),
+        ("digest_of", lambda _, name: lab.now.images.get(name)),
+        ("devices", lambda _: lab.now.devices),
+        ("container_state", lambda _, name: (lab.now.states.get(name, "missing"), "")),
+    ):  # fmt: skip
+        monkeypatch.setattr(Docker, name, fake)
+    return lab
+
+
+@pytest.fixture
+def installed(lab: Lab) -> Lab:
+    """nas1 has everything, alone."""
+    lab.patch.setenv("ARR_NEWT_SECRET", "secret-of-nas1")
+    assert lab.one.arr(
+        "install", "--packages", "movies,newt", "--media-dir", str(lab.media), "--no-start",
+        "--puid", "1000", "--pgid", "1000", "--tz", "Europe/Berlin", "--newt-id", "site-of-nas1",
+        "--newt-endpoint", "https://pangolin.example.com",
+    ) == 0  # fmt: skip
+    lab.one.states = dict.fromkeys(Home(lab.one.path).load_state().services(), "running")
+    lab.one.config("radarr/config.xml").write_text("<ApiKey>one</ApiKey>")
+    return lab
+
+
+@pytest.fixture
+def first(installed: Lab) -> Lab:
+    """nas1 is one of a pair since a moment ago."""
+    assert installed.one.arr("pair", "setup") == 0
+    installed.one.job("start")
+    installed.one.job("copy")
+    return installed
+
+
+def join(lab: Lab, *args: str, code: str = "", puid: int = 1000) -> int:
+    lab.patch.setenv("ARR_PAIR_CODE", code or lab.one.member.key)
+    return lab.two.arr("pair", "join", "--puid", str(puid), "--pgid", "1000",
+                       "--media-dir", str(lab.media), *args)  # fmt: skip
+
+
+@pytest.fixture
+def both(first: Lab) -> Lab:
+    first.patch.setenv("ARR_NEWT_SECRET", "secret-of-nas2")
+    assert join(first, "--newt-id", "site-of-nas2") == 0
+    return first
+
+
+Capture = pytest.CaptureFixture
+
+
+# --- the first server ----------------------------------------------------------------------------
+
+
+def test_setup(installed: Lab, capsys: Capture[str]) -> None:
+    one = installed.one
+    capsys.readouterr()
+    assert one.arr("pair", "setup") == 0
+    out = capsys.readouterr().out
+    member = one.member
+    assert member.name == "nas1" and member.owner == [1000, 1000]
+    assert member.own["NEWT_ID"] == "site-of-nas1" and member.own["MEDIA_ROOT"]
+    assert stat.S_IMODE(one.local.member_file.stat().st_mode) == 0o600
+    assert stat.S_IMODE(one.local.folder.stat().st_mode) == 0o700
+    lease = installed.lease()
+    assert (lease["term"], lease["server"], lease["state"]) == (1, member.id, "held")
+    assert gate.is_open() and installed.watchers == ["nas1 on"]
+    assert member.key in out and "--puid 1000 --pgid 1000" in out
+    assert "secret-of-nas1" not in out
+
+
+def test_the_services_get_the_gate(first: Lab) -> None:
+    text = (first.one.path / gate.OVERRIDE).read_text()
+    assert text.count("create_host_path: false") == len(first.one.states) > 2
+    assert f'source: "{gate.gate()}"' in text
+
+
+def test_setup_needs_the_media_on_a_third_device(installed: Lab, capsys: Capture[str]) -> None:
+    installed.mounts()
+    assert installed.one.arr("pair", "setup") == 1
+    assert "arr nas setup" in capsys.readouterr().err
+    assert not gate.paired(installed.one.path)
+    installed.mounts("ceph", "10.0.0.1:/")  # arr does not know it as a network, the person does
+    assert installed.one.arr("pair", "setup", "--shared") == 0
+
+
+@pytest.mark.parametrize(
+    ("what", "value", "says"),
+    [
+        ("arrcli.paircli.os.geteuid", lambda: 1000, "sudo arr pair"),
+        ("arrcli.pairservice.available", lambda: False, "systemd"),
+        ("arrcli.pair.Seal.available", staticmethod(lambda: False), "openssl"),
+        ("arrcli.docker.Docker.problems", staticmethod(lambda: ["Docker fehlt."]), "Docker fehlt"),
+    ],
+    ids=["root", "systemd", "openssl", "docker"],
+)
+def test_setup_needs(
+    installed: Lab, capsys: Capture[str], what: str, value: Any, says: str
+) -> None:
+    installed.patch.setattr(what, value)
+    assert installed.one.arr("pair", "setup") == 1
+    assert says in capsys.readouterr().err
+    assert not gate.paired(installed.one.path) and not installed.shared.exists()
+
+
+def test_setup_needs_a_run_that_forgets(installed: Lab, capsys: Capture[str]) -> None:
+    """After a reboot nothing may be left of the gate."""
+    text = (installed.folder / "mountinfo").read_text().replace("tmpfs run", "ext4 /dev/sda2")
+    (installed.folder / "mountinfo").write_text(text)
+    assert installed.one.arr("pair", "setup") == 1
+    assert "tmpfs" in capsys.readouterr().err
+
+
+def test_setup_leaves_nothing_behind_if_the_watcher_does_not_start(installed: Lab) -> None:
+    def broken(home: Home) -> None:
+        raise UserError("systemd nimmt den Wächter nicht an")
+
+    installed.patch.setattr(pairservice, "switch_on", broken)
+    assert installed.one.arr("pair", "setup") == 1
+    assert not gate.paired(installed.one.path) and not gate.is_open()
+
+
+def test_setup_only_once(first: Lab, capsys: Capture[str]) -> None:
+    assert first.one.arr("pair", "setup") == 1
+    assert "gehört schon zu einem Paar" in capsys.readouterr().err
+
+
+def test_setup_asks_before_it_deletes_another_pair(installed: Lab, capsys: Capture[str]) -> None:
+    installed.shared.mkdir()
+    (installed.shared / "lease").write_text("of two other servers")
+    one = installed.one.here()
+    # Without -y and without a terminal the answer to a dangerous question is no.
+    installed.patch.setattr(Console, "confirm", lambda self, text, default=True: default)
+    assert main(["--home", str(one.path), "pair", "setup"]) == 1
+    assert "es ist nichts geändert" in capsys.readouterr().err
+    assert (installed.shared / "lease").read_text() == "of two other servers"
+
+
+def test_what_the_person_had_stopped_stays_off(installed: Lab) -> None:
+    installed.one.states["radarr"] = "exited"
+    assert installed.one.arr("pair", "setup") == 0
+    installed.one.job("start")
+    assert installed.one.states["radarr"] == "exited" and "prowlarr" in installed.one.running
+
+
+# --- the second one ------------------------------------------------------------------------------
+
+
+def test_join(both: Lab, capsys: Capture[str]) -> None:
+    one, two = both.one, both.two
+    assert two.config("radarr/config.xml").read_text() == "<ApiKey>one</ApiKey>"
+    assert Home(two.path).load_state().services() == Home(one.path).load_state().services()
+    assert two.env["CONFIG_ROOT"] == str(two.path / "config")
+    assert (two.env["NEWT_ID"], two.env["NEWT_SECRET"]) == ("site-of-nas2", "secret-of-nas2")
+    assert (one.env["NEWT_ID"], one.env["NEWT_SECRET"]) == ("site-of-nas1", "secret-of-nas1")
+    same = set(one.env) - {"CONFIG_ROOT", "NEWT_ID", "NEWT_SECRET"}
+    assert {k: two.env.get(k) for k in same} == {k: one.env[k] for k in same}
+    assert not two.states and not gate.is_open()  # nothing runs here
+    assert both.watchers == ["nas1 on", "nas2 on"]
+    assert two.member.id != one.member.id and two.member.key == one.member.key
+
+
+def test_join_with_the_wrong_code(first: Lab, capsys: Capture[str]) -> None:
+    code = first.one.member.key
+    assert join(first, code=code[:-1] + ("A" if code[-1] != "A" else "B")) == 1
+    assert "kein Kopplungscode" in capsys.readouterr().err
+    assert join(first, code=pair.code_of(b"x" * 32)) == 1
+    assert "gehört nicht zu dem Paar" in capsys.readouterr().err
+    assert not gate.paired(first.two.path)
+
+
+def test_join_without_a_pair_on_the_nas(first: Lab, capsys: Capture[str]) -> None:
+    os.rename(first.shared, first.media / "elsewhere")
+    assert join(first) == 1
+    assert "liegt kein Paar" in capsys.readouterr().err
+
+
+def test_join_with_other_ids(first: Lab, capsys: Capture[str]) -> None:
+    assert join(first, puid=1001) == 1
+    assert "--puid 1000 --pgid 1000" in capsys.readouterr().err
+
+
+def test_join_only_where_nothing_is(first: Lab, capsys: Capture[str]) -> None:
+    first.patch.setenv("ARR_PAIR_CODE", first.one.member.key)
+    pairservice.unit_file().unlink()
+    first.one.local.drop()
+    assert first.one.arr("pair", "join") == 1
+    assert "schon eingerichtet" in capsys.readouterr().err
+
+
+def test_join_can_be_done_again(first: Lab) -> None:
+    """The internet broke off while the images came."""
+
+    def broken(self: Docker, name: str, address: str) -> None:
+        raise KeyboardInterrupt
+
+    fine = Docker.bring_image
+    first.two.images = {}
+    first.patch.setattr(Docker, "bring_image", broken)
+    assert join(first) != 0
+    assert gate.paired(first.two.path) and "nas2 on" not in first.watchers
+    first.patch.setattr(Docker, "bring_image", fine)
+    assert join(first) == 0
+    assert first.two.images == first.one.images
+
+
+def test_two_servers_with_the_same_name(first: Lab, capsys: Capture[str]) -> None:
+    assert join(first, "--name", "nas1") == 1
+    assert "heißt schon der andere" in capsys.readouterr().err
+    first.two.host = "nas1.example.com"  # that both are called so is nobody's fault
+    assert join(first) == 0
+    assert first.two.member.name == "nas1-2"
+
+
+# --- newt, one site for each -------------------------------------------------------------------
+
+
+def test_newt_without_a_login_of_its_own_stays_off(first: Lab, capsys: Capture[str]) -> None:
+    first.patch.delenv("ARR_NEWT_SECRET")
+    assert join(first) == 0
+    assert "Ohne eigene Site startet Newt hier nicht" in capsys.readouterr().out
+    two = first.two
+    assert two.env["NEWT_ID"] == pairjobs.MISSING  # never the login of the other server
+    said = first.fail_over(first.one, two)
+    assert "eigene Site in Pangolin" in said
+    assert "newt" not in two.running and "radarr" in two.running
+
+
+def test_the_login_can_come_later(first: Lab) -> None:
+    first.patch.delenv("ARR_NEWT_SECRET")
+    assert join(first) == 0
+    two = first.two
+    assert two.arr("config", "set", "NEWT_ID", "site-of-nas2") == 0
+    first.patch.setattr("arrcli.commands._secret_value", lambda *_: "secret-of-nas2")
+    assert two.arr("config", "set", "NEWT_SECRET") == 0
+    first.fail_over(first.one, two)
+    assert two.env["NEWT_SECRET"] == "secret-of-nas2" and "newt" in two.running
+
+
+# --- copies, there and back --------------------------------------------------------------------
+
+
+def test_the_other_server_takes_over(both: Lab) -> None:
+    one, two = both.one, both.two
+    one.config("radarr/config.xml").write_text("<ApiKey>newer</ApiKey>")
+    one.job("copy")
+    assert both.fail_over(one, two) == ""
+    assert two.running == set(Home(two.path).load_state().services())
+    assert two.config("radarr/config.xml").read_text() == "<ApiKey>newer</ApiKey>"
+
+
+def test_and_back_again(both: Lab) -> None:
+    one, two = both.one, both.two
+    both.change_over(one, two)
+    assert not one.running
+    two.config("radarr/config.xml").write_text("<ApiKey>changed on nas2</ApiKey>")
+    both.change_over(two, one)
+    assert one.config("radarr/config.xml").read_text() == "<ApiKey>changed on nas2</ApiKey>"
+    assert one.env["NEWT_ID"] == "site-of-nas1" and not two.running
+    assert not list(one.local.folder.glob("before-*"))  # everything was in a copy
+
+
+def test_what_no_copy_had_is_kept(both: Lab) -> None:
+    """nas1 fails right after a change, and comes back when nas2 has the lead."""
+    one, two = both.one, both.two
+    one.config("radarr/config.xml").write_text("<ApiKey>not in a copy</ApiKey>")
+    both.fail_over(one, two)
+    two.job("copy")
+    one.job("stop")
+    one.job("practice")
+    assert one.config("radarr/config.xml").read_text() == "<ApiKey>one</ApiKey>"
+    kept = list(one.local.folder.glob("before-*"))
+    assert len(kept) == 1
+    file = kept[0] / "config/radarr/config.xml"
+    assert file.read_text() == "<ApiKey>not in a copy</ApiKey>"
+    one.job("practice")  # nothing new to keep, and that stays
+    assert file.exists()
+
+
+def test_a_copy_never_goes_over_running_services(both: Lab) -> None:
+    both.one.here()
+    with pytest.raises(UserError, match="Hier laufen die Dienste"):
+        both.one.job("bring")
+
+
+def test_a_broken_copy(both: Lab) -> None:
+    """Then the one before is better than none."""
+    one, two = both.one, both.two
+    one.config("radarr/config.xml").write_text("<ApiKey>newest</ApiKey>")
+    one.job("copy")
+    newest = sorted(both.shared.glob("index-*"))[-1]
+    newest.write_bytes(newest.read_bytes()[:-1] + b"?")
+    said = two.job("bring")
+    assert "beschädigt" in said
+    assert two.config("radarr/config.xml").read_text() == "<ApiKey>one</ApiKey>"
+
+
+def test_no_copy_at_all(both: Lab) -> None:
+    for file in both.shared.glob("index-*"):
+        file.unlink()
+    with pytest.raises(UserError, match="noch keine Kopie"):
+        both.two.job("bring")
+
+
+def test_no_copy_in_the_middle_of_an_update(both: Lab) -> None:
+    one = both.one.here()
+    with (
+        safeupdate.alone(Home(one.path), wait=False),
+        pytest.raises(UserError, match="läuft schon ein Update"),
+    ):
+        one.job("copy")
+    one.job("copy")
+    file = safeupdate.journal_file(Home(one.path))
+    file.write_text("{}")  # one that was cut off
+    with pytest.raises(UserError, match="arr updater run"):
+        one.job("copy")
+
+
+def test_an_update_that_was_cut_off_is_void_with_the_next_copy(both: Lab) -> None:
+    file = safeupdate.journal_file(Home(both.two.path))
+    file.parent.mkdir(exist_ok=True)
+    file.write_text("{}")
+    both.two.job("bring")
+    assert not file.exists()
+
+
+def test_the_update_button_comes_along(both: Lab) -> None:
+    one, two = both.one, both.two
+    asked: List[str] = []
+    both.patch.setattr(updater.Systemd, "available", staticmethod(lambda: True))
+    both.patch.setattr(updater.Systemd, "serves", lambda self, home: False)
+    both.patch.setattr(updater.Systemd, "switch_on", lambda self, home: asked.append("on") or "")
+    both.patch.setattr(updater.Systemd, "switch_off", lambda self: asked.append("off"))
+    home = Home(one.here().path)
+    state = home.load_state()
+    state.updater = True
+    home.save_state(state)
+    one.job("copy")
+    two.job("practice")
+    assert asked == ["on"]
+    state.updater = False
+    one.here()
+    home.save_state(state)
+    one.job("copy")
+    two.job("practice")
+    assert asked == ["on", "off"]
+
+
+def test_stopped_services_stay_off_after_a_takeover(both: Lab) -> None:
+    one, two = both.one, both.two
+    one.states["prowlarr"] = "exited"
+    one.job("copy")  # it may just be starting anew
+    one.job("copy")
+    both.fail_over(one, two)
+    assert "prowlarr" not in two.running and "radarr" in two.running
+
+
+def test_everything_off_is_no_wish(both: Lab) -> None:
+    """``arr backup`` stops all services for a while."""
+    one, two = both.one, both.two
+    one.states = dict.fromkeys(one.states, "exited")
+    one.job("copy")
+    one.job("copy")
+    both.fail_over(one, two)
+    assert "radarr" in two.running
+
+
+def test_downloads_after_the_last_copy(both: Lab, capsys: Capture[str]) -> None:
+    one, two = both.one, both.two
+    folder = both.media / "downloads/torrents/movies"
+    (folder / "Film.A").mkdir(parents=True)
+    hour = 3600
+    with both.patch.context() as later:
+        later.setattr("arrcli.paircopy.time.time", lambda: datetime.now().timestamp() + hour)
+        one.job("copy")
+    assert both.fail_over(one, two) == ""  # what came before the copy is known
+    with both.patch.context() as earlier:
+        earlier.setattr("arrcli.paircopy.time.time", lambda: datetime.now().timestamp() - hour)
+        two.job("copy")
+    for name in ("Film.B", "Film.C", "Film.D"):
+        (folder / name).mkdir()
+    said = both.fail_over(two, one)
+    assert "Film.A, Film.B, Film.C und 1 weitere" in said and "Manueller Import" in said
+    one.status(role=ACTIVE, phase=RUNNING)
+    capsys.readouterr()
+    one.arr("pair", "status")
+    assert "downloads/torrents/movies/Film.D" in capsys.readouterr().out
+
+
+# --- what a takeover would need -----------------------------------------------------------------
+
+
+def test_the_images_of_the_other_server(both: Lab) -> None:
+    one, two = both.one, both.two
+    assert two.brought == []  # the same already
+    one.images[RADARR] = "radarr@sha256:2"
+    one.job("copy")
+    two.job("practice")
+    assert two.brought == ["radarr@sha256:2"]
+    two.job("practice")
+    assert two.brought == ["radarr@sha256:2"]
+
+
+def test_an_update_right_before_the_takeover(both: Lab) -> None:
+    both.one.images[RADARR] = "radarr@sha256:2"
+    both.one.job("copy")
+    both.fail_over(both.one, both.two)  # without a practice in between
+    assert both.two.brought == ["radarr@sha256:2"]
+
+
+def test_an_image_that_was_built_on_the_other_server(both: Lab) -> None:
+    both.one.images["my-own:1"] = ""
+    both.one.job("copy")
+    assert "my-own:1 gibt es nur auf nas1" in both.two.job("practice")
+    both.two.images["my-own:1"] = ""
+    assert "my-own" not in both.two.job("practice")
+
+
+def test_what_would_be_in_the_way(both: Lab) -> None:
+    both.two.devices = [("jellyfin", "/dev/dri/not-here")]
+    both.patch.setattr("arrcli.commands._ports_in_use", lambda ports: [7878])
+    said = both.two.job("practice")
+    assert "Port 7878" in said and "jellyfin braucht /dev/dri/not-here" in said
+
+
+# --- what arr refuses ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["start"], ["restart", "radarr"], ["update"], ["update", "audioarr"], ["add", "series"],
+     ["config", "set", "TZ", "Europe/Paris"], ["updater", "on"], ["updater", "run"]],
+    ids=" ".join,
+)  # fmt: skip
+def test_not_on_the_server_that_waits(both: Lab, capsys: Capture[str], command: List[str]) -> None:
+    before = {f: f.read_bytes() for f in both.two.path.glob("*") if f.is_file()}
+    assert both.two.arr(*command) == 1
+    assert "gerade nicht dran" in capsys.readouterr().err
+    assert not both.two.states
+    assert {f: f.read_bytes() for f in both.two.path.glob("*") if f.is_file()} == before
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["destroy"], ["nas", "setup"], ["nas", "remove"], ["config", "set", "PUID", "1001"],
+     ["config", "set", "MEDIA_ROOT", "/srv/other"]],
+    ids=" ".join,
+)  # fmt: skip
+def test_not_on_either(both: Lab, capsys: Capture[str], command: List[str]) -> None:
+    for server in (both.one, both.two):
+        assert server.arr(*command) == 1
+        assert "arr pair leave" in capsys.readouterr().err
+
+
+def test_no_move_of_one_of_the_two(both: Lab, tmp_path: Path, capsys: Capture[str]) -> None:
+    assert both.one.arr("backup", str(tmp_path), "--move") == 1
+    assert "arr pair leave" in capsys.readouterr().err
+
+
+def test_a_backup_is_none_of_a_pair(both: Lab, tmp_path: Path) -> None:
+    """Unpacked elsewhere, it must not become a third server of this pair."""
+    import tarfile
+
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    assert both.one.arr("backup", str(folder)) == 0
+    with tarfile.open(next(folder.glob("*.tar.gz"))) as tar:
+        names = tar.getnames()
+    assert any(n.endswith("config.xml") for n in names)
+    assert not [n for n in names if gate.FOLDER in n or n.endswith(gate.OVERRIDE)]
+
+
+# --- how it is ------------------------------------------------------------------------------------
+
+
+def test_status_of_a_good_pair(both: Lab, capsys: Capture[str]) -> None:
+    one, two = both.one, both.two
+    one.status(role=ACTIVE, phase=RUNNING, peer=two.seen(made=time.time()))
+    capsys.readouterr()
+    assert one.arr("pair") == 0  # without a word: the status
+    out = capsys.readouterr().out
+    assert "nas1 (dieser)" in out and "aktiv, hier laufen die Dienste" in out
+    assert "bereit" in out and "Letzte Kopie vor" in out
+    two.status(holder="nas1", peer=one.seen(role=ACTIVE, phase=RUNNING))
+    assert two.arr("pair", "status") == 0
+    assert "Hier liegt schon die Kopie von" in capsys.readouterr().out
+
+
+def test_status_when_something_is_wrong(both: Lab, capsys: Capture[str]) -> None:
+    one, two = both.one, both.two
+    one.status(role=ACTIVE, phase=RUNNING, peer=two.seen(age=4000, fresh=False))
+    assert one.arr("pair", "status") == 1
+    assert "meldet sich nicht (zuletzt vor 67 min)" in capsys.readouterr().out
+    one.status(role=ACTIVE, phase=RUNNING, peer=two.seen(problem="Port 80 ist belegt."))
+    assert one.arr("pair", "status") == 1
+    assert "Port 80 ist belegt." in capsys.readouterr().out
+    two.status(trouble="Das NAS antwortet nicht.", peer=one.seen(role=ACTIVE))
+    assert two.arr("pair", "status") == 1
+    assert "wartet auf das NAS" in capsys.readouterr().out
+    pair.status_file().unlink()
+    assert two.arr("pair", "status") == 1
+    assert "Der Wächter läuft nicht" in capsys.readouterr().err
+
+
+def test_status_shows_the_last_messages(both: Lab, capsys: Capture[str]) -> None:
+    one = both.one.here()
+    jobs = pairservice.Jobs(Home(one.path))
+    for number in range(30):
+        jobs.tell(f"Nachricht {number}", "Text.")
+    one.status(role=ACTIVE, phase=RUNNING, peer=both.two.seen())
+    one.arr("pair", "status")
+    out = capsys.readouterr().out
+    assert "Nachricht 29. Text." in out.split("Zuletzt:")[1] and "Nachricht 26" not in \
+        out.split("Zuletzt:")[1]  # fmt: skip
+    assert len(pairservice.events(one.local)) == 20
+
+
+@pytest.mark.parametrize(
+    ("status", "line"),
+    [
+        ({}, "der Wächter läuft nicht"),
+        ({"role": ACTIVE, "phase": RUNNING, "copy": {}, "peer": {}}, "der zweite fehlt noch"),
+        ({"role": ACTIVE, "phase": RUNNING, "peer": {"name": "nas2", "age": 3, "fresh": True}},
+         "hier aktiv, nas2 bereit, noch keine Kopie"),
+        ({"role": ACTIVE, "phase": RUNNING, "peer": {"name": "nas2", "age": 900, "fresh": False}},
+         "nas2 meldet sich nicht"),
+        ({"role": ACTIVE, "phase": BRINGING, "name": "nas1"}, "nas1 übernimmt"),
+        ({"role": STANDBY, "holder": "nas2"}, "bereit, die Dienste laufen auf nas2"),
+        ({"role": OFF, "trouble": "Das NAS ist weg."}, "Das NAS ist weg."),
+    ],
+    ids=["nobody", "alone", "good", "silent", "busy", "waits", "trouble"],
+)  # fmt: skip
+def test_one_line_for_the_screen(status: Dict[str, Any], line: str) -> None:
+    assert line in paircli.one_line(status)
+
+
+def test_alone_there_is_only_an_explanation(installed: Lab, capsys: Capture[str]) -> None:
+    capsys.readouterr()
+    assert installed.one.arr("pair") == 0
+    assert "sudo arr pair setup" in capsys.readouterr().out
+
+
+# --- changing over by command -------------------------------------------------------------------
+
+
+@pytest.fixture
+def ready(both: Lab) -> Lab:
+    """Both watchers know each other."""
+    both.two.status(holder="nas1", peer=both.one.seen(role=ACTIVE, phase=RUNNING))
+    both.one.status(role=ACTIVE, phase=RUNNING, peer=both.two.seen())
+    return both
+
+
+@pytest.mark.parametrize("where", ["one", "two"])
+def test_switch(ready: Lab, where: str) -> None:
+    server: Server = getattr(ready, where)
+    asked: List[Any] = []
+
+    def follow(c: Console, done: Any) -> None:
+        raw = (ready.shared / WISH).read_bytes()
+        asked.append(server.member.seal.read(WISH, raw))
+        here = {"role": ACTIVE, "phase": RUNNING, "term": 2, "peer": {}}
+        gone = {"role": STANDBY, "phase": "", "term": 2, "peer": {"phase": RUNNING}}
+        assert done(here if where == "two" else gone)
+        assert not done(gone if where == "two" else here)
+
+    ready.patch.setattr(paircli, "_follow", follow)
+    assert server.arr("pair", "switch") == 0
+    assert asked == [{"to": ready.two.member.id, "term": 1}]
+
+
+def test_switch_only_if_the_other_one_is_there(ready: Lab, capsys: Capture[str]) -> None:
+    one, two = ready.one, ready.two
+    one.status(role=ACTIVE, phase=RUNNING, peer=two.seen(age=500, fresh=False))
+    assert one.arr("pair", "switch") == 1
+    assert "nas2 meldet sich nicht" in capsys.readouterr().err
+    one.status(role=ACTIVE, phase=RUNNING, trouble="Das NAS antwortet nicht.", peer=two.seen())
+    assert one.arr("pair", "switch") == 1
+    assert "Das NAS antwortet nicht" in capsys.readouterr().err
+    one.status(role=ACTIVE, phase=BRINGING, peer=two.seen())
+    assert one.arr("pair", "switch") == 1
+    assert "schon etwas im Gang" in capsys.readouterr().err
+    assert not (ready.shared / WISH).exists()
+
+
+def test_switch_does_not_wait_for_ever(ready: Lab, capsys: Capture[str]) -> None:
+    hour = iter(range(0, 1_000_000, 30))
+    ready.patch.setattr("arrcli.paircli.time.monotonic", lambda: float(next(hour)))
+    ready.one.here()
+    assert ready.one.arr("pair", "switch") == 1
+    assert "kam nicht zustande" in capsys.readouterr().err
+
+
+# --- no pair any more ---------------------------------------------------------------------------
+
+
+def test_leave_begins_on_the_server_that_waits(ready: Lab, capsys: Capture[str]) -> None:
+    one, two = ready.one, ready.two
+    assert one.arr("pair", "leave") == 1
+    assert "Erst auf nas2" in capsys.readouterr().err
+
+    assert two.arr("pair", "leave") == 0
+    assert not gate.paired(two.path) and not (two.path / gate.OVERRIDE).exists()
+    assert not two.states and len(list(ready.shared.glob("server-*"))) == 0
+    assert ready.watchers[-1] == "nas2 off"
+
+    one.status(role=ACTIVE, phase=RUNNING, peer={})
+    assert one.arr("pair", "leave") == 0
+    assert not gate.paired(one.path) and not (one.path / gate.OVERRIDE).exists()
+    assert not ready.shared.exists() and "radarr" in one.running
+    one.here()
+    assert not gate.gate().exists()
+    assert one.arr("start") == 0  # a server like any other
+
+
+def test_leave_when_the_nas_is_gone_for_good(both: Lab) -> None:
+    """And with it the marker: whoever is asked wants to go on alone."""
+    one = both.one
+    one.here()
+    pair.status_file().unlink()
+    os.rename(both.shared, both.media / "gone")
+    one.states["prowlarr"] = "exited"
+    assert one.arr("pair", "leave") == 0
+    assert "radarr" in one.running
+
+
+# --- messages ------------------------------------------------------------------------------------
+
+
+def test_a_message_to_ntfy() -> None:
+    request = notify._request("https://ntfy.example.com/topic", "nas2 übernimmt", "Älles gut")
+    assert request.full_url == "https://ntfy.example.com/topic?title=nas2+%C3%BCbernimmt"
+    assert request.data == "Älles gut".encode() and request.get_method() == "POST"
+
+
+def test_a_message_to_discord() -> None:
+    url = "https://discord.com/api/webhooks/1/token"
+    request = notify._request(url, "nas2 übernimmt", "@everyone " + "x" * 3000)
+    body = json.loads(request.data)  # type: ignore[arg-type]
+    assert request.full_url == url and len(body["content"]) < 2000
+    assert body["allowed_mentions"] == {"parse": []}
+    assert request.get_header("User-agent").startswith("DiscordBot (")
+    assert notify._request("https://notdiscord.com/a", "", "").data == b""
+
+
+def test_the_address_stays_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    url = "https://ntfy.example.com/secret-topic"
+
+    def refuse(request: urllib.request.Request, timeout: float) -> None:
+        raise urllib.error.HTTPError(request.full_url, 403, "no", None, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+    with pytest.raises(UserError) as error:
+        notify.send(url, "a", "b")
+    assert "403" in str(error.value) and "secret-topic" not in str(error.value)
+    for wrong in ("ntfy.sh/topic", "https://ntfy.sh", "https://ntfy.sh/", "file:///etc/passwd"):
+        with pytest.raises(UserError, match="ARR_NOTIFY_URL"):
+            notify.check(wrong)
+
+
+def test_the_message_is_a_job(both: Lab) -> None:
+    sent: List[Any] = []
+    both.patch.setattr(notify, "send", lambda *args: sent.append(args))
+    both.one.job("tell", "Titel", "Text")
+    assert sent == []  # nobody wants any
+    both.patch.setattr("arrcli.commands._secret_value", lambda *_: "https://ntfy.example.com/topic")
+    assert both.one.arr("config", "set", "ARR_NOTIFY_URL") == 0
+    both.one.job("tell", "Titel", "Text")
+    assert sent == [("https://ntfy.example.com/topic", "Titel", "Text")]
+
+
+# --- the watcher as a service --------------------------------------------------------------------
+
+
+def test_the_unit(tmp_path: Path) -> None:
+    text = pairservice.unit_text(Home(tmp_path / 'ein "Ordner" 100%'))
+    assert 'ein \\"Ordner\\" 100%%"' in text and text.count("[Service]") == 1
+    for line in ("Type=notify", "Restart=always", "StartLimitIntervalSec=0", "WatchdogSec=60"):
+        assert line in text.splitlines()
+    assert "docker.service" in text
+
+
+@pytest.fixture
+def hands(both: Lab, tmp_path: Path) -> pairservice.Jobs:
+    """``Jobs`` that starts a small program instead of arr."""
+    program = tmp_path / "program.py"
+    program.write_text(
+        "import json, os, sys, time\n"
+        "name = sys.argv[sys.argv.index('job') + 1]\n"
+        "run = os.environ['ARR_PAIR_RUN']\n"
+        "print('says', name, flush=True)\n"
+        "if name == 'bring': time.sleep(60)\n"
+        "if name == 'copy': sys.exit('so geht das nicht')\n"
+        "json.dump({'ok': name != 'final', 'text': 'fertig'}, open(run + '/job.json', 'w'))\n"
+        "sys.exit(name == 'final')\n"
+    )
+    both.patch.setattr(updater, "program", lambda: program)
+    both.one.here()
+    return pairservice.Jobs(Home(both.one.path))
+
+
+def ended(jobs: pairservice.Jobs) -> Done:
+    assert jobs._process
+    jobs._process.wait(30)
+    done = jobs.finished()
+    assert done
+    return done
+
+
+def test_a_job_is_a_process(hands: pairservice.Jobs, capsys: Capture[str]) -> None:
+    hands.start("stop")
+    assert hands.running == "stop"
+    assert ended(hands) == Done("stop", True, "fertig") and hands.running == ""
+    assert "  stop: says stop" in capsys.readouterr().out
+    hands.start("final")
+    assert ended(hands) == Done("final", False, "fertig")
+    hands.start("copy")  # it breaks off without an answer: then its last line says why
+    assert ended(hands) == Done("copy", False, "so geht das nicht")
+
+
+def test_a_job_can_be_ended(hands: pairservice.Jobs, monkeypatch: pytest.MonkeyPatch) -> None:
+    hands.start("bring")
+    hands.kill()
+    assert hands.running == "" and hands.finished() is None
+    monkeypatch.setitem(pairservice.LIMITS, "bring", 0)
+    hands.start("bring")
+    done = hands.finished()
+    assert done and not done.ok and "zu lange" in done.text and hands.running == ""
+
+
+class Stub:
+    """A ``Watch`` that breaks."""
+
+    role, trouble = ACTIVE, ""
+
+    def __init__(self, late: bool) -> None:
+        self.late, self.left = late, 0
+
+    def tick(self) -> None:
+        raise RuntimeError("a mistake")
+
+    def too_late(self) -> bool:
+        return self.late
+
+    def leave(self) -> None:
+        self.left += 1
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_a_mistake_in_the_watcher(late: bool, capsys: Capture[str]) -> None:
+    """It goes on, and it does not let the services run on for longer than it may."""
+    loop = object.__new__(pairservice.Loop)
+    loop.watch = Stub(late)  # type: ignore[assignment]
+    loop.round()
+    assert loop.watch.left == late  # type: ignore[attr-defined]
+    assert "a mistake" in capsys.readouterr().err
+
+
+def test_the_end_of_the_watcher(hands: pairservice.Jobs, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The services are stopped before it goes, and that is tried again."""
+    loop = object.__new__(pairservice.Loop)
+    loop.jobs = hands
+    results = iter([Done("stop", False, "Docker antwortet nicht"), None, Done("stop", True, "")])
+    started: List[str] = []
+    monkeypatch.setattr(hands, "finished", lambda: next(results))
+    monkeypatch.setattr(hands, "start", started.append)
+    loop.watch = Stub(False)  # type: ignore[assignment]
+    monkeypatch.setattr("arrcli.pairservice.time.sleep", lambda _s: None)
+    pair.save_status({"at": pair.clock()})
+    loop.leave()
+    assert started == ["stop"] and loop.watch.left == 1  # type: ignore[attr-defined]
+    assert pair.load_status() == {}
+
+
+def test_a_job_answers_the_watcher(both: Lab) -> None:
+    one = both.one.here()
+    assert one.arr("pair", "job", "copy") == 0
+    assert pair.load_json(gate.run_folder() / "job.json") == {"ok": True, "text": ""}
+    assert one.arr("pair", "job", "bring") == 1  # the services run here
+    answer = pair.load_json(gate.run_folder() / "job.json")
+    assert not answer["ok"] and "Hier laufen die Dienste" in answer["text"]
+    assert one.arr("pair", "job", "dance") == 1

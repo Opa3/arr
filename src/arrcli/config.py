@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
-from arrcli import envfile
+from arrcli import envfile, gate
 from arrcli.catalog import CADDY, DEFAULT_TUNNEL, GLUETUN, NEWT, SERVICES, Selection
 from arrcli.ui import UserError
 
@@ -50,12 +50,14 @@ ENV_SECTIONS = [
     ("Homarr: key that protects the logins it stores", ["HOMARR_SECRET_KEY"]),
     ("Watchtower: when it looks for new images (cron with seconds in front)", [
         "WATCHTOWER_SCHEDULE"]),
+    ("Messages of a pair of servers (arr pair): address of an ntfy topic or a Discord webhook", [
+        "ARR_NOTIFY_URL"]),
 ]  # fmt: skip
 
 # Values that must not appear on a command line or in output: the words below in a name, plus
 # a few names that hold a login without saying so.
 SECRET_WORDS = ("KEY", "PASSWORD", "SECRET", "TOKEN")
-SECRET_NAMES = {"OPENVPN_USER"}
+SECRET_NAMES = {"OPENVPN_USER", "ARR_NOTIFY_URL"}
 PUBLIC_NAMES = {"WIREGUARD_PUBLIC_KEY", "BESZEL_KEY"}
 """Names with KEY in them that are not secret: the public keys of a VPN server and of a Beszel
 hub."""
@@ -219,6 +221,13 @@ def config_folders(name: str, config_root: Path) -> List[Path]:
 class Home:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
+        self.bringing_in = False
+        """``arr pair`` writes here what the other server of the pair has. Nobody else may, while
+        that one runs the services (``gate.py``): the next copy would undo it."""
+
+    def _may_write(self) -> None:
+        if not self.bringing_in:
+            gate.require_open(self.path)
 
     @classmethod
     def locate(cls, override: str = "") -> Home:
@@ -325,6 +334,7 @@ class Home:
         return state_from(raw)
 
     def save_state(self, state: State) -> None:
+        self._may_write()
         self.path.mkdir(parents=True, exist_ok=True)
         self.state_file.write_text(json.dumps(asdict(state), indent=2) + "\n", encoding="utf-8")
 
@@ -334,8 +344,11 @@ class Home:
         return envfile.read(self.env_file)
 
     def save_env(self, values: Dict[str, str]) -> None:
-        self.path.mkdir(parents=True, exist_ok=True)
         before = envfile.read_raw(self.env_file)
+        old = self.env()
+        if {k for k in {*values, *old} if values.get(k) != old.get(k)} - set(gate.OWN):
+            self._may_write()
+        self.path.mkdir(parents=True, exist_ok=True)
         envfile.write(self.env_file, envfile.render(values, ENV_SECTIONS, before))
 
     # --- secrets arr created itself --------------------------------------------------------
@@ -347,4 +360,5 @@ class Home:
             return {}
 
     def save_secrets(self, data: Dict[str, Any]) -> None:
+        self._may_write()
         envfile.write(self.secrets_file, json.dumps(data, indent=2) + "\n")

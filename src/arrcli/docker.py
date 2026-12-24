@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -10,7 +11,7 @@ import subprocess
 from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Protocol, Tuple
 
-from arrcli import files, nas
+from arrcli import files, gate, nas
 from arrcli.catalog import NEWT, SERVICES
 from arrcli.compose import NETWORK, PROJECT
 from arrcli.config import Home, config_folders, owner_of
@@ -84,7 +85,25 @@ class Docker:
         cmd = self._base()
         if self.home.custom_file.exists():
             cmd += ["-f", str(self.home.custom_file)]
+        if gate.paired(self.home.path) and self._write_override():
+            cmd += ["-f", str(self.home.path / gate.OVERRIDE)]
         return cmd
+
+    def _write_override(self) -> bool:
+        """The file that puts every service behind the gate of a pair, the person's own ones too.
+        False if it is out of date and this user may not write it: they can look then, but not
+        start anything (``compose``)."""
+        file = self.home.path / gate.OVERRIDE
+        names = dict.fromkeys([*self.home.load_state().services(), *self.home.custom_services()])
+        text = gate.override(names)
+        with contextlib.suppress(OSError):
+            if file.read_text(encoding="utf-8") == text:
+                return True
+        try:
+            files.replace(file, text.encode("utf-8"))
+        except OSError:
+            return False
+        return True
 
     STARTING = ("up", "start", "restart", "create", "run")
     """The compose commands that make containers run: not while the NAS is missing."""
@@ -95,7 +114,10 @@ class Docker:
         """Run ``docker compose …``. With ``capture`` the output is returned, else it is shown
         (or, with a ``sink``, handed to it line by line)."""
         if args and args[0] in self.STARTING:
+            gate.require_open(self.home.path)
             nas.require_mounted(nas.System(), self.home.load_state().nas)
+            if gate.paired(self.home.path) and not self._write_override():
+                raise UserError("Bei zwei Servern darf das nur root: sudo arr …")
         if args and args[0] in self.CREATING:
             self._make_network()
             self._settle_owners(args[1:], capture)
@@ -243,6 +265,17 @@ class Docker:
                     found.append((kind, source))
         return found
 
+    def devices(self) -> List[Tuple[str, str]]:
+        """The devices of this server that services want: ``("jellyfin", "/dev/dri")``."""
+        found = []
+        for name, service in (self._config().get("services") or {}).items():
+            for device in service.get("devices") or []:
+                source = device.get("source", "") if isinstance(device, dict) else str(device)
+                path = source.split(":", 1)[0]
+                if path.startswith("/"):
+                    found.append((name, path))
+        return found
+
     def gateways(self) -> List[str]:
         """The addresses this server has in docker's networks (empty if docker does not say)."""
         try:
@@ -357,6 +390,60 @@ class Docker:
             key, _, value = str(item).partition("=")
             values[key] = value
         return values
+
+    def project_containers(self, running: bool = False) -> List[str]:
+        """The ids of the containers of arr, also when its files are broken."""
+        return self._read(
+            ["docker", "ps", "--quiet", *([] if running else ["--all"]),
+             "--filter", f"label=com.docker.compose.project={PROJECT}"]
+        ).split()  # fmt: skip
+
+    def halt(self, seconds: int = 20) -> None:
+        """Stop everything of arr, whatever its files say, and do not leave before it is so: what
+        does not stop in time is killed."""
+        for command in (["stop", "-t", str(seconds)], ["kill"]):
+            found = self.project_containers(running=True)
+            if not found:
+                return
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run(["docker", *command, *found], capture_output=True, check=False,
+                               timeout=seconds + 20)  # fmt: skip
+        left = self.project_containers(running=True)
+        if left:
+            raise UserError(f"{len(left)} Container lassen sich nicht anhalten.")
+
+    def images(self) -> Dict[str, str]:
+        """The images the containers of arr really run: ``name: name@sha256:…``. Empty text for one
+        that was built here, it has no such address."""
+        containers = self.project_containers()
+        if not containers:
+            return {}
+        form = "{{.Config.Image}} {{.Image}}"
+        out = self._read(["docker", "inspect", "--format", form, *containers])
+        used = dict(line.split() for line in out.splitlines() if len(line.split()) == 2)
+        return {name: self.digest_of(image) for name, image in used.items()}
+
+    def digest_of(self, image: str) -> Optional[str]:
+        """The address of exactly this image in a registry: ``""`` if it has none, ``None`` if there
+        is no such image here."""
+        result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        if result.returncode != 0:
+            return None
+        found = json.loads(result.stdout or "null") or []
+        return str(found[0]) if found else ""
+
+    def bring_image(self, name: str, address: str) -> None:
+        """The image ``name`` as another server has it: exactly the one behind ``address``."""
+        for command in (["pull", "--quiet", address or name], ["tag", address, name]):
+            if not address and command[0] == "tag":
+                return
+            done = subprocess.run(["docker", *command], capture_output=True, text=True, check=False)
+            if done.returncode != 0:
+                lines = (done.stderr or "").strip().splitlines()
+                raise UserError(f"Image {name}: {lines[-1] if lines else 'ging nicht'}")
 
     def exec(self, container: str, *command: str) -> str:
         result = subprocess.run(

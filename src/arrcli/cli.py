@@ -6,7 +6,18 @@ import argparse
 import sys
 from typing import List, Optional
 
-from arrcli import backupcli, custom, nascli, newtcli, proxy, proxycli, tui, updatercli, vpn
+from arrcli import (
+    backupcli,
+    custom,
+    nascli,
+    newtcli,
+    paircli,
+    proxy,
+    proxycli,
+    tui,
+    updatercli,
+    vpn,
+)
 from arrcli import commands as cmd
 from arrcli.catalog import all_settings
 from arrcli.config import Home
@@ -34,6 +45,8 @@ Beispiele:
                                       Domain und Reverse Proxy (Caddy, nur Newt, eigener unter IP)
   arr nas [setup|status|check|mount|remove]    ein NAS (NFS oder SMB) als Medienordner einbinden
   arr newt [status|allow|deny]        Pangolin: was Newt erreichen darf
+  arr pair [setup|join|status|switch|code|leave]
+                                      zwei Server: fällt einer aus, übernimmt der andere
   arr config [list|get|set|unset|apply]    Einstellungen und Geheimnisse (.env) verwalten
   arr custom [list|edit|example]      eigene Dienste in compose.custom.yaml
 Anleitung: docs/anleitung.md"""
@@ -336,6 +349,14 @@ def build_parser() -> argparse.ArgumentParser:
         default="status",
         help="status (Vorgabe) | on | off | run (das ruft systemd auf)",
     )
+
+    p = add(
+        "pair",
+        paircli.cmd_pair,
+        "zwei Server mit denselben Diensten, der zweite springt von selbst ein: setup, join, "
+        "status, switch, code, leave",
+    )
+    paircli.add_arguments(p)
 
     p = add("custom", custom.cmd_custom, "eigene Dienste in compose.custom.yaml")
     p.add_argument("action", choices=custom.ACTIONS, nargs="?", default="list",

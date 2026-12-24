@@ -1,0 +1,487 @@
+"""What the watcher of a pair has done, each in a process of its own (``arr pair job …``).
+
+The watcher (``pairwatch.py``) must sign its lead on time, whatever a slow disk, docker or the NAS
+do. So everything that takes time happens here, and the watcher can end it at any moment: each job
+can be cut off and done again.
+
+- ``stop``: no service runs any more.
+- ``start``: the services run.
+- ``copy``: the settings go to the NAS. ``final``: the same after everything was stopped.
+- ``bring``: the newest copy becomes the settings of this server.
+- ``practice``: the same long before it is needed, with the images. It also looks at what would
+  stop a takeover: a port in use, a device that this server does not have.
+- ``mount``: the NAS is not there after a reboot. Try again.
+- ``tell``: a message to the person.
+
+A job returns notes: what the person should know although it went well.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Optional
+
+from arrcli import (
+    backup,
+    backupcli,
+    gate,
+    install,
+    monitor,
+    nas,
+    nascli,
+    notify,
+    paircopy,
+    prepare,
+    safeupdate,
+    snapshot,
+    updater,
+)
+from arrcli import commands as cmd
+from arrcli.catalog import NEWT
+from arrcli.config import State, owner_of
+from arrcli.context import Context
+from arrcli.pair import Box, Local, Member
+from arrcli.paircopy import Index, Report, Shelf
+from arrcli.ui import UserError
+
+COPY_FILE = "copy.json"
+"""The newest copy this server made or brought in."""
+DIRTY_FILE = "dirty.json"
+"""The services ran here since the last copy that is known to be complete: what a copy of the other
+server replaces may exist nowhere else, so it is kept."""
+HALF_FILE = "bringing.json"
+"""A copy is just being brought in: ``.env`` may be the one of the other server."""
+RECENT_FILE = "recent.json"
+ASIDE = "before-"
+MISSING = "fehlt"
+TRIES = 3
+"""So many of the last copies are tried if one is broken."""
+
+DOWNLOADS = {
+    "qbittorrent": "downloads/torrents",
+    "sabnzbd": "downloads/usenet/complete",
+}
+
+
+@dataclass
+class Job:
+    ctx: Context
+    local: Local
+    member: Member
+    box: Box
+    notes: List[str] = field(default_factory=list)
+
+    @classmethod
+    def of(cls, ctx: Context) -> Job:
+        local = Local(ctx.home)
+        member = local.member()
+        return cls(ctx, local, member, box_of(member))
+
+    def note(self, text: str) -> None:
+        self.notes.append(text)
+        self.ctx.console.warn(text)
+
+
+def box_of(member: Member) -> Box:
+    puid, pgid = member.owner
+    return Box.of(Path(member.own["MEDIA_ROOT"]), (puid, pgid))
+
+
+@contextlib.contextmanager
+def _alone(job: Job) -> Iterator[None]:
+    """A job that was ended may hang on for a while (in the NAS). The next one waits for it."""
+    with open(job.local.folder / "lock", "w", encoding="ascii") as lock:
+        for _ in range(60):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                time.sleep(1)
+        else:
+            raise UserError("Die vorige Arbeit an den Kopien hängt noch.")
+        yield
+
+
+def _remember_own(job: Job) -> None:
+    """What the person changed in ``.env`` for this server alone (``arr config set NEWT_ID``)."""
+    if not job.ctx.home.env_file.exists() or (job.local.folder / HALF_FILE).exists():
+        return
+    env = job.ctx.home.env()
+    own = {key: env[key] for key in gate.OWN if env.get(key, MISSING) != MISSING}
+    owner = list(owner_of(env))
+    if (own, owner) != (job.member.own, job.member.owner) and own.get("MEDIA_ROOT"):
+        job.member.own, job.member.owner = own, owner
+        job.local.save_member(job.member)
+
+
+# --- docker ------------------------------------------------------------------------------------
+
+
+def _shims() -> bool:
+    """Is there a container on this server, whatever docker says? Each one has such a process."""
+    for file in Path("/proc").glob("[0-9]*/comm"):
+        with contextlib.suppress(OSError):
+            if file.read_text(encoding="utf-8").startswith("containerd-shim"):
+                return True
+    return False
+
+
+def _wake_docker() -> None:
+    """Docker waits for the NAS when the server starts (``arr nas``) and may have given up."""
+    if shutil.which("systemctl") and Path("/run/systemd/system").is_dir():
+        subprocess.run(["systemctl", "start", "docker"], capture_output=True, check=False,
+                       timeout=150)  # fmt: skip
+
+
+def _docker_answers(job: Job) -> bool:
+    try:
+        job.ctx.docker.project_containers()
+    except UserError:
+        return False
+    return True
+
+
+def stop(job: Job) -> None:
+    if _docker_answers(job):
+        job.ctx.docker.halt()
+    elif _shims():  # docker is gone, its containers are not: only docker can end them
+        _wake_docker()
+        job.ctx.docker.halt()
+
+
+def wanted(job: Job, state: State) -> List[str]:
+    """The services that are to run here: not the ones the person stopped, and Newt only with a
+    login of its own (with that of the other server, both would be the same site)."""
+    resting = set(Shelf(job.local).index().about.get("resting", []))
+    names = [n for n in [*state.services(), *job.ctx.home.custom_services()] if n not in resting]
+    if NEWT in names and not has_newt(job.member):
+        names.remove(NEWT)
+        job.note(
+            "Newt startet hier nicht: diesem Server fehlt die eigene Site in Pangolin. "
+            "Eintragen: `sudo arr config set NEWT_ID` und `sudo arr config set NEWT_SECRET`."
+        )
+    return names
+
+
+def has_newt(member: Member) -> bool:
+    return bool(member.own.get("NEWT_ID") and member.own.get("NEWT_SECRET"))
+
+
+def start(job: Job, taken: str = "") -> None:
+    _remember_own(job)
+    if not _docker_answers(job):
+        _wake_docker()
+    job.local.save(DIRTY_FILE, {"since": time.time()})
+    state = job.ctx.home.load_state()
+    names = wanted(job, state)
+    if not names:
+        return
+    if taken:  # an update since the last practice: the old image cannot read the new database
+        bring_images(job, Shelf(job.local).index())
+    job.ctx.docker.compose("up", "-d", "--remove-orphans", *names)
+    late = install.wait_for_containers(job.ctx, [n for n in names if n in state.services()])
+    if late:
+        job.note(f"Noch nicht gestartet: {', '.join(late)}.")
+    if taken:
+        _say_what_is_missing(job, state)
+
+
+def _say_what_is_missing(job: Job, state: State) -> None:
+    """After a takeover: what came in since the last copy. The programs here do not know it."""
+    index = Shelf(job.local).index()
+    found: List[str] = []
+    if not index.settled:
+        subs = [folder for name, folder in DOWNLOADS.items() if name in state.services()]
+        with contextlib.suppress(UserError):
+            found = job.box.recent(index.made - 60, subs) if subs else []
+    job.local.save(RECENT_FILE, {"at": time.time(), "made": index.made, "found": found[:50]})
+    if found:
+        names = [path.rsplit("/", 1)[-1] for path in found]
+        more = f" und {len(names) - 3} weitere" if len(names) > 3 else ""
+        job.note(
+            f"Seit der letzten Kopie ({when(index.made)}) kam dazu: {', '.join(names[:3])}{more}. "
+            "Was Radarr oder Sonarr davon nicht kennen, holt dort „Manueller Import“."
+        )
+
+
+def count(number: int, what: str) -> str:
+    """``1 Datei``, ``2 Dateien``"""
+    return f"{number} {what}{'' if number == 1 else 'en'}"
+
+
+def when(moment: float) -> str:
+    """A time of this server, with the day if it was not today."""
+    then = datetime.fromtimestamp(moment)
+    today = then.date() == datetime.now().date()
+    return then.strftime("%H:%M" if today else "%d.%m. %H:%M")
+
+
+# --- copies ------------------------------------------------------------------------------------
+
+
+def _places(job: Job) -> Dict[str, Path]:
+    config = job.member.own.get("CONFIG_ROOT") or str(job.ctx.home.path / "config")
+    return snapshot.tops(job.ctx.home.path, Path(config))
+
+
+def exited_ones(live: Dict[str, monitor.Live]) -> List[str]:
+    """What the person stopped. If everything is off, it is a backup or an update that did it."""
+    found = [name for name, one in live.items() if one.state == "exited"]
+    return found if len(found) < len(live) else []
+
+
+def _about(job: Job, state: State) -> Dict[str, Any]:
+    """What the other server has to know besides the files. (The services must still run.)"""
+    docker = job.ctx.docker
+    before = Shelf(job.local).index().about
+    live = monitor.parse_ps(docker.ps_text())
+    exited = exited_ones(live)
+    return {
+        "addresses": backupcli._addresses(docker),
+        "images": docker.images(),
+        "services": state.services(),
+        "exited": exited,
+        "resting": [name for name in exited if name in before.get("exited", [])],
+        "owner": job.member.owner,
+        "home": str(job.ctx.home.path),
+        "config": str(_places(job)[snapshot.CONFIG]),
+    }
+
+
+def copy(job: Job, settled: bool = False) -> None:
+    # Not in the middle of an update of AudioARR or Filmarr: its version and its settings change
+    # one after the other, and only both together are worth something.
+    with safeupdate.undisturbed(job.ctx.home):
+        _copy(job, settled)
+
+
+def _copy(job: Job, settled: bool) -> None:
+    _remember_own(job)
+    state = job.ctx.home.load_state()
+    about = _about(job, state)
+    if settled:
+        job.ctx.docker.halt()
+    term = int(job.local.load("lead.json").get("term", 0))
+    index = Index(server=job.member.name, settled=settled, about=about)
+    report = paircopy.write(_places(job), job.local, job.box, job.member.seal, term, index)
+    _keep(job, report)
+    if settled:
+        (job.local.folder / DIRTY_FILE).unlink(missing_ok=True)
+    else:
+        _look_at_services(job, state)
+
+
+def _look_at_services(job: Job, state: State) -> None:
+    live = monitor.parse_ps(job.ctx.docker.ps_text())
+    ill = [n for n in state.services() if n in live and live[n].state not in ("running", "exited")]
+    if ill:
+        job.note(f"Läuft nicht: {', '.join(ill)} (`arr logs {ill[0]}`).")
+
+
+def final(job: Job) -> None:
+    copy(job, settled=True)
+
+
+def _keep(job: Job, report: Report) -> None:
+    index = report.index
+    job.local.save(COPY_FILE, {
+        "name": index.name, "made": index.made, "server": index.server, "settled": index.settled,
+        "changed": report.changed, "sent": report.sent, "seconds": round(report.seconds, 1),
+        "at": time.time(),
+    })  # fmt: skip
+    for text in report.notes[:3]:
+        job.note(text)
+    if len(report.notes) > 3:
+        job.note(f"und noch {count(len(report.notes) - 3, 'Datei')}.")
+    job.ctx.console.ok(
+        f"Kopie von {when(index.made)}: {count(report.changed, 'Datei')}, "
+        f"{report.sent / 1e6:.1f} MB, {report.seconds:.1f} s."
+    )
+
+
+def bring(job: Job) -> Index:
+    if gate.is_open():
+        raise UserError("Hier laufen die Dienste: eine Kopie kommt nicht darüber.")
+    _remember_own(job)
+    names = paircopy.newest(job.box.exchange(list=True)["list"])
+    if not names:
+        raise UserError("Auf dem NAS liegt noch keine Kopie der Einstellungen.")
+    problem: Optional[UserError] = None
+    for name in names[:TRIES]:
+        try:
+            index = paircopy.load(job.box, job.member.seal, name)
+            _bring(job, index)
+            return index
+        except UserError as error:
+            problem = error
+            job.note(f"{name}: {error}")
+    assert problem
+    raise problem
+
+
+def _bring(job: Job, index: Index) -> None:
+    dirty = job.local.load(DIRTY_FILE)
+    aside = None
+    if dirty:
+        dirty.setdefault("aside", ASIDE + time.strftime("%Y-%m-%d-%H%M%S"))
+        job.local.save(DIRTY_FILE, dirty)  # if this run is cut off, the next one goes on in there
+        aside = job.local.folder / dirty["aside"]
+        aside.mkdir(mode=0o700, exist_ok=True)
+    job.local.save(HALF_FILE, {"name": index.name})
+    # An update that was cut off here: there is nothing left of it to put right.
+    safeupdate.journal_file(job.ctx.home).unlink(missing_ok=True)
+    report = paircopy.bring_in(index, _places(job), job.local, job.box, job.member.seal, aside)
+    _adapt(job, index)
+    (job.local.folder / HALF_FILE).unlink()
+    if aside:
+        _only_the_newest(job, aside)
+        (job.local.folder / DIRTY_FILE).unlink()
+    _keep(job, report)
+
+
+def _only_the_newest(job: Job, aside: Path) -> None:
+    if not any(aside.iterdir()):
+        aside.rmdir()  # nothing was replaced: what was kept before is still the newest
+        return
+    for old in job.local.folder.glob(ASIDE + "*"):
+        if old != aside:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def _adapt(job: Job, index: Index) -> None:
+    """The files of arr again, with what is different on this server."""
+    ctx, home, member = job.ctx, job.ctx.home, job.member
+    state, env = home.load_state(), home.env()
+    state.nas = dict(member.nas)
+    for key in gate.OWN:
+        env.pop(key, None)
+    env.update(member.own)
+    env.setdefault("CONFIG_ROOT", str(home.path / "config"))
+    if NEWT in state.services() and not has_newt(member):
+        env.update(NEWT_ID=MISSING, NEWT_SECRET=MISSING)  # compose wants something there
+    here = backupcli._addresses(ctx.docker) if _docker_answers(job) else prepare.own_addresses()
+    old = [address for address in index.about.get("addresses", []) if address not in here]
+    if old and env.get("MOUSEHOLE_ALLOWED_HOSTS"):
+        env["MOUSEHOLE_ALLOWED_HOSTS"] = backup.exchange_addresses(
+            env["MOUSEHOLE_ALLOWED_HOSTS"], old, prepare.host_ip()
+        )
+    env = prepare.refresh_env(state, home, env)
+    home.bringing_in = True
+    try:
+        install.write_all(ctx, state, env)
+    finally:
+        home.bringing_in = False
+    install.ensure_folders(ctx, state, env)
+    install.check_compose(ctx)
+    _the_button(job, state)
+
+
+def _the_button(job: Job, state: State) -> None:
+    """The update button of AudioARR and Filmarr (``arr updater``): is it on, somebody has to
+    listen on this server, too."""
+    systemd = updater.Systemd()
+    if not state.updater:
+        systemd.switch_off()
+    elif systemd.available() and not systemd.serves(job.ctx.home):
+        problem = systemd.switch_on(job.ctx.home)
+        if problem:
+            job.note(f"Der Update-Knopf ist hier noch nicht bereit: {problem}")
+
+
+def practice(job: Job) -> None:
+    with safeupdate.alone(job.ctx.home, wait=True):  # an update from when this one had the lead
+        index = bring(job)
+    bring_images(job, index)
+    state = job.ctx.home.load_state()
+    if NEWT in state.services() and not has_newt(job.member):
+        job.note("Newt hat hier keine eigene Site und startet bei einer Übernahme nicht.")
+    look_at_server(job, state)
+
+
+def bring_images(job: Job, index: Index) -> None:
+    """The very images of the other server: with newer ones, a service could change its database so
+    that the other server cannot read it any more."""
+    docker = job.ctx.docker
+    for name, address in index.about.get("images", {}).items():
+        here = docker.digest_of(name)
+        if address and here == address:
+            continue
+        if not address and here is not None:
+            continue
+        if not address:
+            job.note(f"Das Image {name} gibt es nur auf {index.server}, es wurde dort gebaut.")
+            continue
+        job.ctx.console.say(f"Image {name} …")
+        try:
+            docker.bring_image(name, address)
+        except UserError as error:
+            job.note(str(error))
+
+
+def look_at_server(job: Job, state: State) -> None:
+    """What would stop the services from starting here."""
+    busy = cmd._ports_in_use(cmd._published_ports(state))
+    if busy:
+        job.note(
+            f"Auf diesem Server benutzt schon etwas anderes: Port {', '.join(map(str, busy))}. "
+            "Bei einer Übernahme startet der Dienst dann nicht."
+        )
+    for service, device in job.ctx.docker.devices():
+        if not Path(device).exists():
+            job.note(f"{service} braucht {device}, das gibt es auf diesem Server nicht.")
+
+
+# --- the NAS -----------------------------------------------------------------------------------
+
+
+def mount(job: Job) -> None:
+    """After a power cut the servers are often back before the NAS. Then its folder was not mounted
+    and docker, which waits for it, did not start."""
+    system = nascli.system_for()
+    where = job.member.nas.get("mount", "")
+    if where and not nas.is_mounted(system, where) and _in_fstab(system, job.member):
+        result = system.run(["mount", where], timeout=60)
+        if result.rc != 0:
+            raise UserError(f"{where} lässt sich nicht einbinden: {result.text}")
+        job.ctx.console.ok(f"{where} eingebunden.")
+    if (not where or nas.is_mounted(system, where)) and not _docker_answers(job):
+        _wake_docker()
+
+
+def _in_fstab(system: nas.System, member: Member) -> bool:
+    if member.nas.get("protocol") != nas.EXTERN:
+        return True
+    with contextlib.suppress(OSError):
+        text = system.fstab.read_text(encoding="utf-8")
+        return nas.other_entry_for(text, member.nas["mount"]) is not None
+    return False
+
+
+# --- running one -------------------------------------------------------------------------------
+
+JOBS: Dict[str, Callable[..., Any]] = {
+    "stop": stop, "start": start, "copy": copy, "final": final, "bring": bring,
+    "practice": practice, "mount": mount,
+}  # fmt: skip
+WAITING = ("copy", "final", "bring", "practice")
+"""They change what is known of the copies, so one waits for the other."""
+
+
+def run(ctx: Context, name: str, args: List[str]) -> List[str]:
+    """Do it and return the notes. ``UserError``: it did not work."""
+    if name == "tell":
+        url = ctx.home.env().get("ARR_NOTIFY_URL", "")
+        if url:
+            notify.send(url, *args)
+        return []
+    job = Job.of(ctx)
+    with _alone(job) if name in WAITING else contextlib.nullcontext():
+        JOBS[name](job, *args)
+    return job.notes

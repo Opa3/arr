@@ -17,7 +17,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import __version__, backup, install, nascli, prepare, proxy, safeupdate, updater
+from arrcli import (
+    __version__,
+    backup,
+    gate,
+    install,
+    nascli,
+    prepare,
+    proxy,
+    safeupdate,
+    updater,
+)
 from arrcli import commands as cmd
 from arrcli.backup import Backup, Exchange, Manifest
 from arrcli.catalog import NEWT, service_titles
@@ -141,6 +151,7 @@ def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
     file = target / f"arr-backup-{datetime.now():%Y-%m-%d-%H%M%S}.tar.gz"
     parts = backup.sources(home)
     if a.move:
+        gate.require_single(home.path, "ein Umzug")
         c.warn("Für den Umzug bleiben die Dienste auf diesem Server danach gestoppt.")
         if not c.confirm("Weiter?", default=True):
             c.say("Abgebrochen.")
@@ -281,6 +292,7 @@ def cmd_restore(ctx: Context, a: argparse.Namespace) -> int:
             "Ohne root gehören danach alle Dateien dem aktuellen Benutzer. Besser: sudo arr "
             "restore …"
         )
+    gate.require_open(target.home.path)
     if not c.confirm("So wiederherstellen?", default=not target.replaces):
         c.say("Abgebrochen.")
         return 1
