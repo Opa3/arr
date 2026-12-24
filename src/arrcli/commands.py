@@ -10,12 +10,9 @@ import re
 import shlex
 import shutil
 import socket
-import stat
 import subprocess
 import sys
-import tarfile
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -721,83 +718,6 @@ def cmd_destroy(ctx: Context, a: argparse.Namespace) -> int:
         ctx.docker.compose("down")
     c.ok("Entfernt. Neu starten: arr start")
     return 0
-
-
-# --- backup ----------------------------------------------------------------------------------
-
-_BACKUP_SKIP = ("config/jellyfin/cache", "config/jellyfin/transcodes", "config/jellyfin/log")
-OUTSIDE_CONFIG = "arr-config"
-"""Where the settings of the services are in the archive if ``CONFIG_ROOT`` is not below the folder
-of arr."""
-
-
-def _in_backup(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
-    """No caches, and no older backups (nor the one being written) kept in the folder of arr."""
-    name = info.name.rsplit("/", 1)[-1]
-    if name.startswith("arr-backup-") and name.endswith(".tar.gz"):
-        return None
-    if re.match(r"^arr/updater/[^/]+/backups$", info.name):  # copies made before an update
-        return None
-    return None if any(skip in info.name for skip in _BACKUP_SKIP) else info
-
-
-def _backup_sources(home: Home) -> List[Tuple[Path, str]]:
-    """What goes into a backup, with its name in the archive."""
-    sources = [(home.path, "arr")]
-    config = home.config_root
-    if home.path.resolve() not in [config.resolve(), *config.resolve().parents]:
-        if not config.is_dir():
-            raise UserError(
-                f"Den Ordner mit den Einstellungen der Dienste gibt es nicht: {config} "
-                "(CONFIG_ROOT in .env)."
-            )
-        sources.append((config, OUTSIDE_CONFIG))
-    return sources
-
-
-def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
-    c, home = ctx.console, ctx.home
-    _load(ctx)
-    target = Path(a.destination).resolve()
-    if not target.is_dir():
-        raise UserError(f"{target} ist kein Ordner.")
-    file = target / f"arr-backup-{datetime.now():%Y-%m-%d-%H%M%S}.tar.gz"
-    sources = _backup_sources(home)
-    # What ran before runs again afterwards, the person's own services too, and nothing else.
-    running = [] if a.hot else ctx.docker.running_services()
-    try:
-        if running:
-            c.say("Stoppe die Dienste, damit die Datenbanken ruhig sind …")
-            ctx.docker.compose("stop")
-        c.say(f"Sichere {' und '.join(str(path) for path, _ in sources)} nach {file} …")
-        private = _write_backup(file, sources)
-    finally:
-        if running:
-            ctx.docker.compose("start", *running)
-    c.ok(f"Fertig: {file}")
-    c.warn("Die Sicherung enthält Passwörter und Schlüssel (.env, Konfiguration). Gut verwahren.")
-    if not private:
-        c.warn(
-            f"In {target} gelten keine Dateirechte (eine SMB-Freigabe?): die Sicherung können dort "
-            "auch andere lesen. Besser an einen Ort legen, an den nur du kommst."
-        )
-    return 0
-
-
-def _write_backup(file: Path, sources: List[Tuple[Path, str]]) -> bool:
-    """Write the archive. False if others can read it: a share may ignore the rights of a file."""
-    fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # holds secrets
-    try:
-        with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as archive:
-            private = not stat.S_IMODE(os.fstat(raw.fileno()).st_mode) & 0o077
-            for path, name in sources:
-                archive.add(path, arcname=name, filter=_in_backup)
-    except BaseException as error:
-        file.unlink(missing_ok=True)  # half a backup is none
-        if isinstance(error, OSError):
-            raise UserError(f"Die Sicherung ging nicht: {error}") from None
-        raise
-    return private
 
 
 # --- vpn check ------------------------------------------------------------------------------

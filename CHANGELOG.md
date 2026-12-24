@@ -21,10 +21,28 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   eingerichtet hat, behält Konto und Bibliotheken; `arr connect --dry-run` zeigt vorher, was geschähe.
 - Mit AudioARR gibt es im Medienordner einen Ordner `ebooks`; `arr connect` trägt ihn in AudioARR ein.
   Eingeschaltet werden E-Books damit nicht.
+- **Auf einen neuen Server umziehen**: `sudo arr backup ORDNER --move` packt alles ein, `sudo arr restore
+  DATEI` stellt es auf dem neuen Server wieder her, mit Einstellungen, Zugängen, API-Keys und laufenden
+  Torrents. Ist dort noch kein `arr`: `get.sh … --restore DATEI` holt Docker, `arr` und die Sicherung in
+  einem Zug.
+  - `--move` lässt die Dienste auf dem alten Server gestoppt und nennt die Befehle für den neuen.
+  - Ein NAS, das `arr` einbindet, kommt mit (Adresse, Optionen und Zugangsdaten).
+  - Andere Ordner, ein anderer Benutzer oder ein anderes NAS: `--home`, `--media-dir`, `--config-dir`,
+    `--user`, `--nas`. `--dry-run` zeigt nur, was geschähe.
+  - Solange die Medien auf dem neuen Server fehlen, startet nichts: die Dienste hielten sonst alles für
+    gelöscht.
+  - Am Ende steht, was noch auf den alten Server zeigt (DNS, eigener Proxy, Adressen in den Einstellungen
+    der Dienste).
+- **Eine Sicherung zurückspielen** auf demselben Server geht mit demselben Befehl, auch wenn die
+  Installation kaputt ist. Der Stand von vorher bleibt daneben liegen; geht etwas schief, kommt er
+  zurück.
+- In der Oberfläche: Taste `b` (Sichern und Umzug).
 
 ### Geändert
 
 - `arr install` nennt am Ende nur noch, was wirklich von Hand bleibt.
+- `arr backup` fragt nach dem Ordner, wenn keiner angegeben ist, und sagt, was deine eigenen Dienste
+  außerhalb von `arr` ablegen und deshalb nicht in der Sicherung ist.
 
 ## [0.4.0] - 2026-12-23
 

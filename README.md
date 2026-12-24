@@ -65,9 +65,12 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 ## Befehle
 
 `tui` (auch: `arr` allein), `install`, `start`, `stop`, `restart`, `status`, `logs`, `pull`,
-`update`, `add`, `remove`, `config`, `connect`, `credentials`, `backup`, `urls`, `destroy`,
-`self-update`, dazu einige, die etwas verwalten:
+`update`, `add`, `remove`, `config`, `connect`, `credentials`, `backup`, `restore`, `urls`, `destroy`,
+`self-update`, dazu einige, die mehr können:
 
+- `arr backup ORDNER --move` und `arr restore DATEI`: auf einen neuen Server
+  [umziehen](docs/anleitung.md#auf-einen-neuen-server-umziehen), mit allen Einstellungen, Zugängen und
+  dem NAS
 - `arr vpn status | check | start | stop | restart | logs | config | set | add | remove | providers`:
   das VPN betreiben, die aktuelle Einstellung von gluetun sehen und wählen, welche Dienste durch das
   VPN laufen (`arr vpn add radarr`, `arr vpn set --services all`)
@@ -90,8 +93,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 
 - [Anleitung](docs/anleitung.md): installieren (auch mit den Medien auf einem NAS), Pakete, VPN und
   MyAnonamouse, Domain und Reverse Proxy, Einstellungen und
-  Geheimnisse, eigene Dienste, was nach der Installation von Hand bleibt, aktualisieren, sichern,
-  Fehlersuche
+  Geheimnisse, eigene Dienste, was nach der Installation von Hand bleibt, aktualisieren, sichern, auf einen
+  neuen Server umziehen, Fehlersuche
 - [Dienste verbinden](docs/verbinden.md): `arr connect` trägt die Dienste ineinander ein (Radarr,
   Sonarr, Prowlarr, Download-Clients, Bazarr, Seerr, FlareSolverr) und in AudioARR und Filmarr;
   dazu die Konten und Bibliotheken in Jellyfin, Audiobookshelf und Seerr;
@@ -104,9 +107,9 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 
 Automatisch getestet gegen Nachbauten der Apps und mit `docker compose config` für jede
 Paket-Kombination (Python 3.9 bis 3.13). Dazu einmal von Hand mit den echten Diensten in Docker
-durchgespielt: Installation, Verbindungen, VPN, Sicherung, Update. **Noch nicht probiert** sind ein echter
-Download bis in die Bibliothek, ein echter VPN-Anbieter, ein echtes NAS und ein echtes Zertifikat; die
-ganze Liste steht in [Entwicklung](docs/entwicklung.md). Nicht enthalten: Indexer in Prowlarr, die
-trägst du selbst ein.
+durchgespielt: Installation, Verbindungen, VPN, Sicherung, Umzug auf einen zweiten Server, Update.
+**Noch nicht probiert** sind ein echter Download bis in die Bibliothek, ein echter VPN-Anbieter, ein
+echtes NAS und ein echtes Zertifikat; die ganze Liste steht in [Entwicklung](docs/entwicklung.md).
+Nicht enthalten: Indexer in Prowlarr, die trägst du selbst ein.
 
 MIT-Lizenz, siehe [LICENSE](LICENSE).

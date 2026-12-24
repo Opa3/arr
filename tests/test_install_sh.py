@@ -289,3 +289,47 @@ def test_a_newer_python_next_to_an_old_python3_is_used(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     launcher = (tmp_path / "bin" / "arr").read_text()
     assert launcher.startswith("#!/bin/sh\nexec python3.11 ")
+
+
+# --- --restore: a backup of another server instead of `arr install` ------------------------------
+
+
+def fake_arr(tmp_path: Path) -> dict:
+    """install.sh in a folder where ``bin/arr`` only prints what it was asked to do."""
+    folder = tmp_path / "checkout"
+    (folder / "bin").mkdir(parents=True)
+    shutil.copy(SCRIPT, folder / "install.sh")
+    (folder / "bin" / "arr").write_text("import sys\nprint('arr', *sys.argv[1:], sep='|')\n")
+    return {
+        "args": ["bash", str(folder / "install.sh"), "--skip-docker"],
+        "env": {**os.environ, "ARR_BIN_DIR": str(tmp_path / "bin")},
+    }
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="without root install.sh calls sudo")
+def test_restore_takes_the_place_of_install(tmp_path: Path) -> None:
+    file = tmp_path / "my backup.tar.gz"
+    file.write_text("")
+    fake = fake_arr(tmp_path)
+    for option in (["--restore", str(file)], [f"--restore={file}"]):
+        result = subprocess.run(
+            [*fake["args"], *option, "-y", "--media-dir", "/srv/media"],
+            capture_output=True, text=True, check=False, env=fake["env"], stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[-1] == f"arr|restore|{file}|-y|--media-dir|/srv/media"
+    result = subprocess.run(
+        [*fake["args"], "--packages", "movies"],
+        capture_output=True, text=True, check=False, env=fake["env"], stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    assert result.stdout.splitlines()[-1] == "arr|install|--packages|movies"
+
+
+def test_restore_looks_for_the_file_before_it_does_anything(tmp_path: Path) -> None:
+    for option, text in (
+        (["--restore", str(tmp_path / "nope.tar.gz")], "nope.tar.gz gibt es nicht"),
+        (["--restore"], "--restore braucht die Datei"),
+    ):
+        result = run_script("--skip-docker", *option, bin_dir=tmp_path / "bin")
+        assert result.returncode == 1 and text in result.stderr
+    assert not (tmp_path / "bin").exists()

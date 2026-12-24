@@ -184,6 +184,18 @@ class State:
         return [n for n in installed if n in self.proxy_services and SERVICES[n].published_port]
 
 
+def state_from(raw: Dict[str, Any]) -> State:
+    """The content of ``arr.json``, brought up to date if an older arr wrote it."""
+    state = State(**{k: v for k, v in raw.items() if k in State.__dataclass_fields__})
+    if state.version < 2:  # an installation from before AudioARR and Filmarr were packages
+        wanted = {"audiobooks": "audioarr", "movies": "filmarr", "series": "filmarr"}
+        for package, app in wanted.items():
+            if package in state.packages and app not in state.packages:
+                state.packages.append(app)
+        state.version = STATE_VERSION
+    return state
+
+
 def owner_of(env: Dict[str, str]) -> Tuple[int, int]:
     """The user the services run as, from ``.env``."""
     for key in ("PUID", "PGID"):
@@ -310,15 +322,7 @@ class Home:
             return State()
         except json.JSONDecodeError as error:
             raise UserError(f"{self.state_file} ist kein gültiges JSON: {error}") from None
-        known = {k: v for k, v in raw.items() if k in State.__dataclass_fields__}
-        state = State(**known)
-        if state.version < 2:  # an installation from before AudioARR and Filmarr were packages
-            wanted = {"audiobooks": "audioarr", "movies": "filmarr", "series": "filmarr"}
-            for package, app in wanted.items():
-                if package in state.packages and app not in state.packages:
-                    state.packages.append(app)
-            state.version = STATE_VERSION
-        return state
+        return state_from(raw)
 
     def save_state(self, state: State) -> None:
         self.path.mkdir(parents=True, exist_ok=True)

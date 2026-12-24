@@ -15,7 +15,7 @@ import shutil
 import stat
 import subprocess
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Iterator, List, Optional, Tuple
 
 Owner = Tuple[int, int]
 """User and group."""
@@ -140,6 +140,42 @@ def hand_over(path: Path, owner: Owner) -> None:
                     if os.stat(name, dir_fd=here, follow_symlinks=False).st_uid == old:
                         os.chown(name, *owner, dir_fd=here, follow_symlinks=False)
         os.fchown(folder, *owner)
+    finally:
+        os.close(folder)
+
+
+Rights = Tuple[int, int, int]
+"""User, group and mode."""
+
+
+def take(path: Path) -> Optional[Rights]:
+    """Root makes a folder its own: nobody else can put something into it or take something out
+    until ``give_back``. Returns whose it was (``None`` without root)."""
+    if os.geteuid() != 0:
+        return None
+    with _root_folder(path) as folder:
+        info = os.fstat(folder)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            os.fchown(folder, 0, 0)
+            os.fchmod(folder, 0o755)
+        return info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)
+
+
+def give_back(path: Path, rights: Rights) -> None:
+    with _root_folder(path) as folder:
+        os.fchown(folder, rights[0], rights[1])
+        os.fchmod(folder, rights[2])
+
+
+@contextlib.contextmanager
+def _root_folder(path: Path) -> Iterator[int]:
+    way = open_folder(path)
+    try:
+        folder = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=way)
+    finally:
+        os.close(way)
+    try:
+        yield folder
     finally:
         os.close(folder)
 

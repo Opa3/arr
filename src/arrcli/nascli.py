@@ -16,7 +16,7 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from arrcli import install, nas, prepare
 from arrcli.config import State
@@ -253,6 +253,48 @@ def install_plan(ctx: Context, a: argparse.Namespace) -> Optional[Plan]:
     return ask_plan(ctx, system_for(), a, media or DEFAULT_MOUNT)
 
 
+# --- the same NAS on another server (arr backup, arr restore) -------------------------------------
+
+
+def for_backup(state: State) -> Tuple[Dict[str, object], str]:
+    """How the NAS is mounted here, for a server that is to do the same: what ``arr.json`` does not
+    say, and the login (empty without one, or if only root can read it)."""
+    if not state.nas or state.nas.get("protocol") == EXTERN:
+        return {}, ""
+    system = system_for()
+    line = nas.fstab_block_of(_read_fstab(system)) or ""
+    fields = line.split()
+    more = {
+        "options": nas.own_options(fields[3]) if len(fields) > 3 else "",
+        "docker_wait": system.dropin.exists(),
+        "login": system.credentials.exists(),
+    }
+    return more, _read_credentials(system) or ""
+
+
+def plan_from_backup(
+    ctx: Context, a: argparse.Namespace, share: Dict[str, str], more: Dict[str, object], login: str
+) -> Plan:
+    """The NAS of the old server for this one. The login comes with the backup; where it does not
+    (an older one), it is asked for like in ``arr nas setup``."""
+    if share.get("protocol") == EXTERN:
+        return Plan(EXTERN, mount=share.get("mount", ""))
+    known = nas.read_login(login)
+    if share.get("protocol") == SMB and not known and more.get("login", True):
+        c = ctx.console
+        if not getattr(a, "nas_user", None) and c.interactive:
+            a.nas_user = c.ask("Benutzer am NAS (Enter: als Gast, ohne Anmeldung)")
+        a.nas = share.get("source", "")
+        return ask_plan(ctx, system_for(), a, share.get("mount", ""))
+    address = nas.parse_address(share.get("source", ""))
+    return Plan(
+        address.protocol, address.host, address.path, nas.check_mount_path(share.get("mount", "")),
+        user=known.get("username", ""), password=known.get("password", ""),
+        domain=known.get("domain", ""), options=str(more.get("options") or ""),
+        docker_wait=bool(more.get("docker_wait", True)) and bool(system_for().which("systemctl")),
+    )  # fmt: skip
+
+
 # --- doing it ----------------------------------------------------------------------------------
 
 
@@ -294,9 +336,7 @@ def _write_credentials(system: System, plan: Plan) -> None:
     for value in (plan.user, plan.password, plan.domain):
         if "\n" in value or "\r" in value:
             raise UserError("Benutzer, Passwort und Domäne dürfen keinen Zeilenumbruch enthalten.")
-    text = f"username={plan.user}\npassword={plan.password}\n"
-    if plan.domain:
-        text += f"domain={plan.domain}\n"
+    text = nas.login_text(plan)
     system.etc.mkdir(parents=True, exist_ok=True)
     path = system.credentials
     handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # 0600 from byte one
@@ -510,7 +550,7 @@ def apply_for_install(
     if not report(ctx, nas.run_checks(system, plan.mount, config_root, puid, pgid)):
         raise UserError(
             "Das NAS ist eingebunden, aber so geht es noch nicht. Das Problem am NAS beheben und "
-            "`arr install` noch einmal starten (das Einbinden ist erledigt)."
+            "denselben Befehl noch einmal starten (das Einbinden ist erledigt)."
         )
     state.nas = plan.state_entry(_source_of(system, plan.mount))
 

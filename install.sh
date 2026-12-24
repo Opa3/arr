@@ -3,11 +3,12 @@
 #
 #   sudo ./install.sh                         ask what to install
 #   sudo ./install.sh --packages audiobooks,movies --media-dir /srv/media
+#   sudo ./install.sh --restore arr-backup-….tar.gz     move here from another server
 #   ./install.sh --dry-run                    only show what it would do to this host
 #
 # What it does: checks python3, git and curl, installs Docker (with the Compose plugin) if it is
-# missing, puts a small `arr` launcher into /usr/local/bin and runs `arr install` with everything
-# it does not know itself. Run it from a checkout of the repository: the launcher points there,
+# missing, puts a small `arr` launcher into /usr/local/bin and runs `arr install` (with --restore
+# `arr restore`) with everything it does not know itself. Run it from a checkout of the repository: the launcher points there,
 # and `arr self-update` is a `git pull` in it.
 #
 # Docker comes from the official script https://get.docker.com on Debian, Ubuntu, Raspberry Pi OS
@@ -27,6 +28,7 @@ ASSUME_YES=0
 RUN_INSTALL=1
 CHECK_DOCKER=1
 DRY_RUN=0
+RESTORE=""
 PYTHON_CMD="python3"
 ARR_ARGS=()
 
@@ -35,6 +37,8 @@ usage() {
 Aufruf: sudo ./install.sh [Optionen] [Optionen von `arr install`]
 
   -y, --yes        Fragen mit „ja“ beantworten (auch: Docker installieren) und nie nachfragen
+  --restore DATEI  eine Sicherung von `arr backup` wiederherstellen statt neu einzurichten
+                   (Umzug auf diesen Server, siehe `arr restore --help`)
   --no-install     nur den Befehl `arr` einrichten, `arr install` nicht starten
   --skip-docker    Docker nicht prüfen und nicht installieren
   --dry-run        nur zeigen, was install.sh auf diesem Rechner täte; nichts wird geändert
@@ -79,6 +83,12 @@ while [ "$#" -gt 0 ]; do
       ASSUME_YES=1
       ARR_ARGS+=("$1")
       ;;
+    --restore)
+      [ "$#" -ge 2 ] || die "--restore braucht die Datei: --restore arr-backup-….tar.gz"
+      RESTORE="$2"
+      shift
+      ;;
+    --restore=*) RESTORE="${1#*=}" ;;
     --no-install) RUN_INSTALL=0 ;;
     --skip-docker) CHECK_DOCKER=0 ;;
     --dry-run) DRY_RUN=1 ;;
@@ -86,6 +96,13 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+
+ARR_COMMAND=(install)
+if [ -n "$RESTORE" ]; then
+  # Said now, not after Docker has been installed.
+  [ -f "$RESTORE" ] || die "Die Sicherung $RESTORE gibt es nicht."
+  ARR_COMMAND=(restore "$RESTORE")
+fi
 
 # --- what kind of system this is ---------------------------------------------------------------
 #
@@ -389,14 +406,14 @@ fi
 write_launcher
 
 if [ "$RUN_INSTALL" -eq 0 ]; then
-  say "Weiter mit: sudo arr install"
+  say "Weiter mit: sudo arr install (oder mit einer Sicherung: sudo arr restore DATEI)"
   exit 0
 fi
 
 say ""
 if [ "$(id -u)" -eq 0 ] || [ -z "$SUDO" ]; then
-  exec "$BIN_DIR/arr" install ${ARR_ARGS[@]+"${ARR_ARGS[@]}"}
+  exec "$BIN_DIR/arr" "${ARR_COMMAND[@]}" ${ARR_ARGS[@]+"${ARR_ARGS[@]}"}
 fi
 # Not root: arr writes to /opt/arr and talks to Docker. sudo keeps SUDO_USER, so arr gives the
 # files to the person who ran this script.
-exec "$SUDO" -E "$BIN_DIR/arr" install ${ARR_ARGS[@]+"${ARR_ARGS[@]}"}
+exec "$SUDO" -E "$BIN_DIR/arr" "${ARR_COMMAND[@]}" ${ARR_ARGS[@]+"${ARR_ARGS[@]}"}

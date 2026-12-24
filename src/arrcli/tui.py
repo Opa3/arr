@@ -23,8 +23,8 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
+from arrcli import backupcli, install, monitor, nas, nascli, prepare, proxy, proxycli, vpn
 from arrcli import commands as cmd
-from arrcli import install, monitor, nas, nascli, prepare, proxy, proxycli, vpn
 from arrcli.catalog import DEFAULT_TUNNEL, PACKAGES, SERVICES, service_titles
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -294,7 +294,7 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
 HINTS = [
     ("↑↓", "wählen"), ("Enter", "Menü"), ("s", "Start"), ("x", "Stopp"), ("r", "Neustart"),
     ("l", "Logs"), ("v", "VPN"), ("c", "Verbindungen"), ("p", "Pakete und 4K"), ("n", "NAS"),
-    ("d", "Domain und Proxy"), ("a", "Alle"),
+    ("d", "Domain und Proxy"), ("b", "Sichern"), ("a", "Alle"),
     ("o", "Sortieren"), ("q", "Ende"),
 ]  # fmt: skip
 
@@ -703,6 +703,8 @@ class App:
             self.menu_nas()
         elif key == "d":
             self.menu_proxy()
+        elif key == "b":
+            self.menu_backup()
         elif self.selected:
             row = self.row()
             if key == "ENTER":
@@ -850,6 +852,28 @@ class App:
         if choice is None:
             return
         self.shell_out(lambda: proxycli.cmd_proxy(self.shell_ctx, proxycli.args(action=choice)))
+        self.reload()
+        self.monitor.refresh_soon()
+
+    def menu_backup(self) -> None:
+        """``arr backup`` and ``arr restore`` in the plain terminal: they ask where to and what to
+        do, and what they say in the end is to be copied."""
+        if self.job and not self.job.done:
+            self.say(f"Es läuft noch: {self.job.label}", "bad")
+            return
+        choice = self.choose(
+            "Sichern und Umzug",
+            [
+                ("backup", "Jetzt sichern"),
+                ("move", "Für den Umzug einpacken: danach bleibt hier alles gestoppt"),
+                ("restore", "Eine Sicherung zurückspielen"),
+            ],
+            "Einstellungen und Konfigurationen, ohne die Medien",
+        )
+        if choice is None:
+            return
+        run = backupcli.cmd_restore if choice == "restore" else backupcli.cmd_backup
+        self.shell_out(lambda: run(self.shell_ctx, backupcli.args(move=choice == "move")))
         self.reload()
         self.monitor.refresh_soon()
 

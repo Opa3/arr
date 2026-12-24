@@ -6,8 +6,8 @@ import argparse
 import sys
 from typing import List, Optional
 
+from arrcli import backupcli, custom, nascli, newtcli, proxy, proxycli, tui, updatercli, vpn
 from arrcli import commands as cmd
-from arrcli import custom, nascli, newtcli, proxy, proxycli, tui, updatercli, vpn
 from arrcli.catalog import all_settings
 from arrcli.config import Home
 from arrcli.context import Context
@@ -23,6 +23,9 @@ Beispiele:
   arr update                          neue Images laden und neu starten
   arr update audioarr                 nur AudioARR, mit Sicherung und Weg zurück
   arr updater on                      der Update-Knopf in AudioARR und Filmarr
+  arr backup /srv/backups             alles sichern, was arr und die Dienste eingestellt haben
+  arr backup /home/alex --move        umziehen: einpacken, danach bleibt hier alles gestoppt
+  arr restore arr-backup-….tar.gz     zurückspielen, hier oder auf dem neuen Server
   arr add series                      Serien dazunehmen
   arr connect [--list] [Dienst …] [--in Dienst]   Dienste verbinden (alle, ein Dienst, X in Y)
   arr connect --config-root /opt/yams/config     vorhandenes YAMS verbinden
@@ -164,9 +167,37 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--audioarr", metavar="VERSION", help="AudioARR auf diese Version stellen")
     p.add_argument("--filmarr", metavar="VERSION", help="Filmarr auf diese Version stellen")
 
-    p = add("backup", cmd.cmd_backup, "Einstellungen und Konfigurationen sichern")
-    p.add_argument("destination", metavar="ORDNER")
+    p = add("backup", backupcli.cmd_backup, "Einstellungen und Konfigurationen sichern")
+    p.add_argument("destination", nargs="?", metavar="ORDNER")
     p.add_argument("--hot", action="store_true", help="ohne die Dienste vorher zu stoppen")
+    p.add_argument(
+        "--move",
+        action="store_true",
+        help="für den Umzug: die Dienste danach gestoppt lassen und sagen, wie es auf dem neuen "
+        "Server weitergeht",
+    )
+    p = add(
+        "restore",
+        backupcli.cmd_restore,
+        "eine Sicherung zurückspielen, auch auf einem neuen Server",
+    )
+    p.add_argument(
+        "file", nargs="?", metavar="DATEI", help="die arr-backup-….tar.gz von arr backup"
+    )
+    p.add_argument("--dry-run", action="store_true", help="nur zeigen, was es täte")
+    p.add_argument("--no-start", action="store_true", help="nur auspacken, nichts starten")
+    p.add_argument(
+        "--media-dir",
+        metavar="ORDNER",
+        help="Medienordner auf diesem Server (Vorgabe: wie auf dem alten)",
+    )
+    p.add_argument(
+        "--config-dir",
+        metavar="ORDNER",
+        help="Ordner für die Einstellungen der Dienste (Vorgabe: wie auf dem alten)",
+    )
+    p.add_argument("--user", help="Benutzer, dem die Dateien gehören (Vorgabe: dieselbe ID)")
+    nascli.add_arguments(p)  # --nas …: another NAS than the one in the backup
 
     add("check-vpn", cmd.cmd_check_vpn, "wie `arr vpn check`")
     p = add("urls", cmd.cmd_urls, "die Adressen der Dienste zeigen")
