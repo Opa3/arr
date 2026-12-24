@@ -19,7 +19,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from arrcli import gate, pair, pairjobs, pairwatch, prepare, updater
+from arrcli import gate, pair, pairjobs, pairwatch, prepare, systemd
 from arrcli.config import Home
 from arrcli.pair import Local
 from arrcli.pairwatch import Done, Watch
@@ -55,7 +55,7 @@ class Jobs:
     def _launch(self, *args: str, output: Any) -> subprocess.Popen[bytes]:
         env = {name: value for name, value in os.environ.items() if name not in OURS}
         return subprocess.Popen(
-            [sys.executable, str(updater.program()), "--home", str(self.home.path), "--yes",
+            [sys.executable, str(systemd.program()), "--home", str(self.home.path), "--yes",
              "pair", "job", *args],
             stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=env,
             start_new_session=True,
@@ -201,12 +201,12 @@ def _say(text: str) -> None:
 
 
 def unit_file() -> Path:
-    return updater.Systemd().folder / UNIT
+    return systemd.Watch().folder / UNIT
 
 
 def unit_text(home: Home) -> str:
-    parts = (sys.executable, updater.program(), "--home", home.path)
-    command = " ".join(updater._quoted(part) for part in parts)
+    parts = (sys.executable, systemd.program(), "--home", home.path)
+    command = " ".join(systemd.quoted(part) for part in parts)
     return "\n".join([
         "# Written by arr (arr pair), removed by `arr pair leave`.",
         "[Unit]",
@@ -235,12 +235,12 @@ def unit_text(home: Home) -> str:
 
 
 def available() -> bool:
-    return updater.Systemd.available()
+    return systemd.Watch.available()
 
 
 def _systemctl(*args: str) -> str:
     """Empty, or what went wrong."""
-    done = updater.Systemd._systemctl(*args)
+    done = systemd.Watch._systemctl(*args)
     if done.returncode == 0:
         return ""
     return (done.stderr or "").strip() or f"systemctl {args[0]}: Code {done.returncode}"

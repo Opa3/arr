@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from arrcli import (
     __version__,
+    backrest,
     backupcli,
     gate,
     install,
@@ -36,6 +37,7 @@ from arrcli import (
     pair,
     paircopy,
     pairjobs,
+    systemd,
     updater,
 )
 from arrcli import commands as cmd
@@ -234,11 +236,8 @@ def _warn_about(ctx: Context, env: Dict[str, str]) -> None:
             f"Eigene Dienste haben Daten außerhalb von arr: {', '.join(outside)}. Die kommen "
             f"nicht mit. Unter {ctx.home.config_root} kämen sie mit."
         )
-    for path in updater.writable_by_others(ctx.home):
-        ctx.console.warn(
-            f"In {path} darf nicht nur root schreiben. Der Wächter läuft als root: wer dort etwas "
-            "ändert, bestimmt mit, was root tut."
-        )
+    for text in systemd.others_may_write(ctx.home):
+        ctx.console.warn(text)
 
 
 def _clear_the_nas(c: Console, box: pair.Box) -> None:
@@ -755,7 +754,8 @@ def _leave(ctx: Context, a: argparse.Namespace) -> int:
         c.say("Abgebrochen.")
         return 1
     service.switch_off()
-    updater.Systemd().switch_off()  # the button came with the settings
+    for listener in (updater.Systemd(), backrest.Systemd()):  # they came with the settings
+        listener.switch_off()
     with contextlib.suppress(BoxError):
         pairjobs.box_of(member).exchange(delete=[pair.server_file(member.id)])
     with contextlib.suppress(UserError):

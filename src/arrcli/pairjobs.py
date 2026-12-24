@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from arrcli import (
+    backrest,
     backup,
     backupcli,
     gate,
@@ -46,7 +47,7 @@ from arrcli import (
     updater,
 )
 from arrcli import commands as cmd
-from arrcli.catalog import GLUETUN, NEWT, SOCKET_PROXY
+from arrcli.catalog import BACKREST, GLUETUN, NEWT, SOCKET_PROXY
 from arrcli.config import State, owner_of
 from arrcli.context import Context
 from arrcli.pair import Box, Local, Member
@@ -298,13 +299,15 @@ def _about(job: Job, state: State) -> Dict[str, Any]:
         "owner": job.member.owner,
         "home": str(job.ctx.home.path),
         "config": str(_places(job)[snapshot.CONFIG]),
+        "backups": backrest.drive(job.ctx.home) if BACKREST in state.services() else "",
     }
 
 
 def copy(job: Job, settled: bool = False) -> None:
     # Not in the middle of an update of AudioARR or Filmarr: its version and its settings change
-    # one after the other, and only both together are worth something.
-    with safeupdate.undisturbed(job.ctx.home):
+    # one after the other, and only both together are worth something. Somebody waits for the last
+    # copy, and may hear at once that it does not go now.
+    with safeupdate.undisturbed(job.ctx.home, wait=not settled):
         _copy(job, settled)
 
 
@@ -431,19 +434,22 @@ def _adapt(job: Job, index: Index) -> None:
         home.bringing_in = False
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)
-    _the_button(job, state)
+    _listeners(job, state)
 
 
-def _the_button(job: Job, state: State) -> None:
-    """The update button of AudioARR and Filmarr (``arr updater``): is it on, somebody has to
-    listen on this server, too."""
-    systemd = updater.Systemd()
+def _listeners(job: Job, state: State) -> None:
+    """What containers ask arr for (``systemd.py``) needs somebody who listens on this server, too:
+    the update button of AudioARR and Filmarr, and Backrest. The one for Backrest came with its
+    folders."""
+    button = updater.Systemd()
     if not state.updater:
-        systemd.switch_off()
-    elif systemd.available() and not systemd.serves(job.ctx.home):
-        problem = systemd.switch_on(job.ctx.home)
+        button.switch_off()
+    elif button.available() and not button.serves(job.ctx.home):
+        problem = button.switch_on(job.ctx.home)
         if problem:
             job.note(f"Der Update-Knopf ist hier noch nicht bereit: {problem}")
+    if BACKREST not in state.services():
+        backrest.Systemd().switch_off()
 
 
 def practice(job: Job) -> None:
@@ -455,6 +461,7 @@ def practice(job: Job) -> None:
     if NEWT in state.services() and not has_newt(job.member):
         job.note("Newt hat hier keine eigene Site und startet bei einer Übernahme nicht.")
     look_at_server(job, state)
+    _look_at_backups(job, state, index)
 
 
 def bring_images(job: Job, index: Index) -> None:
@@ -507,6 +514,23 @@ def _look_at_networks(job: Job, state: State) -> None:
                     "einer Übernahme startet hier dann nichts. Andere wählen, auf dem Server mit "
                     f"den Diensten: `sudo arr config set {key} …`, dann `sudo arr config apply`."
                 )
+
+
+def _look_at_backups(job: Job, state: State, index: Index) -> None:
+    """Do the backups of Backrest go on here, or would they begin anew?"""
+    number, env = index.about.get("backups"), job.ctx.home.env()
+    if BACKREST not in state.services() or not number:
+        return
+    try:
+        there = backrest.is_here(env, number)
+    except OSError:  # a NAS that does not let root look
+        return
+    if not there:
+        job.note(
+            f"Backrest sichert nach {env['BACKUP_ROOT']}, und das ist hier ein anderer Ordner als "
+            f"auf {index.server}: nach einer Übernahme beginnen die Sicherungen hier von vorn. "
+            "Sie gehen weiter, wenn BACKUP_ROOT auf dem NAS liegt."
+        )
 
 
 # --- the NAS -----------------------------------------------------------------------------------

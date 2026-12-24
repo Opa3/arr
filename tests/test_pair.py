@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -17,7 +18,19 @@ from typing import Any, Dict, List, Set
 
 import pytest
 
-from arrcli import envfile, gate, notify, pair, paircli, pairjobs, pairservice, safeupdate, updater
+from arrcli import (
+    backrest,
+    envfile,
+    gate,
+    notify,
+    pair,
+    paircli,
+    pairjobs,
+    pairservice,
+    safeupdate,
+    systemd,
+    updater,
+)
 from arrcli.cli import main
 from arrcli.config import Home
 from arrcli.context import Context
@@ -546,12 +559,16 @@ def test_no_copy_at_all(both: Lab) -> None:
 
 def test_no_copy_in_the_middle_of_an_update(both: Lab) -> None:
     one = both.one.here()
-    with (
-        safeupdate.alone(Home(one.path), wait=False),
-        pytest.raises(UserError, match="läuft schon ein Update"),
-    ):
-        one.job("copy")
-    one.job("copy")
+    copy = threading.Thread(target=one.job, args=("copy",))
+    before = one.local.load("copy.json")["name"]
+    with safeupdate.alone(Home(one.path), wait=False):
+        with pytest.raises(UserError, match="läuft schon ein Update"):
+            one.job("final")  # somebody waits for it
+        copy.start()
+        copy.join(0.3)
+        assert copy.is_alive() and one.local.load("copy.json")["name"] == before
+    copy.join(20)
+    assert one.local.load("copy.json")["name"] > before
     file = safeupdate.journal_file(Home(one.path))
     file.write_text("{}")  # one that was cut off
     with pytest.raises(UserError, match="arr updater run"):
@@ -586,6 +603,53 @@ def test_the_update_button_comes_along(both: Lab) -> None:
     one.job("copy")
     two.job("practice")
     assert asked == ["on", "off"]
+
+
+def test_the_backups_go_on_where_the_services_run(both: Lab, tmp_path: Path) -> None:
+    one, two = both.one, both.two
+    home = Home(one.here().path)
+    state = home.load_state()
+    state.packages.append("backup")
+    home.save_state(state)
+    assert one.arr("config", "set", "BACKUP_ROOT", str(both.media / "backup")) == 0
+    assert one.arr("config", "apply") == 0
+    one.job("copy")
+    assert "Backrest" not in two.job("practice")
+    config = "config/backrest/config.json"
+    assert (two.path / config).read_bytes() == (one.path / config).read_bytes()
+    assert (two.path / "backrest/status/copy.sh").exists()  # what is not in the copy
+    marks = list((both.media / "backup").glob(".arr-disk-*"))
+    assert len(marks) == 2
+    for mark in marks:  # now as if the folder of one were on its own disk
+        if mark.name.endswith(backrest.drive(home)):
+            mark.rmdir()
+    said = two.job("practice")
+    assert "ein anderer Ordner als auf nas1" in said and "BACKUP_ROOT auf dem NAS" in said
+
+    units = [two.systemd / f"arr-backrest.{kind}" for kind in ("path", "service")]
+    for unit in units:
+        unit.parent.mkdir(exist_ok=True)
+        unit.write_text("")
+    one.here()
+    state.packages.remove("backup")
+    home.save_state(state)
+    one.job("copy")
+    assert two.job("practice") == ""
+    assert not any(unit.exists() for unit in units)
+
+
+def test_a_backup_of_the_other_server_leaves_each_its_own(both: Lab, tmp_path: Path) -> None:
+    one, two = both.one, both.two
+    assert one.arr("backup", str(tmp_path)) == 0
+    file = next(tmp_path.glob("arr-backup-*"))
+    assert two.arr("restore", str(file)) == 1  # its turn is over with the next copy
+    assert two.arr("restore", str(file), "--dry-run") == 0
+    both.change_over(one, two)
+    two.config("radarr/config.xml").write_text("<ApiKey>broken</ApiKey>")
+    assert two.arr("restore", str(file)) == 0
+    assert "one" in two.config("radarr/config.xml").read_text()
+    assert two.env["NEWT_ID"] == "site-of-nas2" and two.env["NEWT_SECRET"] == "secret-of-nas2"
+    assert gate.paired(two.path) and two.member.own["NEWT_ID"] == "site-of-nas2"
 
 
 def test_stopped_services_stay_off_after_a_takeover(both: Lab) -> None:
@@ -1044,7 +1108,7 @@ def hands(both: Lab, tmp_path: Path) -> pairservice.Jobs:
         "json.dump({'ok': name != 'final', 'text': 'fertig'}, open(run + '/job.json', 'w'))\n"
         "sys.exit(name == 'final')\n"
     )
-    both.patch.setattr(updater, "program", lambda: program)
+    both.patch.setattr(systemd, "program", lambda: program)
     both.one.here()
     return pairservice.Jobs(Home(both.one.path))
 

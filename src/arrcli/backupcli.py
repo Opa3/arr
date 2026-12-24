@@ -263,6 +263,8 @@ class Target:
     """There is an installation, and the backup takes its place."""
     share: Dict[str, str] = field(default_factory=dict)
     """The NAS that is mounted already (only if ``replaces``)."""
+    own: Dict[str, str] = field(default_factory=dict)
+    """What this server of a pair has for itself in ``.env``. The backup may be from the other."""
     plan: Optional[Plan] = None
     """The NAS that has to be mounted."""
 
@@ -276,6 +278,8 @@ def cmd_restore(ctx: Context, a: argparse.Namespace) -> int:
     given = a.file or (c.ask("Die Sicherung (Datei oder Ordner)") if c.interactive else "")
     if not given:
         raise UserError("Welche Sicherung? arr restore DATEI oder ORDNER")
+    if not a.dry_run:
+        gate.require_open(ctx.home.path)
     path = Path(given).expanduser().resolve()
     if path.is_file():
         return _restore(ctx, a, path)
@@ -337,7 +341,6 @@ def _restore(ctx: Context, a: argparse.Namespace, file: Path, source: Optional[P
             "Ohne root gehören danach alle Dateien dem aktuellen Benutzer. Besser: sudo arr "
             "restore …"
         )
-    gate.require_open(target.home.path)
     if not c.confirm("So wiederherstellen?", default=not target.replaces):
         c.say("Abgebrochen.")
         return 1
@@ -399,6 +402,8 @@ def _target(ctx: Context, a: argparse.Namespace, saved: Backup) -> Target:
         target.media = str(cmd._absolute(c.ask("Medienordner", default), "Medienordner"))
     if target.plan:
         target.media = target.plan.mount
+    if gate.paired(home.path):
+        target.own = {key: now[key] for key in gate.OWN if key in now}
     return target
 
 
@@ -597,6 +602,7 @@ def _adapt(target: Target, saved: Backup) -> None:
         state.nas = dict(saved.state.nas)  # ``apply_for_install`` has put it there
     else:
         state.nas = dict(target.share)
+    env.update(target.own)
     env.update(
         CONFIG_ROOT=str(target.config),
         MEDIA_ROOT=target.media,
