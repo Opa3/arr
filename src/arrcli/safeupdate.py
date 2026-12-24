@@ -203,10 +203,10 @@ def alone(home: Home, wait: bool) -> Iterator[None]:
 
 
 @contextlib.contextmanager
-def undisturbed(home: Home) -> Iterator[None]:
+def undisturbed(home: Home, wait: bool = False) -> Iterator[None]:
     """For everything else that stops, starts or copies the apps: no update starts meanwhile, and
     none is half done."""
-    with alone(home, wait=False):
+    with alone(home, wait=wait):
         if journal_file(home).exists():
             raise UserError(
                 "Ein Update von AudioARR oder Filmarr wurde unterbrochen. Erst das in Ordnung "

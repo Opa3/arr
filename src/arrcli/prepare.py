@@ -121,6 +121,9 @@ def default_env(
         values.setdefault("HOMARR_SECRET_KEY", secrets.token_hex(32))  # 64 hex characters
     if "watchtower" in state.services():
         values.setdefault("WATCHTOWER_SCHEDULE", "0 17 4 * * *")  # every night at 04:17
+    if "recyclarr" in state.services():
+        values.setdefault("RECYCLARR_PASSWORD", secrets.token_urlsafe(18))
+        values.setdefault("RECYCLARR_KEY", secrets.token_hex(32))  # it wants 32 characters or more
     if "mousehole" in state.services():
         # Its web page only answers to the names listed here: the server's own address must be in.
         values.setdefault("MOUSEHOLE_ALLOWED_HOSTS", f"localhost,127.0.0.1,[::1],{host_ip()}")

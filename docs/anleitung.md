@@ -291,6 +291,9 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `newt` | Newt | verbindet den Server mit deinem Pangolin, ohne offene Ports; erreicht nur, was du freigibst, siehe [Pangolin (Newt)](#pangolin-newt) |
 | `flaresolverr` | FlareSolverr | löst Cloudflare-Prüfungen für Indexer in Prowlarr; läuft im VPN, wenn Prowlarr dort läuft; braucht `audiobooks`, `movies` oder `series` |
 | `qui` | qui | eine zweite Oberfläche für qBittorrent; braucht `audiobooks`, `movies` oder `series` |
+| `backup` | Backrest | sichert alle Einstellungen jede Nacht von selbst, ohne etwas zu stoppen, siehe [Jede Nacht von selbst](#jede-nacht-von-selbst-backrest) |
+| `unpackerr` | Unpackerr | entpackt Filme und Serien, die als RAR-Archiv im Torrent stecken; braucht `movies` oder `series` |
+| `recyclarr` | Recyclarr | Qualitätsprofile der TRaSH-Guides für Radarr und Sonarr; unnötig, wenn Filmarr die Qualität regelt; braucht `movies` oder `series` |
 | `homarr` | Homarr | Startseite mit Kacheln für alle Dienste |
 | `dockhand` | Dockhand | Container, Images und Stacks im Browser verwalten; **bekommt den Docker-Zugang**, siehe [Zusatzdienste](#zusatzdienste) |
 | `beszel` | Beszel-Agent | meldet CPU, RAM, Platten und Container dieses Servers an einen Beszel-Hub, der woanders läuft |
@@ -314,8 +317,9 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 | Radarr 4K | 7879 | Sonarr 4K | 8990 |
 | SearXNG | (nur intern) | FlareSolverr | (nur intern) |
 | qui | 7476 | Homarr | 7575 |
+| Backrest | 9898 | Recyclarr | 7982 |
 | Dockhand | 3000 | Beszel-Agent | 45876 |
-| Newt, Autoheal, Watchtower | (keiner) | | |
+| Newt, Unpackerr, Autoheal, Watchtower | (keiner) | | |
 
 Mit einer Domain kommen die Namen dazu (`jellyfin.media.example.com`, siehe
 [Domain und Reverse Proxy](#6-domain-und-reverse-proxy)); `arr urls` zeigt beides.
@@ -371,6 +375,23 @@ oder die Taste `p` in der Oberfläche). Bazarr für Untertitel gehört schon zu 
 - **qui** (`:7476`) ist eine zweite Oberfläche für qBittorrent; qBittorrent selbst bleibt, wie es
   ist. Beim ersten Öffnen legt man sofort das Konto an. Als qBittorrent-Adresse `http://qbittorrent:8081`
   (im VPN `http://gluetun:8081`) und den Zugang aus `arr credentials`.
+- **Unpackerr** entpackt, was Radarr und Sonarr als RAR-Archiv aus einem Torrent bekommen, und räumt
+  danach wieder auf. Nötig ist es nur, wenn solche Torrents bei dir vorkommen: Radarr und Sonarr
+  entpacken nichts und melden dann „No files found are eligible for import“. SABnzbd entpackt Usenet
+  selbst, und Hörbücher brauchen es nicht. `arr connect` trägt Radarr und Sonarr (auch die für 4K) in
+  `config/unpackerr/unpackerr.conf` ein; mehr ist nicht zu tun. Alles andere in der Datei gehört dir.
+- **Recyclarr** (`:7982`) hält die Qualitätsprofile und Formate der
+  [TRaSH-Guides](https://trash-guides.info) in Radarr und Sonarr aktuell. `arr connect` trägt beide
+  ein und wählt ein deutsches Profil („[German] HD Bluray + WEB“, für 4K „[German] UHD Bluray + WEB“);
+  englische stehen als Kommentar daneben, in `config/recyclarr/configs/radarr.yml` und `sonarr.yml`.
+  Die beiden Dateien schreibt `arr` einmal, danach gehören sie dir. Abgeglichen wird nachts, sofort
+  geht es mit `docker exec recyclarr recyclarr sync`. Das neue Profil gibst du deinen Filmen und
+  Serien selbst, am bestehenden Bestand ändert Recyclarr nichts.
+  **Mit Filmarr**: Regelt Filmarr die Qualität, brauchst du Recyclarr nicht. Beide nebeneinander gehen:
+  Filmarr pflegt nur sein Profil „Filmarr“ und Recyclarr nur die Profile aus seinen Dateien. Trag
+  „Filmarr“ dort nicht ein, und gib jedem Film nur eines von beiden.
+- **Backrest** (`:9898`) sichert die Einstellungen, siehe
+  [Jede Nacht von selbst](#jede-nacht-von-selbst-backrest).
 - **Homarr** (`:7575`) ist die Startseite mit Kacheln. Beim ersten Öffnen das Konto anlegen; die
   Kacheln trägt man dort selbst ein (`arr urls` zeigt die Adressen). Der Schlüssel zum Verschlüsseln
   (`HOMARR_SECRET_KEY`) steht in `.env`; `arr` erzeugt ihn. Homarr bekommt keinen Docker-Zugang.
@@ -431,7 +452,8 @@ alle.
 | `arr credentials [--show-keys]` | die Zugänge, die `arr` angelegt hat |
 | `arr urls`, `arr services`, `arr packages` | Listen |
 | `arr backup ORDNER [--hot] [--move]` | alles, was `arr` und die Dienste eingestellt haben, als `.tar.gz` sichern; `--move` für den Umzug: danach bleibt hier alles gestoppt |
-| `arr restore DATEI` | eine Sicherung zurückspielen, hier oder auf einem neuen Server, siehe [Umziehen](#auf-einen-neuen-server-umziehen) |
+| `arr restore SICHERUNG` | eine Sicherung zurückspielen, hier oder auf einem neuen Server: die Datei von `arr backup` oder den Ordner, in den Backrest sichert, siehe [Umziehen](#auf-einen-neuen-server-umziehen) |
+| `arr backrest [status]` | wie es um die nächtlichen Sicherungen steht; `accept` nimmt eine neue Platte an, siehe [Jede Nacht von selbst](#jede-nacht-von-selbst-backrest) |
 | `arr check-vpn` | wie `arr vpn check` |
 | `arr destroy [Dienst …]` | Container und Netz entfernen; Einstellungen und Medien bleiben |
 | `arr self-update` | `arr` selbst aktualisieren (`git pull`) |
@@ -1211,6 +1233,8 @@ Ohne systemd (`arr updater on` sagt es) ruft ein eigener Zeitplan `arr updater r
 `/opt/arr` ohne Jellyfins Zwischenspeicher in ein `.tar.gz` und startet genau das wieder. `--hot`
 sichert, ohne zu stoppen. Liegen die Einstellungen der Dienste nicht unter `/opt/arr` (`CONFIG_ROOT`
 in `.env`), kommen sie mit hinein, im Archiv unter `arr-config/`. Die Medien sichert das nicht.
+Das ist der Weg für einen Umzug und vor einem großen Update. Regelmäßig und ohne Pause sichert
+[Backrest](#jede-nacht-von-selbst-backrest).
 
 **Die Sicherung enthält Passwörter und API-Keys.** Nur ihr Besitzer kann sie lesen, solange das
 Laufwerk Dateirechte kennt. Eine SMB-Freigabe kennt sie nicht: dort liest die Datei, wer auf die
@@ -1228,6 +1252,78 @@ Stand wieder da und läuft. Was vorher da war, bleibt auch sonst liegen (`/opt/a
 bis du es löschst; den Befehl dafür nennt `arr` am Ende. Was zu diesem Server gehört, bleibt, wie es
 ist: Medienordner, NAS, Benutzer und der Ordner mit den Einstellungen. `--dry-run` zeigt nur, was
 geschähe, `--no-start` lässt alles gestoppt.
+
+### Jede Nacht von selbst: Backrest
+
+```bash
+sudo arr add backup        # fragt nach dem Ordner für die Sicherungen
+```
+
+[Backrest](https://github.com/garethgeorge/backrest) ist eine Oberfläche für
+[restic](https://restic.net): verschlüsselte Sicherungen, bei denen nur Platz kostet, was sich geändert
+hat. `arr` richtet es fertig ein:
+
+- **Jede Nacht um 03:30** kommen die Einstellungen aller Dienste in die Sicherung, dazu `.env`, die
+  Passwörter, `compose.custom.yaml` und die Zugangsdaten des NAS. Aufgehoben werden 7 Tage, 4 Wochen
+  und 6 Monate; einmal im Monat prüft Backrest seine Sicherungen.
+- **Nichts wird gestoppt.** Eine Datenbank, die man kopiert, während ein Dienst hineinschreibt, wäre in
+  der Sicherung kaputt. Deshalb macht `arr` vorher eine Kopie: SQLite schreibt jede Datenbank so
+  heraus, wie sie in einem Augenblick war, alles andere wird nur kopiert, wenn es sich geändert hat.
+  Backrest sichert diese Kopie. Sie liegt in `/opt/arr/backrest` und braucht ungefähr so viel Platz wie
+  die Einstellungen ohne Bilder und Zwischenspeicher.
+- **Backrest hat keinen Docker-Zugang und läuft nicht als root.** Es bittet nur um eine neue Kopie, und
+  ein systemd-Dienst (`arr-backrest`) macht sie.
+
+**Wohin?** `arr` fragt nach dem Ordner (Vorschlag `/srv/backup`; ohne Fragen: `--backup-dir ORDNER`).
+Nimm eine andere Platte oder das NAS: stirbt die Platte mit den Einstellungen, wären die Sicherungen
+sonst mit weg. Später ändern: `arr config set BACKUP_ROOT /mnt/usb/backup`, dann `arr config apply`.
+Die alten Sicherungen bleiben, wo sie waren.
+
+`arr` merkt sich die Platte. Ist sie nicht eingehängt, sichert Backrest nichts, statt still in den leeren
+Ordner darunter zu schreiben. Nach dem Tausch der Platte: `sudo arr backrest accept`.
+
+**Den Schlüssel aufheben.** `arr credentials` zeigt den Zugang zur Oberfläche und den **Schlüssel der
+Sicherungen**. Leg ihn auch woanders ab, zum Beispiel im Passwort-Manager: ohne ihn kann niemand die
+Sicherungen lesen, auch du nicht.
+
+**Wie steht es?** `sudo arr backrest` sagt, wann zuletzt gesichert wurde und was nicht stimmt. Alles
+andere machst du in der Oberfläche (`http://SERVER:9898`):
+
+- *Noch ein Ziel*, zum Beispiel außer Haus: „Add Repo“. Es geht alles, was restic kann (ein anderer
+  Server über SFTP, S3, Backblaze B2, Azure, Google Cloud) und was
+  [rclone](https://rclone.org) kann (Google Drive, OneDrive, Dropbox, WebDAV und viele mehr; dessen
+  Einstellung legst du als `config/backrest/.config/rclone/rclone.conf` ab). Dann einen Plan dafür
+  anlegen mit dem Pfad `/arr/settings` und denselben „Hooks“ wie im Plan „arr“: sie holen vor dem
+  Sichern die frische Kopie.
+- *Mehr sichern*: deine Medien siehst du dort unter `/media` (nur lesend). Leg für Hörbücher oder
+  Familienvideos einen eigenen Plan an.
+- *Meldungen*, wenn etwas schiefgeht: im Plan unter „Hooks“, mit Discord, Gotify, Slack, Telegram,
+  Healthchecks oder einem eigenen Aufruf.
+- *Einzelne Dateien zurückholen*: im Plan die Sicherung öffnen, „Snapshot Browser“, an der Datei oder
+  dem Ordner „Restore to path“. Als Ziel ein neuer Name unter `/backups/restored/`, zum Beispiel
+  `/backups/restored/radarr`. Auf dem Server liegt es dann im Ordner `restored` neben den Sicherungen.
+
+Plan, Zeiten und Aufbewahrung kannst du ändern; `arr` schreibt die Einstellungen von Backrest nur beim
+ersten Mal.
+
+**Alles zurückspielen**, auf demselben oder auf einem neuen Server:
+
+```bash
+sudo arr restore /mnt/usb/backup
+```
+
+`arr` zeigt die letzten Sicherungen zur Auswahl (`--snapshot latest` nimmt die neueste) und geht dann
+vor wie bei einer Datei von `arr backup`. Auf einem neuen Server fragt es nach dem Schlüssel; ein
+Skript übergibt ihn als `ARR_BACKUP_KEY`. Dort geht auch der Einzeiler: `curl -fsSL
+https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash -s -- --restore /mnt/usb/backup`.
+Vorher den alten Server ausschalten oder dort `arr stop`: beide zugleich kämen sich in die Quere.
+
+Ohne `arr` kommt man auch heran, es sind gewöhnliche restic-Sicherungen: `restic -r
+/mnt/usb/backup/arr restore latest --target ORDNER`. Aus so einem Ordner spielt `arr restore ORDNER`
+alles zurück; das ist auch der Weg, wenn die Sicherung in der Cloud liegt.
+
+**Ohne systemd** hört niemand auf Backrest. `arr backrest` nennt dann den Befehl, den ein Zeitplan
+(cron) jede Minute als root aufrufen muss.
 
 ### Auf einen neuen Server umziehen
 
@@ -1264,7 +1360,8 @@ scp alex@192.168.1.20:/home/alex/arr-backup-2026-01-31-040000.tar.gz .
 curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash -s -- --restore arr-backup-2026-01-31-040000.tar.gz
 ```
 
-Ist `arr` dort schon da: `sudo arr restore DATEI`. Es zeigt, was es wohin legt, bindet das NAS ein,
+Ist `arr` dort schon da: `sudo arr restore DATEI`. Gibt es den alten Server nicht mehr, nimmst du statt
+der Datei den Ordner, in den [Backrest](#jede-nacht-von-selbst-backrest) gesichert hat. `arr` zeigt, was es wohin legt, bindet das NAS ein,
 packt aus, lädt die Images und startet. Ein paar Dinge kannst du ändern:
 
 | Option | Bedeutung |
@@ -1276,6 +1373,7 @@ packt aus, lädt die Images und startet. Ein paar Dinge kannst du ändern:
 | `--user NAME` | die Dateien einem anderen Benutzer geben (Vorgabe: dieselbe Benutzer-ID) |
 | `--dry-run` | nur zeigen, was es täte |
 | `--no-start` | nur auspacken |
+| `--snapshot KENNUNG` | bei Backrest: welche Sicherung (`latest`: die neueste) |
 
 **Fehlen die Medien noch, startet `arr` nichts.** Radarr, Jellyfin und die anderen hielten in einem
 leeren Ordner alles für gelöscht. Nach dem Kopieren: `sudo arr start`.

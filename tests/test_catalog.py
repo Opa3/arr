@@ -98,7 +98,8 @@ def test_resolve_unknown_package() -> None:
 
 
 NEVER_IN_THE_TUNNEL = {
-    GLUETUN, CADDY, NEWT, "autoheal", "watchtower", "dockhand", "beszel-agent",
+    GLUETUN, CADDY, NEWT, "autoheal", "watchtower", "dockhand", "beszel-agent", "unpackerr",
+    "recyclarr", "backrest",
 }  # fmt: skip
 
 

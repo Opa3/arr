@@ -328,7 +328,7 @@ def test_restore_takes_the_place_of_install(tmp_path: Path) -> None:
 def test_restore_looks_for_the_file_before_it_does_anything(tmp_path: Path) -> None:
     for option, text in (
         (["--restore", str(tmp_path / "nope.tar.gz")], "nope.tar.gz gibt es nicht"),
-        (["--restore"], "--restore braucht die Datei"),
+        (["--restore"], "--restore braucht die Sicherung"),
     ):
         result = run_script("--skip-docker", *option, bin_dir=tmp_path / "bin")
         assert result.returncode == 1 and text in result.stderr

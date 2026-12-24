@@ -20,7 +20,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from arrcli import firstrun
 from arrcli.catalog import SERVICES
-from arrcli.connect import logins, setup
+from arrcli.connect import logins, setup, written
 from arrcli.connect.keys import Found
 from arrcli.connect.managed import sabnzbd_category
 from arrcli.connect.servarr import Servarr, explain, fields_of, fill, norm_url, tag_id
@@ -54,8 +54,11 @@ CLIENTS = {"qbittorrent": "QBittorrent", "sabnzbd": "Sabnzbd"}
 FLARESOLVERR_TAG = "flaresolverr"
 LOGIN = "Anmeldung"
 ACCOUNT = "Konto"
-SETUP_KINDS = ("login", "account", "libraries")
+SETUP_KINDS = ("login", "account", "libraries", "unpackerr", "recyclarr")
 """What arr only does in an installation of its own (``Options.logins``)."""
+READ_AT_START = ("unpackerr", "recyclarr")
+"""Services without an API for their settings: arr writes their files (``written.py``), and they
+have to be started again."""
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,8 @@ def _service_links() -> List[Link]:
     links += [Link("flaresolverr", "prowlarr", "Indexer-Proxy", "indexer_proxy")]
     links += [Link(a, "bazarr", "Anbindung", "bazarr") for a in ("radarr", "sonarr")]
     links += [Link(a, "seerr", "Server", "seerr") for a in ARRS]
+    links += [Link(a, "unpackerr", "Entpacken", "unpackerr") for a in ARRS]
+    links += [Link(a, "recyclarr", "Profile", "recyclarr") for a in ARRS]
     return links
 
 
@@ -753,6 +758,43 @@ def seerr(net: Net, link: Link) -> None:
     net.say(link, "done", f"{host}:{port} eingetragen{kind_note}, Profil „{profile.get('name')}“.")
 
 
+# --- Unpackerr and Recyclarr: files ------------------------------------------------------------
+
+
+def _write_into(write: Callable[..., written.Written], net: Net, link: Link) -> None:
+    """Enter Radarr or Sonarr into the files of a service that has no API for its settings."""
+    source, target = link.source, link.target
+    item, options = net.item(source), net.options
+    if not item.ok:
+        return net.blocked(link, source)
+    folder = options.dirs.get(target) or options.config_root / target
+    url = net.inner(source, target)
+    try:
+        now = write(folder, source, url, item.api_key, force=options.force, dry=options.dry_run)
+    except (OSError, ValueError) as error:
+        return net.say(link, "fail", f"{folder} ließ sich nicht ändern: {error}")
+    if now == written.THERE:
+        return net.say(link, "already", "ist schon eingetragen.")
+    if now == written.OTHER:
+        return net.say(
+            link,
+            "already",
+            f"ist mit einer anderen Adresse oder einem anderen Schlüssel eingetragen als {url}. "
+            f"Erneuern: `arr connect {source} {target} --force`.",
+        )
+    if options.dry_run:
+        return net.say(link, "todo", f"würde {url} eintragen (Trockenlauf).")
+    net.say(link, "done", f"{url} eingetragen.")
+
+
+def unpackerr(net: Net, link: Link) -> None:
+    _write_into(written.unpackerr, net, link)
+
+
+def recyclarr(net: Net, link: Link) -> None:
+    _write_into(written.recyclarr, net, link)
+
+
 # --- what only a person can do ---------------------------------------------------------------
 
 
@@ -813,6 +855,8 @@ HANDLERS: Dict[str, Handler] = {
     "indexer_proxy": indexer_proxy,
     "bazarr": bazarr,
     "seerr": seerr,
+    "unpackerr": unpackerr,
+    "recyclarr": recyclarr,
     "manual": manual,
 }
 

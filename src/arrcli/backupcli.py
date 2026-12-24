@@ -17,7 +17,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import __version__, backup, install, nascli, prepare, proxy, safeupdate, updater
+from arrcli import (
+    __version__,
+    backrest,
+    backup,
+    install,
+    nascli,
+    prepare,
+    proxy,
+    restic,
+    safeupdate,
+    updater,
+)
 from arrcli import commands as cmd
 from arrcli.backup import Backup, Exchange, Manifest
 from arrcli.catalog import NEWT, service_titles
@@ -36,7 +47,7 @@ def args(**values: object) -> argparse.Namespace:
     unset = {
         "destination": None, "hot": False, "move": False,
         "file": None, "dry_run": False, "no_start": False, "home": None, "config_dir": None,
-        "media_dir": None, "user": None,
+        "media_dir": None, "user": None, "snapshot": None,
     }  # fmt: skip
     return nascli.args(**{**unset, **values})
 
@@ -109,7 +120,9 @@ def _filled(folder: Path) -> bool:
         return False
 
 
-def _manifest(ctx: Context, state: State, env: Dict[str, str], moved: bool) -> Tuple[Manifest, str]:
+def manifest_of(
+    ctx: Context, state: State, env: Dict[str, str], moved: bool, size: int
+) -> Tuple[Manifest, str]:
     """What the backup says about itself, and the login of the NAS."""
     home = ctx.home
     more, login = nascli.for_backup(state)
@@ -122,7 +135,7 @@ def _manifest(ctx: Context, state: State, env: Dict[str, str], moved: bool) -> T
             moved=moved,
             home=str(home.path),
             config=config,
-            size=backup.measure(backup.sources(home)),
+            size=size,
             addresses=_addresses(ctx.docker),
             media=_media_folders(state, Path(env.get("MEDIA_ROOT") or "/srv/media")),
             nas=more,
@@ -145,7 +158,7 @@ def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
         if not c.confirm("Weiter?", default=True):
             c.say("Abgebrochen.")
             return 1
-    manifest, login = _manifest(ctx, state, env, a.move)
+    manifest, login = manifest_of(ctx, state, env, a.move, backup.measure(parts))
     with safeupdate.undisturbed(home):  # an update stops, starts and changes an app
         private = _pack(ctx, a, file, parts, manifest, login)
     c.ok(f"Fertig: {file} ({size_text(file.stat().st_size)})")
@@ -258,12 +271,56 @@ class Target:
 
 def cmd_restore(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
-    given = a.file or (c.ask("Die Sicherung (Datei)") if c.interactive else "")
+    given = a.file or (c.ask("Die Sicherung (Datei oder Ordner)") if c.interactive else "")
     if not given:
-        raise UserError("Welche Sicherung? arr restore DATEI")
-    file = Path(given).expanduser().resolve()
-    if not file.is_file():
-        raise UserError(f"Die Datei {file} gibt es nicht.")
+        raise UserError("Welche Sicherung? arr restore DATEI oder ORDNER")
+    path = Path(given).expanduser().resolve()
+    if path.is_file():
+        return _restore(ctx, a, path)
+    if not path.is_dir():
+        raise UserError(f"Die Sicherung {path} gibt es nicht.")
+    repos = restic.repository(path)
+    if not repos:
+        return _restore(ctx, a, backup.find(path))
+    if len(repos) > 1:
+        names = ", ".join(map(str, repos))
+        raise UserError(f"In {path} liegen Sicherungen mehrerer Server, eine nennen: {names}")
+    _check_docker(ctx)
+    with restic.brought_back(ctx, repos[0], _key(ctx, repos[0]), a.snapshot or "") as folder:
+        return _restore(ctx, a, backup.find(folder))
+
+
+def _key(ctx: Context, repo: Path) -> str:
+    """The key of the backups that Backrest made: arr knows its own, else it asks."""
+    given = os.environ.get(restic.KEY_ENV, "")
+    if given:
+        return given
+    with contextlib.suppress(
+        UserError, OSError, KeyError
+    ):  # no installation, or none with Backrest
+        home = ctx.home
+        if (backrest.root(home.env()) / backrest.repo(home)).resolve() == repo:
+            return str(home.secrets()[backrest.BACKREST]["key"])
+    if ctx.console.interactive:
+        given = ctx.console.ask("Schlüssel der Sicherungen (wird nicht angezeigt)", secret=True)
+    if not given:
+        raise UserError(
+            f"Diese Sicherungen sind verschlüsselt. Den Schlüssel übergibt {restic.KEY_ENV} (er "
+            "stand auf dem Server, von dem sie sind, in `arr credentials`)."
+        )
+    return given
+
+
+def _check_docker(ctx: Context) -> None:
+    problems = Docker.problems()
+    if problems:
+        for problem in problems:
+            ctx.console.fail(problem)
+        raise UserError("Docker ist nicht bereit (siehe oben).")
+
+
+def _restore(ctx: Context, a: argparse.Namespace, file: Path) -> int:
+    c = ctx.console
     saved = backup.read(file)
     target = _target(ctx, a, saved)
     _show(ctx, saved, target)
@@ -271,11 +328,7 @@ def cmd_restore(ctx: Context, a: argparse.Namespace) -> int:
         c.say("")
         c.say("Trockenlauf: nichts wurde geändert.")
         return 0
-    problems = Docker.problems()
-    if problems:
-        for problem in problems:
-            c.fail(problem)
-        raise UserError("Docker ist nicht bereit (siehe oben).")
+    _check_docker(ctx)
     if os.geteuid() != 0:
         c.warn(
             "Ohne root gehören danach alle Dateien dem aktuellen Benutzer. Besser: sudo arr "

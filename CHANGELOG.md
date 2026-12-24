@@ -33,6 +33,22 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
     gelöscht.
   - Am Ende steht, was noch auf den alten Server zeigt (DNS, eigener Proxy, Adressen in den Einstellungen
     der Dienste).
+- **Sicherungen, die von selbst laufen**: das Paket `backup` (`sudo arr add backup`) bringt
+  [Backrest](https://github.com/garethgeorge/backrest) mit. Es sichert jede Nacht die Einstellungen
+  aller Dienste, verschlüsselt und ohne etwas zu stoppen, auf eine andere Platte oder ein NAS; weitere
+  Ziele (SFTP, S3, Backblaze, über rclone auch Google Drive oder OneDrive) und eigene Pläne, zum
+  Beispiel für Medien, stellt man in der Oberfläche ein.
+  - Datenbanken sind in der Sicherung heil, obwohl die Dienste weiterlaufen: `arr` macht vorher eine
+    Kopie mit SQLite selbst.
+  - Backrest bekommt keinen Docker-Zugang und läuft nicht als root.
+  - Ist die Platte mit den Sicherungen nicht eingehängt, sichert es nichts, statt den Ordner darunter zu
+    füllen. `sudo arr backrest` zeigt, wie es steht.
+  - `sudo arr restore ORDNER` spielt daraus alles zurück, auch auf einem neuen Server. Der Schlüssel steht
+    in `arr credentials`; er gehört auch an einen anderen Ort.
+- Das Paket **`unpackerr`** entpackt Filme und Serien, die als RAR-Archiv im Torrent stecken.
+- Das Paket **`recyclarr`** hält die Qualitätsprofile der TRaSH-Guides in Radarr und Sonarr aktuell, von
+  Anfang an mit einem deutschen Profil. Wer die Qualität in Filmarr regelt, braucht es nicht.
+- `arr connect` trägt Radarr und Sonarr in Unpackerr und Recyclarr ein.
 - **Eine Sicherung zurückspielen** auf demselben Server geht mit demselben Befehl, auch wenn die
   Installation kaputt ist. Der Stand von vorher bleibt daneben liegen; geht etwas schief, kommt er
   zurück.

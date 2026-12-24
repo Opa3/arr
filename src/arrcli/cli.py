@@ -6,7 +6,18 @@ import argparse
 import sys
 from typing import List, Optional
 
-from arrcli import backupcli, custom, nascli, newtcli, proxy, proxycli, tui, updatercli, vpn
+from arrcli import (
+    backrestcli,
+    backupcli,
+    custom,
+    nascli,
+    newtcli,
+    proxy,
+    proxycli,
+    tui,
+    updatercli,
+    vpn,
+)
 from arrcli import commands as cmd
 from arrcli.catalog import all_settings
 from arrcli.config import Home
@@ -26,6 +37,7 @@ Beispiele:
   arr backup /srv/backups             alles sichern, was arr und die Dienste eingestellt haben
   arr backup /home/alex --move        umziehen: einpacken, danach bleibt hier alles gestoppt
   arr restore arr-backup-….tar.gz     zurückspielen, hier oder auf dem neuen Server
+  arr backrest                        wie es um die nächtlichen Sicherungen steht (Paket backup)
   arr add series                      Serien dazunehmen
   arr connect [--list] [Dienst …] [--in Dienst]   Dienste verbinden (alle, ein Dienst, X in Y)
   arr connect --config-root /opt/yams/config     vorhandenes YAMS verbinden
@@ -182,7 +194,13 @@ def build_parser() -> argparse.ArgumentParser:
         "eine Sicherung zurückspielen, auch auf einem neuen Server",
     )
     p.add_argument(
-        "file", nargs="?", metavar="DATEI", help="die arr-backup-….tar.gz von arr backup"
+        "file", nargs="?", metavar="SICHERUNG",
+        help="die arr-backup-….tar.gz von arr backup, oder der Ordner, in den Backrest sichert",
+    )  # fmt: skip
+    p.add_argument(
+        "--snapshot",
+        metavar="KENNUNG",
+        help="bei Backrest: welche Sicherung (Vorgabe: arr fragt; latest: die neueste)",
     )
     p.add_argument("--dry-run", action="store_true", help="nur zeigen, was es täte")
     p.add_argument("--no-start", action="store_true", help="nur auspacken, nichts starten")
@@ -335,6 +353,21 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         default="status",
         help="status (Vorgabe) | on | off | run (das ruft systemd auf)",
+    )
+
+    p = add(
+        "backrest",
+        backrestcli.cmd_backrest,
+        "die nächtlichen Sicherungen mit Backrest: status, copy, accept",
+    )
+    p.add_argument(
+        "action",
+        choices=backrestcli.ACTIONS,
+        metavar="Aktion",
+        nargs="?",
+        default="status",
+        help="status (Vorgabe) | copy (die Kopie der Einstellungen jetzt erneuern) | accept (die "
+        "Platte, die jetzt eingehängt ist, ist die richtige) | run (das ruft systemd auf)",
     )
 
     p = add("custom", custom.cmd_custom, "eigene Dienste in compose.custom.yaml")

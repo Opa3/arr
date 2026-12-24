@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from arrcli import systemd
 from arrcli.config import Home
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -28,7 +29,10 @@ needs_compose = pytest.mark.skipif(
 def isolated_home_pointer(
     tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
 ):
-    """Tests must never read or write the real /etc/arr/home or $ARR_HOME."""
+    """Tests must never read or write the real /etc/arr/home or $ARR_HOME, nor the systemd of the
+    computer they run on."""
+    monkeypatch.setenv("ARR_SYSTEMD_DIR", str(tmp_path_factory.mktemp("systemd")))
+    monkeypatch.setattr(systemd.Watch, "available", staticmethod(lambda: False))
     monkeypatch.setenv("ARR_HOME_FILE", str(tmp_path_factory.mktemp("pointer") / "home"))
     monkeypatch.delenv("ARR_HOME", raising=False)
 

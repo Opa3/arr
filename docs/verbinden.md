@@ -5,7 +5,8 @@ Seerr), und verbindet dann zweierlei, und zwar ohne dass du einen Schlüssel abt
 Weboberfläche suchst:
 
 1. **Die Dienste untereinander**: Download-Clients und Prowlarr in Radarr und Sonarr, Radarr und
-   Sonarr in Prowlarr, Bazarr und Seerr, FlareSolverr als Indexer-Proxy in Prowlarr.
+   Sonarr in Prowlarr, Bazarr, Seerr, Unpackerr und Recyclarr, FlareSolverr als Indexer-Proxy in
+   Prowlarr.
 2. **Die Dienste in AudioARR und Filmarr**, wenn diese installiert sind (oder woanders laufen,
    siehe unten).
 
@@ -30,7 +31,7 @@ Die Regel für die Namen: **kein Name** heißt alles; **ein Name** heißt jede V
 Dienst beteiligt ist; **mehrere Namen** heißen nur die Verbindungen zwischen ihnen. `--in Y` heißt
 „nur in Y eintragen“, und zusammen mit Namen: nur diese Dienste, nur in Y. Die Namen sind die der
 Dienste (`arr services`), also `radarr`, `radarr4k`, `qbittorrent`, `sabnzbd`, `prowlarr`,
-`bazarr`, `seerr`, `flaresolverr`, `audioarr`, `filmarr` …; einen, den es nicht gibt, lehnt `arr`
+`bazarr`, `seerr`, `flaresolverr`, `unpackerr`, `recyclarr`, `audioarr`, `filmarr` …; einen, den es nicht gibt, lehnt `arr`
 ab. Gibt es zu einer Auswahl keine Verbindung, sagt es das.
 
 ## Was verbunden wird
@@ -47,6 +48,8 @@ ab. Gibt es zu einer Auswahl keine Verbindung, sagt es das.
 | FlareSolverr in Prowlarr | als Indexer-Proxy mit dem Tag `flaresolverr`; nur Indexer mit diesem Tag gehen darüber |
 | Radarr, Sonarr in Bazarr | Anbindung eingeschaltet, mit Adresse und Schlüssel |
 | Radarr, Sonarr in Seerr | Server mit Qualitätsprofil und Stammordner; das zweite Radarr oder Sonarr als 4K-Server |
+| Radarr, Sonarr (auch 4K) in Unpackerr | Adresse und Schlüssel in `unpackerr.conf`, dazu der Ordner der Torrents – nur bei einer Installation von `arr` |
+| Radarr, Sonarr (auch 4K) in Recyclarr | Adresse und Schlüssel in `secrets.yml`, beim ersten Mal auch ein Profil in `configs/` – nur bei einer Installation von `arr` |
 | Dienste in AudioARR, Filmarr | siehe unten |
 
 Wie jede Verbindung entsteht: `arr` sieht zuerst nach, ob sie schon da ist, und lässt sie dann in
@@ -56,8 +59,12 @@ Ausgabe, wenn etwas nicht geht. Zwei Zustände sind keine Fehler: **offen** („
 noch nicht erreichbar ist oder noch keinen Schlüssel hat (er lief noch nie, er startet
 gerade); dann reicht ein weiterer Lauf von `arr connect`, wenn er soweit ist.
 
-Radarr 4K und Sonarr 4K kommen in den Stammordner, die Download-Clients (eigene Kategorie), Prowlarr
-und Seerr (als 4K-Server). Filmarr, Bazarr und AudioARR kennen nur je ein Radarr und ein Sonarr.
+Unpackerr und Recyclarr haben für ihre Einstellungen keine Schnittstelle, nur Dateien. `arr` ergänzt dort,
+was fehlt, lässt den Rest, wie er ist, und startet den Dienst neu. Steht Radarr oder Sonarr schon mit
+einer anderen Adresse oder einem anderen Schlüssel darin, sagt es das; `--force` erneuert den Eintrag.
+
+Radarr 4K und Sonarr 4K kommen in den Stammordner, die Download-Clients (eigene Kategorie), Prowlarr,
+Seerr (als 4K-Server), Unpackerr und Recyclarr. Filmarr, Bazarr und AudioARR kennen nur je ein Radarr und ein Sonarr.
 
 ## Was von Hand bleibt, und welche Adresse du dafür brauchst
 

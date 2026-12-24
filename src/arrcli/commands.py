@@ -16,8 +16,20 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from arrcli import __version__, firstrun, install, nascli, newt, prepare, proxy, safeupdate, vpn
+from arrcli import (
+    __version__,
+    backrest,
+    firstrun,
+    install,
+    nascli,
+    newt,
+    prepare,
+    proxy,
+    safeupdate,
+    vpn,
+)
 from arrcli.catalog import (
+    BACKREST,
     CADDY,
     GLUETUN,
     NEWT,
@@ -435,6 +447,32 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
         notes.append(
             f"qui (http://{ip}:{SERVICES['qui'].published_port}): gleich ein Konto anlegen (bis "
             f"dahin kann es jeder im Netz tun) und qBittorrent als Instanz eintragen: {url}"
+        )
+    if "unpackerr" in names:
+        notes.append(
+            "Unpackerr entpackt, was Radarr und Sonarr als RAR-Archiv aus einem Torrent bekommen; "
+            "`arr connect` trägt die beiden ein. Danach ist nichts zu tun. (SABnzbd entpackt "
+            "selbst, Hörbücher brauchen es nicht.)"
+        )
+    if "recyclarr" in names:
+        notes.append(
+            f"Recyclarr (http://{ip}:{SERVICES['recyclarr'].published_port}, Zugang: arr "
+            "credentials): `arr connect` trägt Radarr und Sonarr ein, mit einem deutschen Profil "
+            "der TRaSH-Guides. Das Profil gibt es dann nach dem ersten Abgleich (nachts, sofort: "
+            "`docker exec recyclarr recyclarr sync`); den Filmen und Serien gibst du es selbst."
+            + (
+                " Regelt Filmarr die Qualität (Einstellungen → Qualität), nimm nur eines von "
+                "beiden: das Profil „Filmarr“ fasst Recyclarr nicht an."
+                if "filmarr" in services
+                else ""
+            )
+        )
+    if BACKREST in names:
+        notes.append(
+            f"Backrest (http://{ip}:{SERVICES[BACKREST].published_port}, Zugang: arr credentials) "
+            "sichert die Einstellungen jede Nacht um 03:30. Den Schlüssel der Sicherungen (`arr "
+            "credentials`) woanders aufheben, etwa im Passwort-Manager: ohne ihn liest sie "
+            "niemand. Wie es steht: `sudo arr backrest`."
         )
     if "homarr" in names:
         notes.append(
@@ -948,6 +986,9 @@ def cmd_remove(ctx: Context, a: argparse.Namespace) -> int:
     changed = install.write_all(ctx, state, env)
     install.apply_tunnel(ctx, tunnel_before, state, remove_orphans=True)
     install.reload_proxy(ctx, state, changed)
+    if BACKREST in gone:
+        backrest.Systemd().switch_off()
+        c.say(f"Die Sicherungen in {env.get('BACKUP_ROOT')} bleiben, ihr Schlüssel auch.")
     c.ok("Entfernt.")
     if set(tunnel_before) - set(state.tunnelled()) - set(gone):
         c.say(install.NEW_ADDRESSES)
@@ -1262,7 +1303,21 @@ def _connect(
         _bootstrap_qbittorrent(ctx, state, options, store)
     if "sabnzbd" in names and not options.dry_run:
         _prepare_sabnzbd(ctx, state, options)
-    return options, wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
+    report = wire.run(options, store, ctx.docker.logs, _wanted_apps(state.services(), a))
+    _restart_readers(ctx, report)
+    return options, report
+
+
+def _restart_readers(ctx: Context, report: wire.Report) -> None:
+    """Some read only when they start what arr has just written into their files."""
+    changed = {line.link[1] for line in report.lines if line.link and line.state == "done"}
+    names = [name for name in links.READ_AT_START if name in changed]
+    try:
+        names = [name for name in names if name in ctx.docker.running_services()]
+        if names:
+            ctx.docker.compose("restart", *names)
+    except UserError:
+        ctx.console.warn(f"{service_titles(names)} neu starten: arr restart {' '.join(names)}")
 
 
 def _connect_managed(ctx: Context, state: State, env: Dict[str, str], a: argparse.Namespace) -> int:
@@ -1439,10 +1494,15 @@ def _report(ctx: Context, report: wire.Report) -> int:
     return 1 if report.failed else 0
 
 
+ENV_PASSWORDS = {"mousehole": "MOUSEHOLE_AUTH_PASSWORD", "recyclarr": "RECYCLARR_PASSWORD"}
+"""Services that get the password of their web page from ``.env``."""
+
+
 def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
     # Without the accounts that are not finished: ``arr connect`` goes on with those.
     secrets = {n: values for n, values in ctx.home.secrets().items() if not values.get("pending")}
-    if not secrets and not ctx.home.env().get("MOUSEHOLE_AUTH_PASSWORD"):
+    env = ctx.home.env()
+    if not secrets and not any(env.get(name) for name in ENV_PASSWORDS.values()):
         ctx.console.say("arr hat keine Zugänge angelegt.")
         return 0
     for name, values in secrets.items():
@@ -1452,9 +1512,15 @@ def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
             ctx.console.say(f"{name}: Benutzer {user}  Passwort {password}")
         if a.show_keys and values.get("api_key"):
             ctx.console.say(f"{name}: API-Key {values['api_key']}")
-    password = ctx.home.env().get("MOUSEHOLE_AUTH_PASSWORD")
-    if password:
-        ctx.console.say(f"mousehole: Passwort {password}  (steht in .env)")
+        if name == BACKREST and values.get("key"):
+            ctx.console.say(
+                f"{name}: Schlüssel der Sicherungen {values['key']}  (auch woanders aufheben: ohne "
+                "ihn liest sie niemand)"
+            )
+    for name, key in ENV_PASSWORDS.items():
+        if env.get(key):
+            user = "" if name == "mousehole" else "Benutzer arr  "
+            ctx.console.say(f"{name}: {user}Passwort {env[key]}  (steht in .env)")
     return 0
 
 

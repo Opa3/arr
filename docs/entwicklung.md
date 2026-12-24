@@ -27,10 +27,18 @@ src/arrcli/
   newt.py                Pangolin-Newt: was es erreichen darf (reine Funktionen), Warnungen, Fragen
   newtcli.py             `arr newt`: ansehen, freigeben, zurücknehmen
   safeupdate.py          eine App aktualisieren: Kopie, neue Version, warten, sonst zurück
-  updater.py             der Update-Knopf der Apps: Auftrag und Stand als Dateien, systemd-Dienst
+  systemd.py             Aufträge aus einem Container: Datei annehmen, Dienst, der auf sie wartet
+  updater.py             der Update-Knopf der Apps: Auftrag und Stand als Dateien
   updatercli.py          `arr updater`: ein, aus, Stand
   backup.py              eine Sicherung schreiben, lesen, auspacken und an ihren Platz tauschen
   backupcli.py           `arr backup`, `arr restore`: Fragen, Docker, was auf einem neuen Server anders ist
+  gate.py                Namen der Dateien, die nur zu diesem Server gehören
+  snapshot.py            was zu einer Kopie der Einstellungen gehört; Datenbanken im Betrieb lesen
+  mirror.py              einen Ordner auf dem Stand der Einstellungen halten (nur was sich änderte)
+  backrest.py            Backrest: erste Einstellung, Platte, Auftrag und Antwort als Dateien
+  backrestcli.py         `arr backrest`: Stand, Kopie, neue Platte
+  restic.py              für `arr restore` eine Sicherung aus einem restic-Repository holen
+  bcrypt.py              der Hash für das Passwort von Backrest (Python hat keinen)
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
   tui.py                 die Oberfläche (`arr` ohne Befehl): curses, Menüs, Logs, Pakete
   progress.py            Paket-Änderung im Hintergrund: Fortschritt, Log, Fragen an die Oberfläche
@@ -43,6 +51,7 @@ src/arrcli/
   connect/links.py       die Verbindungen der Dienste untereinander (Tabelle und Handler)
   connect/logins.py      eine Anmeldung einrichten, wo ein Dienst jeden hineinlässt
   connect/setup.py       Ersteinrichtung von Jellyfin, Audiobookshelf und Seerr: Konto, Bibliotheken
+  connect/written.py     Radarr und Sonarr in den Dateien von Unpackerr und Recyclarr
   connect/servarr.py     Radarr, Sonarr, Prowlarr: Einträge anlegen über das Schema des Dienstes
   connect/overview.py    `arr connect --list` und die Ansicht der Oberfläche: Stand und Adressen
   connect/managed.py     qBittorrent-Zugang; Hostliste, Ordner und Kategorien von SABnzbd
@@ -160,6 +169,30 @@ mit dem alten Stand beiseite.
 
 `ARR_GITHUB_API` und `ARR_SYSTEMD_DIR` stellen für Versuche GitHub und den Ordner der systemd-Dienste
 um.
+
+## Backrest und die Kopie der Einstellungen
+
+Backrest läuft als `PUID`, ohne Docker-Zugang, und sieht die Einstellungen nie dort, wo die Dienste
+schreiben. Es sichert `backrest/settings` (im Container `/arr/settings`), und vor jeder Sicherung läuft
+in ihm `copy.sh` als „Hook“:
+
+1. `copy.sh` legt eine Nummer nach `/arr/inbox/request`.
+2. systemd (`arr-backrest.path`) startet `arr backrest run`. Das liest höchstens die Nummer, sonst nichts
+   (`systemd.take`), und bringt die Kopie auf den neuesten Stand (`mirror.refresh`).
+3. `arr` schreibt `/arr/status/answer`: `<Nummer> running|done|failed <Grund>`. Bei `failed`, ohne
+   Antwort oder ohne die Platte bricht der Hook ab, und es gibt keine Sicherung (`ON_ERROR_FATAL`).
+4. Nach der Sicherung zeigt `check.sh`, was `arr` nicht sauber kopieren konnte (`status/problems`).
+
+Der Ordner `settings` ist aufgebaut wie ein Archiv von `arr backup`, mit `arr-backup.json` als letzter
+Datei: fehlt sie, ist die Kopie nicht fertig. Weil alles darin `PUID` gehört, steht der wahre Besitzer
+unter `owners` in dieser Datei; `backup._Folder` liest den Ordner wie ein Archiv und setzt ihn wieder.
+Bilder sind Hardlinks und keine Kopien.
+
+`config.json` von Backrest schreibt `arr` nur, wenn es keine gibt. Ein neues Format hebt Backrest selbst
+an; `_SCHEMA` ist die Fassung, die `arr` schreibt. Der Schlüssel des Repositorys steht in
+`.arr-secrets.json` und bleibt auch nach `arr remove backup`.
+
+Die Platte erkennt `arr` an einem leeren Ordner `.arr-disk-<Nummer>` darauf.
 
 ## Einen VPN-Anbieter dazunehmen
 

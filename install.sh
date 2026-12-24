@@ -37,8 +37,10 @@ usage() {
 Aufruf: sudo ./install.sh [Optionen] [Optionen von `arr install`]
 
   -y, --yes        Fragen mit „ja“ beantworten (auch: Docker installieren) und nie nachfragen
-  --restore DATEI  eine Sicherung von `arr backup` wiederherstellen statt neu einzurichten
-                   (Umzug auf diesen Server, siehe `arr restore --help`)
+  --restore SICHERUNG
+                   statt neu einzurichten eine Sicherung zurückspielen: die Datei von `arr backup`
+                   oder den Ordner, in den Backrest sichert (Umzug auf diesen Server, siehe
+                   `arr restore --help`)
   --no-install     nur den Befehl `arr` einrichten, `arr install` nicht starten
   --skip-docker    Docker nicht prüfen und nicht installieren
   --dry-run        nur zeigen, was install.sh auf diesem Rechner täte; nichts wird geändert
@@ -84,7 +86,7 @@ while [ "$#" -gt 0 ]; do
       ARR_ARGS+=("$1")
       ;;
     --restore)
-      [ "$#" -ge 2 ] || die "--restore braucht die Datei: --restore arr-backup-….tar.gz"
+      [ "$#" -ge 2 ] || die "--restore braucht die Sicherung: --restore arr-backup-….tar.gz"
       RESTORE="$2"
       shift
       ;;
@@ -100,7 +102,7 @@ done
 ARR_COMMAND=(install)
 if [ -n "$RESTORE" ]; then
   # Said now, not after Docker has been installed.
-  [ -f "$RESTORE" ] || die "Die Sicherung $RESTORE gibt es nicht."
+  [ -e "$RESTORE" ] || die "Die Sicherung $RESTORE gibt es nicht."
   ARR_COMMAND=(restore "$RESTORE")
 fi
 
@@ -406,7 +408,7 @@ fi
 write_launcher
 
 if [ "$RUN_INSTALL" -eq 0 ]; then
-  say "Weiter mit: sudo arr install (oder mit einer Sicherung: sudo arr restore DATEI)"
+  say "Weiter mit: sudo arr install (oder mit einer Sicherung: sudo arr restore SICHERUNG)"
   exit 0
 fi
 

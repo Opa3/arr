@@ -180,9 +180,9 @@ def _root_folder(path: Path) -> Iterator[int]:
         os.close(folder)
 
 
-def replace(path: Path, data: bytes, mode: int = 0o644) -> None:
+def replace(path: Path, data: bytes, mode: int = 0o644, owner: Optional[Owner] = None) -> None:
     """Write a file as a whole: a new one takes the place of what has that name now. A link there
-    is replaced too, not followed."""
+    is replaced too, not followed. ``owner``: whose it is then (only root can say)."""
     folder = open_folder(path.parent)
     name = f".{path.name}.{secrets.token_hex(4)}"
     try:
@@ -190,6 +190,8 @@ def replace(path: Path, data: bytes, mode: int = 0o644) -> None:
         try:
             with os.fdopen(handle, "wb") as out:
                 os.fchmod(out.fileno(), mode)  # whatever the umask of who runs this
+                if owner:
+                    os.fchown(out.fileno(), *owner)
                 out.write(data)
             os.replace(name, path.name, src_dir_fd=folder, dst_dir_fd=folder)
         except BaseException:
@@ -197,6 +199,28 @@ def replace(path: Path, data: bytes, mode: int = 0o644) -> None:
             raise
     finally:
         os.close(folder)
+
+
+def read(path: Path, limit: int) -> Optional[bytes]:
+    """The content of a file that the services may change: a link in its place, a pipe or more than
+    ``limit`` bytes are an ``OSError``. ``None``: there is no such file."""
+    try:
+        folder = open_folder(path.parent)
+    except FileNotFoundError:
+        return None
+    try:
+        handle = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(folder)
+    with os.fdopen(handle, "rb") as source:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise OSError(errno.EINVAL, "keine gewöhnliche Datei", str(path))
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise OSError(errno.EFBIG, os.strerror(errno.EFBIG), str(path))
+    return data
 
 
 def _handle(folder: int) -> str:
