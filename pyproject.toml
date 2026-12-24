@@ -1,6 +1,6 @@
 [project]
 name = "arr"
-version = "0.4.0"
+version = "0.5.0"
 description = "Installer and command line tool for the arr stack (audiobooks, films, series)"
 requires-python = ">=3.9"
 license = { text = "MIT" }
