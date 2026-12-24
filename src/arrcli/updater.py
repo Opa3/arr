@@ -128,7 +128,12 @@ def run(ctx: Context) -> List[Job]:
         if cut_off:
             done.append(cut_off)
         for name in updatable(state.services()) if state.updater else []:
-            request = take_request(home, name)
+            try:
+                request = take_request(home, name)
+            except (OSError, ValueError, RecursionError) as error:
+                # Whatever one app has put there: the other one gets its turn.
+                ctx.console.warn(f"{SERVICES[name].title}: Auftrag nicht lesbar ({error})")
+                continue
             if request is None:
                 continue
             if not request:

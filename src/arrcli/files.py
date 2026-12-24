@@ -11,7 +11,6 @@ import contextlib
 import errno
 import os
 import secrets
-import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -22,6 +21,10 @@ Owner = Tuple[int, int]
 
 MAX_STEPS = 200
 """More than any real path takes: links that lead in a circle."""
+
+DEEPEST = 100
+"""Folders in one another. No service makes that many, and Python and other programs give up at
+some point: what lies deeper is not looked at."""
 
 
 def open_folder(path: Path) -> int:
@@ -142,7 +145,9 @@ def hand_over(path: Path, owner: Owner, was_root: bool = False) -> None:
     folder = _open_itself(path)
     try:
         old, _group = _owner(folder)
-        for _where, folders, names, here in os.fwalk(".", dir_fd=folder):
+        for where, folders, names, here in os.fwalk(".", dir_fd=folder):
+            if where.count("/") >= DEEPEST:
+                folders[:] = []
             for name in folders + names:
                 with contextlib.suppress(OSError):
                     info = os.stat(name, dir_fd=here, follow_symlinks=False)
@@ -270,13 +275,21 @@ def remove_folder(path: Path) -> None:
     what it leads to."""
     above = open_folder(path.parent)
     try:
-        there = Path(_handle(above)) / path.name
-        if there.is_symlink():
-            os.unlink(path.name, dir_fd=above)
-        elif there.exists():
-            shutil.rmtree(there)
+        remove_in(above, path.name)
     finally:
         os.close(above)
+
+
+def remove_in(folder: int, name: str) -> None:
+    """The same for something in a folder that is open. ``rm`` and not Python: older versions of
+    that give up on many folders in one another."""
+    done = subprocess.run(
+        ["rm", "-rf", "--", f"{_handle(folder)}/{name}"],
+        pass_fds=(folder,), capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    if done.returncode != 0:
+        lines = (done.stderr or "").strip().splitlines()
+        raise OSError(lines[-1] if lines else f"rm Code {done.returncode}")
 
 
 def move(old: Path, new: Path) -> None:
@@ -291,8 +304,16 @@ def move(old: Path, new: Path) -> None:
 def size_of(path: Path) -> int:
     """How much room a folder takes, in bytes."""
     total = 0
-    for where, _folders, names in os.walk(path):
+    for where, folders, names in os.walk(path):
+        if len(Path(where).relative_to(path).parts) >= DEEPEST:
+            folders[:] = []
         for name in names:
             with contextlib.suppress(OSError):
                 total += os.lstat(os.path.join(where, name)).st_blocks * 512
     return total
+
+
+def is_hollow(info: os.stat_result) -> bool:
+    """A file that says it is huge and takes next to no room. To copy or pack it would take for
+    ever, and fill the drive."""
+    return info.st_size > 10 * 1000**3 and info.st_blocks * 512 < info.st_size // 100

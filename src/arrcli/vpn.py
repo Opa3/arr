@@ -202,7 +202,7 @@ def show_config(ctx: Context, a: argparse.Namespace) -> int:
         ("Port-Weiterleitung", env.get("VPN_PORT_FORWARDING", "off")),
         ("Im Tunnel", install.tunnel_words(state)),
         ("Ports (über gluetun)", ", ".join(ports) or "-"),
-        ("HTTP-Proxy im Netz", f"http://{GLUETUN}:8888"),
+        ("HTTP-Proxy im Netz", f"http://{GLUETUN}:8888 (Anmeldung: arr credentials)"),
         ("Netz von arr", env.get("ARR_SUBNET", "-")),
     ]
     for field in providers.fields_for(env.get("VPN_SERVICE_PROVIDER", ""), state.vpn_type):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import os
 import pwd
 import shlex
@@ -21,6 +22,7 @@ from arrcli import (
     __version__,
     backrest,
     backup,
+    foreign,
     install,
     nascli,
     prepare,
@@ -36,7 +38,7 @@ from arrcli.config import Home, State, owner_of
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.nas import EXTERN, NFS, Plan, size_text
-from arrcli.ui import UserError
+from arrcli.ui import Console, UserError
 
 GET = "curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh"
 
@@ -47,7 +49,7 @@ def args(**values: object) -> argparse.Namespace:
     unset = {
         "destination": None, "hot": False, "move": False,
         "file": None, "dry_run": False, "no_start": False, "home": None, "config_dir": None,
-        "media_dir": None, "user": None, "snapshot": None,
+        "media_dir": None, "user": None, "snapshot": None, "sha256": None,
     }  # fmt: skip
     return nascli.args(**{**unset, **values})
 
@@ -160,13 +162,21 @@ def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
             return 1
     manifest, login = manifest_of(ctx, state, env, a.move, backup.measure(parts))
     with safeupdate.undisturbed(home):  # an update stops, starts and changes an app
-        private = _pack(ctx, a, file, parts, manifest, login)
+        total = hashlib.sha256()
+        private = _pack(ctx, a, file, parts, manifest, login, total)
     c.ok(f"Fertig: {file} ({size_text(file.stat().st_size)})")
+    c.dim(f"Prüfsumme (SHA-256): {total.hexdigest()}")
     c.warn("Die Sicherung enthält Passwörter und Schlüssel (.env, Konfiguration). Gut verwahren.")
     if not private:
         c.warn(
             f"In {target} gelten keine Dateirechte (eine SMB-Freigabe?): die Sicherung können dort "
             "auch andere lesen. Besser an einen Ort legen, an den nur du kommst."
+        )
+    media = Path(env.get("MEDIA_ROOT") or "/srv/media")
+    if any(backup.inside(target, folder) for folder in (media, home.config_root)):
+        c.warn(
+            f"In {target} schreiben auch die Dienste, sie könnten die Datei austauschen. Besser an "
+            "einen anderen Ort legen, oder die Prüfsumme aufheben und bei arr restore angeben."
         )
     if manifest.nas.get("login") and not login:
         c.warn("Die Zugangsdaten des NAS sind nicht dabei: nur root darf sie lesen (mit sudo).")
@@ -176,13 +186,13 @@ def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
             f"{', '.join(manifest.left_out)}."
         )
     if a.move:
-        _next_steps(ctx, file, state, env, manifest)
+        _next_steps(ctx, file, state, env, manifest, total.hexdigest())
     return 0
 
 
 def _pack(
     ctx: Context, a: argparse.Namespace, file: Path, parts: List[Tuple[Path, str]],
-    manifest: Manifest, login: str,
+    manifest: Manifest, login: str, total: hashlib._Hash,
 ) -> bool:  # fmt: skip
     """Stop, write, start. False if others can read the file."""
     c = ctx.console
@@ -195,7 +205,7 @@ def _pack(
             ctx.docker.compose("stop")
         size = size_text(manifest.size)
         c.say(f"Sichere {' und '.join(str(path) for path, _ in parts)} ({size}) nach {file} …")
-        private = backup.write(file, parts, manifest, login)
+        private = backup.write(file, parts, manifest, login, total)
         packed = True
     finally:
         if running and not (a.move and packed):
@@ -204,7 +214,12 @@ def _pack(
 
 
 def _next_steps(
-    ctx: Context, file: Path, state: State, env: Dict[str, str], manifest: Manifest
+    ctx: Context,
+    file: Path,
+    state: State,
+    env: Dict[str, str],
+    manifest: Manifest,
+    checksum: str,
 ) -> None:
     """The commands for the new server, ready to copy."""
     c = ctx.console
@@ -220,7 +235,7 @@ def _next_steps(
         ("Die Sicherung holen:", f"scp {here}:{shlex.quote(str(file))} ."),
         (
             "arr holen und alles wiederherstellen:",
-            f"{GET} | sudo bash -s -- --restore {shlex.quote(file.name)}",
+            f"{GET} | sudo bash -s -- --restore {shlex.quote(file.name)} --sha256 {checksum}",
         ),
     ]
     if manifest.media and not state.nas:
@@ -276,7 +291,12 @@ def cmd_restore(ctx: Context, a: argparse.Namespace) -> int:
         raise UserError("Welche Sicherung? arr restore DATEI oder ORDNER")
     path = Path(given).expanduser().resolve()
     if path.is_file():
+        checksum = (a.sha256 or "").strip().lower()
+        if checksum and backup.sum_of(path) != checksum:
+            raise backup.other_file(path)
         return _restore(ctx, a, path)
+    if a.sha256:
+        raise UserError("--sha256 gibt es nur für die Datei, die `arr backup` geschrieben hat.")
     if not path.is_dir():
         raise UserError(f"Die Sicherung {path} gibt es nicht.")
     repos = restic.repository(path)
@@ -323,6 +343,7 @@ def _restore(ctx: Context, a: argparse.Namespace, file: Path, source: Optional[P
     """``source``: where the person knows the backup from, if ``file`` is only a copy."""
     c = ctx.console
     saved = backup.read(file)
+    saved.checksum = (a.sha256 or "").strip().lower()
     target = _target(ctx, a, saved)
     _show(ctx, saved, target, source or file)
     if a.dry_run:
@@ -379,6 +400,10 @@ def _target(ctx: Context, a: argparse.Namespace, saved: Backup) -> Target:
                 f"noch einmal mit --home {home.path}"
             )
     config = _config_folder(a, saved, home, now)
+    if not replaces:
+        _check_place(home.path, "arr", "--home", given=bool(a.home or os.environ.get("ARR_HOME")))
+    if not (now.get("CONFIG_ROOT") or backup.inside(config, home.path)):
+        _check_place(config, "die Einstellungen", "--config-dir", given=bool(a.config_dir))
     puid, pgid = _owner(a, {**env, **{k: v for k, v in now.items() if v}})
     new_ctx = Context(home, c, Docker(home))
     target = Target(new_ctx, config, "", puid, pgid, replaces)
@@ -396,7 +421,41 @@ def _target(ctx: Context, a: argparse.Namespace, saved: Backup) -> Target:
         target.media = str(cmd._absolute(c.ask("Medienordner", default), "Medienordner"))
     if target.plan:
         target.media = target.plan.mount
+    if not now.get("MEDIA_ROOT"):
+        given = bool(a.media_dir)
+        _check_place(Path(target.media), "die Medien", "--media-dir", given, empty=False)
     return target
+
+
+_NOT_FOR_US = (
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/run",
+    "/sbin", "/sys", "/usr", "/var/cache", "/var/lib/cloud", "/var/lib/docker", "/var/lib/systemd",
+    "/var/log", "/var/run", "/var/spool", "/var/tmp",
+)  # fmt: skip
+_TOO_WIDE = ("/", "/home", "/opt", "/root", "/srv", "/var", "/var/lib")
+
+
+def _check_place(path: Path, what: str, option: str, given: bool, empty: bool = True) -> None:
+    """Where things go may come from the backup, and root is about to write there. If the person
+    has not named the folder (``given``), it must not be a hidden one like ``.ssh`` either, and
+    with ``empty`` there must not be anything in it yet."""
+    for way in (path, path.resolve()):
+        system = any(way.is_relative_to(p) for p in _NOT_FOR_US) or str(way) in _TOO_WIDE
+        hidden = not given and any(part.startswith(".") for part in way.parts)
+        if system or hidden or not path.is_absolute() or ".." in path.parts:
+            raise UserError(
+                f"{path} nehme ich nicht als Ordner für {what}: er gehört zum System oder ist "
+                f"versteckt. Einen anderen nennt {option}."
+            )
+    if given or not empty:
+        return
+    with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        there = [name for name in sorted(os.listdir(path)) if not backup.is_ours(name)]
+        if there:
+            raise UserError(
+                f"In {path} ist schon etwas ({', '.join(there[:3])}). Soll {what} trotzdem "
+                f"dorthin: noch einmal mit {option} {path}"
+            )
 
 
 def _config_folder(a: argparse.Namespace, saved: Backup, home: Home, now: Dict[str, str]) -> Path:
@@ -517,8 +576,9 @@ def _bring_back(target: Target, saved: Backup, start: bool) -> int:
         old = owner_of(saved.env)
         failed, tops = backup.unpack(
             saved.file, saved.manifest, main.stage, settings.stage if settings else None,
-            users={old[0]: target.puid}, groups={old[1]: target.pgid},
+            users={old[0]: target.puid}, groups={old[1]: target.pgid}, checksum=saved.checksum,
         )  # fmt: skip
+        _ask_about_links(target, saved, main, settings)
         for exchange in both:
             if exchange.new:
                 exchange.rights = tops.get(exchange.stage, exchange.rights)
@@ -529,6 +589,7 @@ def _bring_back(target: Target, saved: Backup, start: bool) -> int:
         for exchange in both:
             exchange.swap()
         _adapt(target, saved)
+        _ask_about_own_services(target, main)
         if target.replaces and start:
             ctx.docker.compose("up", "-d")
     except BaseException as error:
@@ -556,6 +617,71 @@ def _bring_back(target: Target, saved: Backup, start: bool) -> int:
         main.keep_archives(_inner(target))
         return _replaced(target, both, start)
     return _moved_in(target, saved, start)
+
+
+def _ask_about_links(
+    target: Target, saved: Backup, main: Exchange, settings: Optional[Exchange]
+) -> None:
+    """arr makes no links in these folders. A person may have (a service with much data on another
+    drive), or somebody who changed the backup."""
+    c, packed = target.ctx.console, saved.manifest.config
+    config = settings.stage if settings else main.stage / packed
+    found = foreign.strange_links(main.stage, config)
+    if not found:
+        return
+    c.warn("In der Sicherung sind Links, die aus ihr hinaus führen:")
+    for line in found:
+        c.say(f"  {line}")
+    if not _surely(c, "Hast du sie selbst angelegt, und führen sie auch hier an den Ort?"):
+        raise UserError(
+            "Mit diesen Links stelle ich nichts wieder her: Was die Dienste dort ablegen, landete "
+            "an diesen Orten. Sind sie von dir, dann noch einmal ohne -y und mit „j“ antworten."
+        )
+
+
+def _ask_about_own_services(target: Target, main: Exchange) -> None:
+    """``compose.custom.yaml`` belongs to the person, so it comes along. But a service in there
+    can be given the whole server, and the backup may have been in other hands."""
+    ctx, home, c = target.ctx, target.home, target.ctx.console
+    if not home.custom_services() and not _more_than_the_template(home):
+        return
+    with contextlib.suppress(OSError):
+        if home.custom_file.read_bytes() == (main.kept / home.custom_file.name).read_bytes():
+            return  # as it was here before
+    found = foreign.strange(
+        *ctx.docker.without_and_with_own(), config=target.config, media=Path(target.media)
+    )
+    c.say(f"Eigene Dienste in der Sicherung: {', '.join(home.custom_services()) or 'keine'}.")
+    if not found:
+        return
+    c.warn("Davon bekommt mehr als ein gewöhnlicher Container:")
+    for line in found:
+        c.say(f"  {line}")
+    if _surely(c, "Hast du das so eingerichtet, und soll es wieder gelten?"):
+        return
+    aside = home.custom_file.with_name(f"{home.custom_file.name}.aus-sicherung")
+    aside.unlink(missing_ok=True)
+    home.custom_file.rename(aside)
+    install.write_all(ctx, home.load_state(), home.env())
+    c.warn(
+        f"Deine eigenen Dienste starten deshalb noch nicht, sie liegen in {aside}. Nach einem "
+        f"Blick hinein: sudo mv {shlex.quote(str(aside))} {shlex.quote(str(home.custom_file))} "
+        "und sudo arr start"
+    )
+
+
+def _more_than_the_template(home: Home) -> bool:
+    """Something is in the file that the small reader of names has not seen."""
+    try:
+        lines = home.custom_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    return any(line.strip() and not line.lstrip().startswith("#") for line in lines)
+
+
+def _surely(c: Console, question: str) -> bool:
+    """Only a person who reads it can say yes: ``-y`` does not count."""
+    return c.interactive and c.confirm(question, default=False)
 
 
 def _room(both: List[Exchange], size: int) -> None:

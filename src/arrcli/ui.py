@@ -4,10 +4,21 @@ from __future__ import annotations
 
 import getpass
 import os
+import re
 import sys
 from typing import List, Optional
 
 _COLORS = {"red": "31", "green": "32", "yellow": "33", "blue": "34", "bold": "1", "dim": "2"}
+
+CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+"""What a terminal obeys instead of showing it, apart from tab and a new line: it can wipe a line
+that was printed before, or write to the clipboard."""
+
+
+def tidy(text: str) -> str:
+    """Text as it can go to a terminal. Much of it was written by others: the names and answers of
+    services, what is in a backup, the name of a share."""
+    return CONTROL.sub("\N{REPLACEMENT CHARACTER}", str(text))
 
 
 class UserError(Exception):
@@ -30,22 +41,22 @@ class Console:
         return f"\033[{_COLORS[color]}m{text}\033[0m"
 
     def say(self, text: str = "") -> None:
-        print(text, flush=True)
+        print(tidy(text), flush=True)
 
     def head(self, text: str) -> None:
-        print(f"\n{self._paint(text, 'bold')}", flush=True)
+        print(f"\n{self._paint(tidy(text), 'bold')}", flush=True)
 
     def ok(self, text: str) -> None:
-        print(f"{self._paint('✓', 'green')} {text}", flush=True)
+        print(f"{self._paint('✓', 'green')} {tidy(text)}", flush=True)
 
     def warn(self, text: str) -> None:
-        print(f"{self._paint('!', 'yellow')} {text}", flush=True)
+        print(f"{self._paint('!', 'yellow')} {tidy(text)}", flush=True)
 
     def fail(self, text: str) -> None:
-        print(f"{self._paint('✗', 'red')} {text}", file=sys.stderr, flush=True)
+        print(f"{self._paint('✗', 'red')} {tidy(text)}", file=sys.stderr, flush=True)
 
     def dim(self, text: str) -> None:
-        print(self._paint(text, "dim"), flush=True)
+        print(self._paint(tidy(text), "dim"), flush=True)
 
     # --- questions ------------------------------------------------------------------------
 
@@ -54,7 +65,7 @@ class Console:
         if not self.interactive:
             return default
         suffix = f" [{default}]" if default and not secret else ""
-        prompt = f"{question}{suffix}: "
+        prompt = tidy(f"{question}{suffix}: ")
         answer = getpass.getpass(prompt) if secret else input(prompt)
         return answer.strip() or default
 
@@ -65,7 +76,7 @@ class Console:
             return default
         hint = "J/n" if default else "j/N"
         while True:
-            answer = input(f"{question} [{hint}]: ").strip().lower()
+            answer = input(tidy(f"{question} [{hint}]: ")).strip().lower()
             if not answer:
                 return default
             if answer in ("j", "ja", "y", "yes"):
