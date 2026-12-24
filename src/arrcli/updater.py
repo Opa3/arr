@@ -43,6 +43,9 @@ REQUEST_ID = re.compile(r"^[0-9A-Za-z-]{8,64}$")
 
 UNIT = "arr-updater"
 
+PAUSE = 10
+"""Seconds from the end of one run of the service to the next one."""
+
 LAST_WITHOUT = {"audioarr": (0, 16, 0), "filmarr": (0, 7, 0)}
 """The last releases of the apps that do not know the button yet."""
 
@@ -201,6 +204,7 @@ class Systemd:
         self.folder.mkdir(parents=True, exist_ok=True)
         for file, text in zip(self.files, (path_unit(home), service_unit(home))):
             file.write_text(text, encoding="utf-8")
+            file.chmod(0o644)  # whatever the umask is: root runs what stands there
         for args in (
             ("daemon-reload",),
             ("reset-failed", f"{UNIT}.path", f"{UNIT}.service"),  # fails if there is nothing
@@ -271,13 +275,14 @@ def service_unit(home: Home) -> str:
         "Description=arr: update AudioARR or Filmarr on request",
         "Wants=network-online.target",
         "After=network-online.target docker.service",
-        "# An app that asks without end is not listened to for a while.",
-        "StartLimitIntervalSec=10min",
-        "StartLimitBurst=20",
+        "# With a limit, systemd would stop watching for good once it is reached. The pause below",
+        "# does instead, for an app that asks without end and for a Docker that does not answer.",
+        "StartLimitIntervalSec=0",
         "",
         "[Service]",
         "Type=oneshot",
         f"ExecStart={command}",
+        f"ExecStopPost=/bin/sleep {PAUSE}",
         "Environment=HOME=/root",
         "TimeoutStartSec=1h",
         "",

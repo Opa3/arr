@@ -50,6 +50,8 @@ class World:
         self.pull_says = ""
         self.fails: Dict[str, str] = {}  # "stop" or "up 0.17.0" -> what Docker says
         self.up_with: Optional[str] = None
+        self.stopping = False
+        """A "stop" whose caller is gone: Docker goes on with it."""
         self.fixed_image = ""
         self.past_restarts = 0
         self.looks = 0
@@ -69,7 +71,9 @@ class World:
         if what in self.fails:
             raise UserError(self.fails[what])
         if words == ["stop"]:
-            self.up_with = None
+            self.up_with, self.stopping = None, False
+        elif words == ["up"] and self.stopping:
+            pass  # it still runs, so there is nothing to do
         elif words == ["up"]:
             self.up_with, self.looks = self.version, 0
             with self.database.open("a", encoding="utf-8") as out:
@@ -81,6 +85,8 @@ class World:
         return self.past_restarts + (self.looks if self.up_with in self.crashing else 0)
 
     def state(self, name: str) -> Optional[Tuple[str, str]]:
+        if self.stopping:
+            self.up_with, self.stopping = None, False
         if self.up_with is None:
             return None
         if self.up_with in self.crashing:
@@ -347,8 +353,19 @@ def test_the_settings_cannot_be_copied(
     monkeypatch.setattr(files, "copy_folder", broken)
     job = update(ctx, "0.17.0")
     assert (job.state, job.code) == ("failed", "backup_failed")
-    assert world.done == ["pull 0.17.0", "stop", "up 0.16.0"] and world.version == "0.16.0"
+    assert world.done == ["pull 0.17.0", "stop", "stop", "up 0.16.0"]
+    assert world.up_with == world.version == "0.16.0"
     assert nothing_left(ctx.home) and kept(ctx.home) == []
+
+
+def test_the_old_version_does_not_come_back(
+    ctx: Context, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not the fault of the update, but nobody may read "the old version runs" then."""
+    monkeypatch.setattr(files, "copy_folder", lambda *a: files.move(Path("/no"), Path("/no")))
+    world.crashing = ["0.16.0"]
+    job = update(ctx, "0.17.0")
+    assert (job.state, job.code) == ("broken", "backup_failed") and "Neustarts" in job.detail
 
 
 def test_neither_version_runs(ctx: Context, world: World) -> None:
@@ -411,6 +428,17 @@ def test_cut_off_before_the_new_version(
     assert world.up_with == world.version == "0.16.0"
     assert "0.17.0" not in world.database.read_text()
     assert nothing_left(ctx.home)
+
+
+def test_cut_off_while_docker_stops_the_app(
+    ctx: Context, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """arr is gone, Docker is not: it stops the app only after arr has come back."""
+    cut_at(ctx, world, monkeypatch, "backup")
+    world.stopping = True
+    job = recover(ctx)
+    assert job and (job.state, job.code) == ("failed", "interrupted")
+    assert world.up_with == "0.16.0" and not world.stopping
 
 
 def test_cut_off_while_the_new_version_started(

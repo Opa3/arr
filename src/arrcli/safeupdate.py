@@ -395,11 +395,17 @@ def _drop_partial(home: Home, name: str) -> None:
 def _undo_backup(ctx: Context, job: Job, report: Report, why: Stop) -> Job:
     """The settings could not be copied. Nothing was replaced: start the old version again."""
     _drop_partial(ctx.home, job.app)
+    # Was arr cut off, Docker may still be busy stopping the app: "up" would find it running and
+    # leave it alone. This one waits until it has stopped.
+    with contextlib.suppress(UserError):
+        ctx.docker.compose("stop", job.app, capture=True)
     try:
         _up(ctx, job.app)
+        _wait_until_well(ctx, job.app)
         state = "failed"
-    except UserError as error:
-        why.detail, state = f"{why.detail}\n{error}", "broken"
+    except (UserError, Stop) as error:
+        said = f"{WORDS[error.code]} {error.detail}" if isinstance(error, Stop) else error
+        why.detail, state = f"{why.detail}\n{said}", "broken"
     journal_file(ctx.home).unlink(missing_ok=True)
     return finish(job, state, report, why)
 

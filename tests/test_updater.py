@@ -285,6 +285,8 @@ def test_the_units() -> None:
     start = f'ExecStart="{sys.executable}" "{updater.program()}" --home "/opt/arr" updater run'
     assert start in work.splitlines()
     assert updater.program().is_file()
+    # a limit would end the watching for good, no pause would let an app keep the server busy
+    assert "StartLimitIntervalSec=0" in work and "ExecStopPost=/bin/sleep 10" in work
     odd = updater.service_unit(Home(Path('/srv/a b/100%/"x"/$HOME')))
     assert '--home "/srv/a b/100%%/\\"x\\"/$$HOME"' in odd
 
@@ -331,7 +333,12 @@ def test_on_and_off(
     installed: Path, calls: Calls, systemd: SimpleNamespace, as_root: None,
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
-    assert run(installed, "-y", "updater", "on") == 0
+    before = os.umask(0)  # root runs what the units say, so nobody else may write there
+    try:
+        assert run(installed, "-y", "updater", "on") == 0
+    finally:
+        os.umask(before)
+    assert {p.stat().st_mode & 0o777 for p in systemd.folder.iterdir()} == {0o644}
     assert state(installed)["updater"] is True
     assert "/arr/inbox" in (installed / "compose.yaml").read_text()
     assert (installed / "updater" / "filmarr" / "status" / "status.json").exists()

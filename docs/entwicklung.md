@@ -291,6 +291,17 @@ Im Dezember 2026 einmal von Hand durchgespielt, vor 0.4.0: die echten Images in 
 - die Oberfläche in `tmux`, und `get.sh` gegen das echte GitHub
 - Watchtower, Autoheal, Dockhand und Newt (mit `cap_drop: ALL`) starten und laufen
 
+Der Update-Knopf danach, nach 0.4.0: AudioARR und Filmarr aus ihrem Quelltext mit erfundenen
+Versionsnummern, eine eigene Registry unter dem Namen `ghcr.io`, ein Nachbau der Release-Liste von
+GitHub (`ARR_GITHUB_API`) und systemd 252 in einem Container, der `arr` und den Docker-Socket hat:
+
+- `arr updater on`, ein Klick im Browser, das Update in beiden Apps, auch beide zugleich (`arr` nimmt
+  eins nach dem anderen)
+- eine Version, die beim Start die Einstellungen löscht und abstürzt, und eine, die läuft und nie
+  antwortet: die alte kommt mit ihren Einstellungen zurück
+- `arr` mitten im Update hart beendet, an zufälligen Stellen: systemd startet es wieder, und App,
+  `.env` und die Meldung in der App passen danach zusammen
+
 ## Was noch nicht gegen echte Dienste lief
 
 Gebaut nach Dokumentation und Quellen und mit Nachbauten getestet, aber nicht an der echten Sache
