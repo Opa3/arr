@@ -294,6 +294,28 @@ def test_down_works_with_broken_files_too(tmp_path: Path, monkeypatch: pytest.Mo
         docker.down()
 
 
+def test_an_old_image_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tags = {"sha256:1": "[]", "sha256:2": '["radarr:mine"]', "sha256:3": "null"}
+    removed: List[str] = []
+
+    def run(command: List[str], **kwargs: Any) -> Any:
+        number, code, out = command[-1], 0, ""
+        if command[2] == "rm":
+            removed.append(number)
+            code = 1 if number == "sha256:3" else 0  # a container has it
+        elif number in tags:
+            out = tags[number]
+        else:
+            code = 1
+        return type("Done", (), {"returncode": code, "stdout": f"{out}\n", "stderr": ""})()
+
+    docker = installed(tmp_path, ["movies"])
+    monkeypatch.setattr("arrcli.docker.subprocess.run", run)
+    assert [docker.drop_image(f"sha256:{n}") for n in (1, 2, 3, 4)] == [True, True, False, True]
+    assert removed == ["sha256:1", "sha256:3"]
+    assert docker.image_id("sha256:4") == ""
+
+
 def test_the_addresses_in_docker_networks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     docker = installed(tmp_path, ["movies"])
     answers = {"ls": "aaa\nbbb\n", "inspect": "172.17.0.1 \n172.29.60.1 fd00::1 \n"}

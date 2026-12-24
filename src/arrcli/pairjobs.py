@@ -63,6 +63,8 @@ server replaces may exist nowhere else, so it is kept."""
 HALF_FILE = "bringing.json"
 """A copy is just being brought in: ``.env`` may be the one of the other server."""
 RECENT_FILE = "recent.json"
+IMAGES_FILE = "images.json"
+"""Images that were replaced here by newer ones (``ids``)."""
 ASIDE = "before-"
 MISSING = "fehlt"
 TRIES = 3
@@ -457,6 +459,7 @@ def practice(job: Job) -> None:
         index = bring(job)
     _need_docker(job)
     bring_images(job, index)
+    _drop_old_images(job)
     state = job.ctx.home.load_state()
     if NEWT in state.services() and not has_newt(job.member):
         job.note("Newt hat hier keine eigene Site und startet bei einer Übernahme nicht.")
@@ -478,10 +481,23 @@ def bring_images(job: Job, index: Index) -> None:
             job.note(f"Das Image {name} gibt es nur auf {index.server}, es wurde dort gebaut.")
             continue
         job.ctx.console.say(f"Image {name} …")
+        before = docker.image_id(name)
         try:
             docker.bring_image(name, address)
         except UserError as error:
             job.note(str(error))
+            continue
+        if before:
+            old = job.local.load(IMAGES_FILE).get("ids", [])
+            job.local.save(IMAGES_FILE, {"ids": sorted({*old, before})})
+
+
+def _drop_old_images(job: Job) -> None:
+    """Nobody works on a server that waits: with every update its disk would get fuller."""
+    old = job.local.load(IMAGES_FILE).get("ids", [])
+    if old:
+        left = [number for number in old if not job.ctx.docker.drop_image(number)]
+        job.local.save(IMAGES_FILE, {"ids": left})
 
 
 def look_at_server(job: Job, state: State) -> None:

@@ -491,6 +491,26 @@ class Docker:
                 lines = (done.stderr or "").strip().splitlines()
                 raise UserError(f"Image {name}: {lines[-1] if lines else 'ging nicht'}")
 
+    def image_id(self, image: str) -> str:
+        """Empty if there is no such image here."""
+        result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    def drop_image(self, number: str) -> bool:
+        """Remove an image that nobody here has a name for any more. ``False`` if that did not work,
+        because a container still has it."""
+        named = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{json .RepoTags}}", number],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        if named.returncode != 0 or json.loads(named.stdout or "null"):
+            return True  # it is gone, or somebody wants it under another name
+        command = ["docker", "image", "rm", number]
+        return subprocess.run(command, capture_output=True, text=True, check=False).returncode == 0
+
     def exec(self, container: str, *command: str) -> str:
         result = subprocess.run(
             ["docker", "exec", container, *command],

@@ -55,6 +55,9 @@ class Server:
         """Its containers: running or exited."""
         self.images = {RADARR: "radarr@sha256:1"}
         self.brought: List[str] = []
+        self.dropped: List[str] = []
+        self.held: Set[str] = set()
+        """Images that a container still has."""
         self.devices: List[Any] = []
         self.networks: List[Any] = []
         """Those of others."""
@@ -234,6 +237,11 @@ def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
         lab.now.images[name] = address
         lab.now.brought.append(address)
 
+    def drop_image(self: Docker, number: str) -> bool:
+        if number not in lab.now.held:
+            lab.now.dropped.append(number)
+        return number not in lab.now.held
+
     def containers(self: Docker, running: bool = False) -> List[str]:
         if not lab.now.docker:
             raise UserError("Cannot connect to the Docker daemon")
@@ -241,7 +249,8 @@ def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
 
     for name, fake in (
         ("compose", compose), ("halt", halt), ("bring_image", bring_image),
-        ("project_containers", containers),
+        ("drop_image", drop_image), ("project_containers", containers),
+        ("image_id", lambda _, name: lab.now.images.get(name, "")),
         ("ps_text", lambda _: "".join(f"{n}|{s}||{n}\n" for n, s in lab.now.states.items())),
         ("running", lambda _: sorted(lab.now.running)),
         ("running_services", lambda _: sorted(lab.now.running)),
@@ -757,6 +766,20 @@ def test_the_images_of_the_other_server(both: Lab) -> None:
     assert two.brought == ["radarr@sha256:2"]
     two.job("practice")
     assert two.brought == ["radarr@sha256:2"]
+
+
+def test_old_images_do_not_pile_up(both: Lab) -> None:
+    one, two = both.one, both.two
+    two.held = {"radarr@sha256:1"}  # by a container from when this one had the lead
+    for number in (2, 3):
+        one.images[RADARR] = f"radarr@sha256:{number}"
+        one.job("copy")
+        two.job("practice")
+    assert two.dropped == ["radarr@sha256:2"]
+    two.held.clear()
+    two.job("practice")
+    two.job("practice")
+    assert two.dropped == ["radarr@sha256:2", "radarr@sha256:1"]
 
 
 def test_an_update_right_before_the_takeover(both: Lab) -> None:
