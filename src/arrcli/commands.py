@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from arrcli import __version__, firstrun, install, nascli, newt, prepare, proxy, vpn
+from arrcli import __version__, firstrun, install, nascli, newt, prepare, proxy, safeupdate, vpn
 from arrcli.catalog import (
     CADDY,
     GLUETUN,
@@ -26,6 +26,7 @@ from arrcli.catalog import (
     SERVICES,
     docker_access,
     service_titles,
+    updatable,
 )
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
 from arrcli.connect import links, logins, overview, setup, wire
@@ -523,6 +524,9 @@ def _final(
     apps = [SERVICES[n].title for n in ("audioarr", "filmarr") if n in services]
     if apps:
         todo.append(f"in {' und '.join(apps)} die Anmeldung (zum Beispiel Keycloak) einrichten")
+        todo.append(
+            f"{' und '.join(apps)} per Knopf aktualisieren (freiwillig): `sudo arr updater on`"
+        )
     if "mousehole" in state.services():
         todo.append(
             f"Mousehole öffnen (http://{ip}:5010, Passwort: arr credentials) und den "
@@ -608,7 +612,60 @@ def cmd_pull(ctx: Context, a: argparse.Namespace) -> int:
     return 0
 
 
+def _update_apps(ctx: Context, a: argparse.Namespace) -> int:
+    """``arr update audioarr``: only this app, with a copy of its settings and a way back."""
+    c = ctx.console
+    for name in a.services:
+        if name not in updatable(list(SERVICES)):
+            raise UserError(
+                "Einzeln aktualisiert arr AudioARR und Filmarr (arr update audioarr). Die anderen "
+                f"Dienste kommen alle zusammen: arr update, oder `arr pull {name}` und "
+                f"`arr start {name}`."
+            )
+    names = _services_arg(ctx, list(dict.fromkeys(a.services)))
+    wanted = {"audioarr": a.audioarr or "", "filmarr": a.filmarr or ""}
+    c.say(
+        f"arr lädt die neue Version, stoppt {service_titles(names)}, sichert die Einstellungen "
+        "und startet neu. Läuft die neue Version nicht, kommt die alte zurück."
+    )
+    if not c.confirm("Jetzt aktualisieren?", default=c.interactive):
+        c.say("Abgebrochen.")
+        return 1
+    seen: List[Tuple[str, str]] = []
+
+    def report(job: safeupdate.Job) -> None:
+        if job.state == "running" and (job.app, job.step) not in seen:
+            seen.append((job.app, job.step))
+            c.say(f"  {job.title}: {safeupdate.STEP_WORDS[job.step]} …")
+
+    failed = False
+    with safeupdate.alone(ctx.home, wait=False):
+        cut_off = safeupdate.recover(ctx, report)
+        if cut_off:
+            c.warn(f"Ein früheres Update von {cut_off.title}: {cut_off.words()}")
+        for name in names:
+            try:
+                job = safeupdate.update(ctx, name, wanted[name].lstrip("v"), report=report)
+            except KeyboardInterrupt:
+                c.warn("Unterbrochen. arr stellt den Stand von vorher wieder her …")
+                stopped = safeupdate.recover(ctx, report)
+                c.say(stopped.words() if stopped else "Geändert wurde nichts.")
+                return 130
+            if job.state == "done":
+                c.ok(job.words())
+            elif job.code == "not_newer" and not wanted[name]:
+                c.ok(f"{job.title} {job.old} ist schon die neueste Version, die du haben kannst.")
+            else:
+                failed = True
+                c.fail(f"{job.title}: {job.words()}")
+                if job.detail:
+                    c.dim(job.detail)
+    return 1 if failed else 0
+
+
 def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
+    if a.services:
+        return _update_apps(ctx, a)
     c = ctx.console
     state, env = _load(ctx)
     changes = {"AUDIOARR_VERSION": a.audioarr, "FILMARR_VERSION": a.filmarr}
@@ -632,12 +689,13 @@ def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
     if not c.confirm("Jetzt alle Container aktualisieren?", default=False):
         c.say("Abgebrochen.")
         return 1
-    changed = install.write_all(ctx, state, env)
-    install.check_compose(ctx)
-    install.check_app_images(ctx, state, env)
-    ctx.docker.compose("pull")
-    ctx.docker.compose("up", "-d")
-    install.wait_for_containers(ctx, state.services(), seconds=90)
+    with safeupdate.undisturbed(ctx.home):  # not in the middle of one from the button
+        changed = install.write_all(ctx, state, env)
+        install.check_compose(ctx)
+        install.check_app_images(ctx, state, env)
+        ctx.docker.compose("pull")
+        ctx.docker.compose("up", "-d")
+        install.wait_for_containers(ctx, state.services(), seconds=90)
     install.reload_proxy(ctx, state, changed)
     c.ok("Aktualisiert.")
     for text in firstrun.notes(state):

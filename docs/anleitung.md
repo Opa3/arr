@@ -418,6 +418,8 @@ alle.
 | `arr logs [-f] [--tail N] [Dienst …]` | Logs |
 | `arr pull [Dienst …]` | neue Images laden, ohne etwas umzustellen |
 | `arr update [--audioarr X.Y.Z] [--filmarr X.Y.Z]` | Images laden und neu starten, auf Wunsch AudioARR und Filmarr auf eine Version stellen |
+| `arr update audioarr\|filmarr …` | nur diese App, auf die neueste Version, mit Sicherung und Rückweg, siehe [unten](#audioarr-und-filmarr-aktualisieren) |
+| `arr updater …` | der Update-Knopf in AudioARR und Filmarr: `status`, `on`, `off`, siehe [Per Knopf](#per-knopf-aus-der-app) |
 | `arr add Paket\|Dienst …` | dazunehmen, starten |
 | `arr remove Paket\|Dienst …` | wegnehmen; die Einstellungen in `config/` bleiben liegen. Einen Dienst muss es mindestens geben, alle zusammen entfernt `arr destroy` |
 | `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#9-einstellungen-und-geheimnisse) |
@@ -1148,16 +1150,64 @@ auch eigene Zeilen und Verweise auf andere Werte wie `${MEDIA_ROOT}/mehr`).
 **Die Dienste von Drittanbietern** (Radarr, Jellyfin …) laufen auf `:latest`: `arr update` lädt
 neue Images und startet neu. `arr pull` lädt nur vor, ohne etwas zu ändern.
 
-**AudioARR und Filmarr** (wenn installiert) haben feste Versionen in `.env`, damit ein Update nicht überrascht. Neue
-Versionen stehen in deren Änderungsprotokoll, und manche bauen die Datenbank um. Deshalb erst
-sichern, dann stellen:
+### AudioARR und Filmarr aktualisieren
+
+Die beiden haben feste Versionen in `.env`, damit ein Update nicht überrascht. Was neu ist, steht in
+ihrem Änderungsprotokoll. So kommt eine App auf die neueste Version, oder mit `--audioarr 0.16.0` auf
+eine bestimmte neuere:
 
 ```bash
-arr backup /srv/backups
-arr update --audioarr 0.16.0 --filmarr 0.7.0
+sudo arr update audioarr
 ```
 
-`arr backup` stoppt, was läuft, auch deine eigenen Dienste (damit die Datenbanken ruhig sind), packt
+`arr` geht dabei so vor, dass eine schlechte Version nichts kostet:
+
+1. Es fragt GitHub, welche Versionen veröffentlicht sind, und lädt das Image. Die alte Version läuft
+   solange weiter.
+2. Es stoppt nur diese App und kopiert ihre Einstellungen samt Datenbank nach
+   `/opt/arr/updater/audioarr/backups`. Reicht der Platz dafür nicht, fängt es gar nicht erst an.
+3. Es startet die neue Version und wartet bis zu fünf Minuten, bis sie sich gesund meldet.
+4. Stürzt sie ab oder meldet sie sich nicht, kommen die alte Version **und** die Einstellungen von
+   vorher zurück. Das Log der gescheiterten Version liegt in `/opt/arr/updater/audioarr/`.
+
+Alle anderen Dienste laufen weiter. Die letzten drei Kopien bleiben liegen. Fällt mittendrin der Strom
+aus, bringt `sudo arr updater run` die App wieder in Ordnung; ist der Knopf eingeschaltet, geschieht
+das nach dem Neustart von selbst.
+
+`arr update --audioarr 0.16.0 --filmarr 0.7.0` (ohne den Namen einer App) stellt die Versionen und lädt
+zugleich alle anderen Dienste neu. Diesen Rückweg hat es nicht, deshalb vorher `arr backup`.
+
+### Per Knopf aus der App
+
+Auf Wunsch stößt ein Admin das Update in AudioARR oder Filmarr selbst an, unter **System → Updates**
+mit „Jetzt aktualisieren“. Einschalten, einmal auf dem Server:
+
+```bash
+sudo arr updater on
+```
+
+Es ist aus, bis du es einschaltest, und geht nur hier, nicht aus der App. `arr updater` zeigt, ob es
+läuft und wie das letzte Update ausging, `sudo arr updater off` nimmt alles zurück. Den Knopf kennen
+AudioARR ab 0.17.0 und Filmarr ab 0.8.0; ältere Versionen holt `sudo arr update audioarr`.
+
+Die Apps sind oft aus dem Internet erreichbar, und wer Docker steuert, dem gehört der Server. Darum
+bekommen sie **keinen Docker-Zugang**, und `arr` öffnet keinen Port:
+
+- Die App legt nur eine kleine Datei in einen Ordner: „Bitte bring mich auf Version 0.17.0.“
+- Ein systemd-Dienst (`arr-updater`) sieht die Datei und startet `arr` als root. `arr` prüft selbst bei
+  GitHub, ob es diese Version gibt und ob sie neuer ist als die laufende. Image, Ordner und Befehle
+  kommen von `arr`, nie aus der Datei.
+- Wie weit es ist, schreibt `arr` in einen zweiten Ordner, den die App nur lesen darf.
+
+Selbst eine übernommene App kann darüber also nur eines: sich auf eine veröffentlichte neuere Version
+bringen. In den Apps dürfen nur angemeldete Admins drücken, ein API-Key genügt nicht.
+
+Steht das Image in `compose.custom.yaml` anders fest, lässt `arr` es in Ruhe und sagt das in der App.
+Ohne systemd (`arr updater on` sagt es) ruft ein eigener Zeitplan `arr updater run` als root auf.
+
+### Sichern
+
+`arr backup /srv/backups` stoppt, was läuft, auch deine eigenen Dienste (damit die Datenbanken ruhig sind), packt
 `/opt/arr` ohne Jellyfins Zwischenspeicher in ein `.tar.gz` und startet genau das wieder. `--hot`
 sichert, ohne zu stoppen. Liegen die Einstellungen der Dienste nicht unter `/opt/arr` (`CONFIG_ROOT`
 in `.env`), kommen sie mit hinein, im Archiv unter `arr-config/`. Die Medien sichert das nicht.
@@ -1232,7 +1282,9 @@ leeren Ordner alles für gelöscht. Nach dem Kopieren: `sudo arr start`.
 
 **4. Was außerhalb von `arr` liegt**, nennt `restore` am Ende: DNS und Portfreigaben, die Zieladresse in
 einem eigenen Proxy, das System im Hub von Beszel, und jede Einstellung der Dienste, in der noch die
-Adresse des alten Servers steht. Pangolin braucht nichts: Newt meldet sich vom neuen Server. Nicht
+Adresse des alten Servers steht. War der [Update-Knopf](#per-knopf-aus-der-app)
+der Apps an, braucht der neue Server ihn noch einmal: `sudo arr updater on`. Pangolin braucht nichts:
+Newt meldet sich vom neuen Server. Nicht
 dabei ist, was deine eigenen Dienste außerhalb von `/opt/arr` ablegen (andere Ordner, Docker-Volumes);
 `arr backup` zählt es auf. Auf MyAnonamouse kann die Sitzung an der Adresse hängen: läuft Mousehole
 ohne VPN, gilt der Cookie auf dem neuen Anschluss vielleicht nicht mehr.
@@ -1308,6 +1360,9 @@ YAMS und sichert vorher beides.
 | Pangolin zeigt eine Ressource, aber die Seite lädt nicht | der Dienst ist für Newt nicht freigegeben (`arr newt status` zeigt, was Newt erreicht), oder in Pangolin steht der Port von der Serverseite statt des Ports im Container (Zeile aus `arr newt status` nehmen). |
 | Autoheal startet nichts neu, obwohl ein Dienst hängt | Autoheal sieht nur Container mit Healthcheck. `docker inspect --format '{{.State.Health.Status}}' NAME` zeigt, ob der Container einen hat; ohne Healthcheck bleibt er unberührt. |
 | Dockhand, qui oder Homarr lassen jeden herein | qui und Homarr sind offen, bis das erste Konto angelegt ist. Dockhand bleibt auch danach offen: unter Settings → Authentication die Anmeldung einschalten. Sofort tun und den Port nicht ins Internet stellen. |
+| Der Knopf „Jetzt aktualisieren“ fehlt in AudioARR oder Filmarr | es gibt gerade keine neuere Version, der Update-Hinweis ist aus (Einstellungen der App), die App ist älter als 0.17.0 (AudioARR) oder 0.8.0 (Filmarr), oder `sudo arr updater on` fehlt noch. `arr updater` zeigt den Stand. |
+| Die App meldet, `arr` habe sich nicht gerührt | der systemd-Dienst läuft nicht: `sudo arr updater` sagt es, `sudo arr updater on` legt ihn neu an, `journalctl -u arr-updater` zeigt, was er zuletzt gesagt hat. |
+| Ein Update ging schief | in der App unter System → Updates und mit `sudo arr updater` steht der Grund. Die alte Version läuft wieder; das ganze Log der neuen liegt in `/opt/arr/updater/<App>/<Version>.log`. |
 | `arr self-update` scheitert beim Holen | Netz und lokale Änderungen im Ordner von `arr` prüfen. Nur bei einer eigenen privaten Kopie: `GITHUB_TOKEN` (Leserecht) in der Umgebung. |
 | „Das NAS ließ sich nicht einbinden“ | die Meldung darunter nennt die wahrscheinliche Ursache. Bei NFS meist: die Adresse des Servers ist am NAS nicht zugelassen („access denied by server“) oder der Pfad stimmt nicht (`showmount -e <NAS>` zeigt die Pfade); bei SMB: Benutzer oder Passwort, oder die SMB-Version (`--nas-options vers=3.0`, bei alten Geräten `vers=2.1`). |
 | „Das NAS ist nicht eingebunden … Die Dienste würden sonst in einen leeren Ordner schreiben“ | der Medienordner fehlt (NAS aus beim Hochfahren, Netz weg). `sudo arr nas mount`, danach `arr restart`. `arr nas status` zeigt, was fehlt. |

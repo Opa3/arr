@@ -6,6 +6,13 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Neu
 
+- **AudioARR und Filmarr per Knopf aktualisieren** (freiwillig, aus): `sudo arr updater on`, danach
+  gibt es in den Apps unter System → Updates „Jetzt aktualisieren“ (ab AudioARR 0.17.0 und Filmarr
+  0.8.0). Die Apps bekommen dafür keinen Docker-Zugang: sie legen einen Auftrag in einen Ordner, `arr`
+  prüft ihn und führt ihn aus.
+- **`arr update audioarr`** (oder `filmarr`) aktualisiert nur diese App, auf Wunsch auf eine bestimmte
+  Version: Image laden, Einstellungen kopieren, neue Version starten. Läuft sie nicht, kommen die alte
+  Version und die Einstellungen von vorher zurück.
 - **Jellyfin, Audiobookshelf und Seerr richten sich selbst ein**: `arr connect` (und damit jede neue
   Installation) legt in Jellyfin und Audiobookshelf den Admin „admin“ mit einem zufälligen Passwort an
   (`arr credentials` zeigt es), dazu die Bibliotheken für Filme, Serien, 4K, Hörbücher und E-Books, und

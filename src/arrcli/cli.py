@@ -6,7 +6,7 @@ import argparse
 import sys
 from typing import List, Optional
 
-from arrcli import backupcli, custom, nascli, newtcli, proxy, proxycli, tui, vpn
+from arrcli import backupcli, custom, nascli, newtcli, proxy, proxycli, tui, updatercli, vpn
 from arrcli import commands as cmd
 from arrcli.catalog import all_settings
 from arrcli.config import Home
@@ -21,6 +21,8 @@ Beispiele:
   arr install --packages audiobooks,movies,requests --media-dir /srv/media
   arr start | stop | restart [Dienst]    alle oder einzelne Dienste
   arr update                          neue Images laden und neu starten
+  arr update audioarr                 nur AudioARR, mit Sicherung und Weg zurück
+  arr updater on                      der Update-Knopf in AudioARR und Filmarr
   arr backup /srv/backups             alles sichern, was arr und die Dienste eingestellt haben
   arr backup /home/alex --move        umziehen: einpacken, danach bleibt hier alles gestoppt
   arr restore arr-backup-….tar.gz     zurückspielen, hier oder auf dem neuen Server
@@ -156,7 +158,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tail", type=int, default=200)
 
     add("status", cmd.cmd_status, "zeigen, was läuft")
-    p = add("update", cmd.cmd_update, "alle Container aktualisieren")
+    p = add("update", cmd.cmd_update, "alle Container aktualisieren, oder nur AudioARR, Filmarr")
+    p.add_argument(
+        "services", nargs="*", metavar="App",
+        help="audioarr, filmarr: nur diese App auf das neueste Release, mit Sicherung der "
+             "Einstellungen und zurück zur alten Version, wenn die neue nicht läuft",
+    )  # fmt: skip
     p.add_argument("--audioarr", metavar="VERSION", help="AudioARR auf diese Version stellen")
     p.add_argument("--filmarr", metavar="VERSION", help="Filmarr auf diese Version stellen")
 
@@ -315,6 +322,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("names", nargs="*", metavar="Dienst")
     p.add_argument("--no-apply", action="store_true", help="bei allow und deny: nur schreiben")
+
+    p = add(
+        "updater",
+        updatercli.cmd_updater,
+        "der Update-Knopf in AudioARR und Filmarr: status, on, off",
+    )
+    p.add_argument(
+        "action",
+        choices=updatercli.ACTIONS,
+        metavar="Aktion",
+        nargs="?",
+        default="status",
+        help="status (Vorgabe) | on | off | run (das ruft systemd auf)",
+    )
 
     p = add("custom", custom.cmd_custom, "eigene Dienste in compose.custom.yaml")
     p.add_argument("action", choices=custom.ACTIONS, nargs="?", default="list",

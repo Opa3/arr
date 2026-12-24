@@ -26,6 +26,9 @@ src/arrcli/
   nascli.py              `arr nas` und die Fragen des Assistenten (auch aus `arr install`)
   newt.py                Pangolin-Newt: was es erreichen darf (reine Funktionen), Warnungen, Fragen
   newtcli.py             `arr newt`: ansehen, freigeben, zurücknehmen
+  safeupdate.py          eine App aktualisieren: Kopie, neue Version, warten, sonst zurück
+  updater.py             der Update-Knopf der Apps: Auftrag und Stand als Dateien, systemd-Dienst
+  updatercli.py          `arr updater`: ein, aus, Stand
   backup.py              eine Sicherung schreiben, lesen, auspacken und an ihren Platz tauschen
   backupcli.py           `arr backup`, `arr restore`: Fragen, Docker, was auf einem neuen Server anders ist
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
@@ -118,6 +121,45 @@ Apps `versions.py` anheben, im `CHANGELOG.md` vermerken. Die Schnittstellen, die
 (`/api/v1/auth/*`, `/api/v1/settings/*`, `/api/v1/connections`), sind in den Anleitungen der Apps
 beschrieben; ändern sie sich, passt `connect/apps.py` und `connect/wire.py` an und `tests/fakes.py`
 mit.
+
+## Der Update-Knopf der Apps
+
+AudioARR und Filmarr reden mit `arr` nur über zwei Ordner (`updater.py`), nie über Docker oder einen
+Port. Beide Seiten kennen dieses Protokoll; ändert es sich, steigt `PROTOCOL`, und die Apps müssen mit.
+
+Die App schreibt `/arr/inbox/request.json` (erst unter anderem Namen, dann umbenannt):
+
+```json
+{"protocol": 1, "id": "3f1c…", "action": "update", "version": "0.17.0"}
+```
+
+`arr` nimmt die Datei heraus und schreibt `/arr/status/status.json`:
+
+```json
+{"protocol": 1, "arr": "0.5.0", "job": {"app": "audioarr", "id": "3f1c…", "old": "0.16.0",
+ "new": "0.17.0", "state": "running", "step": "pull", "code": "", "detail": "",
+ "started_at": "2026-01-31T10:00:00Z", "finished_at": ""}}
+```
+
+- `state`: `running`, `done`, `failed` (die alte Version lief weiter), `rolled_back` (die neue lief
+  nicht, die alte läuft wieder), `broken` (beide laufen nicht).
+- `step`: die Schlüssel von `safeupdate.STEP_WORDS`. `code`: die von `safeupdate.WORDS`. Die Apps
+  übersetzen beide; ein neuer muss auch dort dazu.
+- `job` ist `null`, solange es noch keinen Auftrag gab. Gibt es die Datei nicht, zeigt die App keinen
+  Knopf.
+
+Der Ordner `inbox` gehört dem Benutzer der Dienste, also einer App, die übernommen sein kann. Darum
+folgt `take_request` dort keinem Link, wartet auf keine Pipe, liest höchstens 4 KB und nimmt aus der
+Datei nur Kennung und Versionsnummer.
+
+`updater/journal.json` gibt es nur, während ein Update läuft. Liegt sie nach einem Abbruch noch da,
+startet systemd den Dienst, und `recover` räumt auf. Wer sonst Dienste stoppt oder ihre Ordner kopiert,
+nimmt `safeupdate.undisturbed`, damit kein Update dazwischenkommt. `arr restore` nimmt nur
+`safeupdate.alone`: ein abgebrochenes Update kann der Grund sein, zurückzugehen, und das Journal geht
+mit dem alten Stand beiseite.
+
+`ARR_GITHUB_API` und `ARR_SYSTEMD_DIR` stellen für Versuche GitHub und den Ordner der systemd-Dienste
+um.
 
 ## Einen VPN-Anbieter dazunehmen
 
@@ -286,6 +328,17 @@ Im Dezember 2026 einmal von Hand durchgespielt, vor 0.4.0: die echten Images in 
 - der Umstieg einer Installation von 0.3.0: `arr self-update`, `arr update`, `arr connect`
 - die Oberfläche in `tmux`, und `get.sh` gegen das echte GitHub
 - Watchtower, Autoheal, Dockhand und Newt (mit `cap_drop: ALL`) starten und laufen
+
+Der Update-Knopf danach, nach 0.4.0: AudioARR und Filmarr aus ihrem Quelltext mit erfundenen
+Versionsnummern, eine eigene Registry unter dem Namen `ghcr.io`, ein Nachbau der Release-Liste von
+GitHub (`ARR_GITHUB_API`) und systemd 252 in einem Container, der `arr` und den Docker-Socket hat:
+
+- `arr updater on`, ein Klick im Browser, das Update in beiden Apps, auch beide zugleich (`arr` nimmt
+  eins nach dem anderen)
+- eine Version, die beim Start die Einstellungen löscht und abstürzt, und eine, die läuft und nie
+  antwortet: die alte kommt mit ihren Einstellungen zurück
+- `arr` mitten im Update hart beendet, an zufälligen Stellen: systemd startet es wieder, und App,
+  `.env` und die Meldung in der App passen danach zusammen
 
 ## Was noch nicht gegen echte Dienste lief
 

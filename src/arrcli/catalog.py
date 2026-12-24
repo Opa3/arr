@@ -120,6 +120,19 @@ class Service:
     """Autoheal (if installed) restarts it when its healthcheck fails. Not gluetun: it mends its
     own connection, and a restarted gluetun leaves the services in its tunnel without a network."""
     settings: Tuple[Setting, ...] = ()
+    releases: str = ""
+    """The repository on GitHub whose releases are the versions of the image. Such a service has a
+    fixed version in ``.env`` (``version_env``) and can be updated by itself, with a copy of its
+    settings and a way back (``safeupdate.py``), from its own web page too (``updater.py``)."""
+
+    @property
+    def version_env(self) -> str:
+        """The name in ``.env`` that holds the version (only with ``releases``)."""
+        return f"{self.name.upper()}_VERSION"
+
+    def image_at(self, version: str) -> str:
+        """The image with this version filled in."""
+        return self.image.replace("${" + self.version_env + "}", version)
 
     @property
     def published_port(self) -> int:
@@ -144,6 +157,7 @@ SERVICES: Dict[str, Service] = {
             env=(TRUSTED_PROXY,),
             public=True,
             auto_update=False,
+            releases="Opa3/AudioARR",
         ),
         Service(
             "filmarr",
@@ -154,6 +168,7 @@ SERVICES: Dict[str, Service] = {
             env=(TRUSTED_PROXY,),
             public=True,
             auto_update=False,
+            releases="Opa3/Filmarr",
         ),
         Service(
             "audiobookshelf",
@@ -667,6 +682,11 @@ def all_settings() -> Dict[str, Setting]:
 def docker_access(names: List[str]) -> List[str]:
     """The services among ``names`` that get the Docker socket (full control of the server)."""
     return [n for n in SERVICE_ORDER if n in names and SERVICES[n].docker_socket]
+
+
+def updatable(names: List[str]) -> List[str]:
+    """The services among ``names`` that can be updated by themselves (AudioARR and Filmarr)."""
+    return [n for n in SERVICE_ORDER if n in names and SERVICES[n].releases]
 
 
 def service_titles(names: List[str]) -> str:

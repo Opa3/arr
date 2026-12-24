@@ -105,6 +105,8 @@ class State:
     newt_services: List[str] = field(default_factory=list)
     """Services that Newt may reach: they join the network ``arr_newt``, Newt is in nothing
     else."""
+    updater: bool = False
+    """AudioARR and Filmarr may ask arr for their own update (``arr updater on``)."""
 
     def selection(self) -> Selection:
         return Selection(list(self.packages), list(self.services_on), list(self.services_off))

@@ -82,6 +82,9 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   (`.env`), Geheimnisse nie in der Befehlszeile
 - `arr newt status | allow | deny`: was Newt (Pangolin) erreichen darf; vorgegeben nur die Dienste für
   Leute, in einem eigenen Docker-Netz
+- `arr updater status | on | off`: AudioARR und Filmarr aus der App heraus aktualisieren, mit
+  Sicherung und Rückweg, ohne ihnen Docker-Zugang zu geben; `arr update audioarr` macht dasselbe
+  von Hand
 - `arr custom list | edit | example`: eigene Dienste in `compose.custom.yaml`
 
 `arr --help` zeigt sie mit Beispielen.

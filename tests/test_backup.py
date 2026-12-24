@@ -16,9 +16,10 @@ from typing import Callable, Dict, List, Tuple
 
 import pytest
 
-from arrcli import backup, backupcli, envfile, nascli, prepare
+from arrcli import backup, backupcli, envfile, nascli, prepare, safeupdate, updater
 from arrcli.backup import Exchange, Manifest
 from arrcli.cli import main
+from arrcli.config import Home
 from arrcli.docker import Docker
 from arrcli.nas import EXTERN, NFS, SMB, Result
 from arrcli.ui import Console, UserError
@@ -654,6 +655,66 @@ def test_backups_in_the_folder_of_arr_stay_where_they_are(old: Path, calls: Call
     file = next(folder.glob("*.tar.gz"))
     assert run(old, "-y", "restore", str(file)) == 0
     assert file.exists()
+
+
+# --- the update button ---------------------------------------------------------------------------
+
+
+def with_button(home: Path) -> None:
+    content = {**state(home), "updater": True}
+    (home / "arr.json").write_text(json.dumps(content))
+
+
+def test_no_backup_in_the_middle_of_an_update(
+    old: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with safeupdate.alone(Home(old), wait=False):
+        assert run(old, "-y", "backup", str(tmp_path)) == 1
+    safeupdate.journal_file(Home(old)).write_text("{}")  # cut off
+    assert run(old, "-y", "backup", str(tmp_path)) == 1
+    err = capsys.readouterr().err
+    assert "schon ein Update" in err and "arr updater run" in err
+    assert calls.compose == [] and not list(tmp_path.glob("arr-backup-*"))
+
+
+def test_going_back_in_the_middle_of_an_update(old: Path, tmp_path: Path, calls: Calls) -> None:
+    """Not while it runs. Was it cut off, going back may be the way out."""
+    file = pack(old, tmp_path)
+    calls.compose.clear()
+    with safeupdate.alone(Home(old), wait=False):
+        assert run(old, "-y", "restore", str(file)) == 1
+    assert calls.compose == []
+    journal = safeupdate.journal_file(Home(old))
+    journal.write_text("{}")
+    assert run(old, "-y", "restore", str(file)) == 0
+    assert not journal.exists()
+
+
+def test_the_button_has_to_be_switched_on_again(
+    old: Path, new: Callable[..., Tuple[int, Path]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The systemd unit is on the old server."""
+    with_button(old)
+    code, home = new("--no-start")
+    assert code == 0 and state(home)["updater"] is True
+    captured = capsys.readouterr()
+    assert "sudo arr updater on" in captured.out + captured.err
+
+
+@pytest.mark.parametrize("mine", [True, False])
+def test_the_button_still_works_after_going_back(
+    old: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], mine: bool,
+) -> None:  # fmt: skip
+    """Unless the unit belongs to another installation on this server."""
+    monkeypatch.setenv("ARR_SYSTEMD_DIR", str(tmp_path))
+    monkeypatch.setattr(updater.Systemd, "watching", lambda self: True)
+    with_button(old)
+    watched = Home(old if mine else tmp_path / "another")
+    (tmp_path / "arr-updater.path").write_text(updater.path_unit(watched))
+    assert run(old, "-y", "restore", str(pack(old, tmp_path))) == 0
+    captured = capsys.readouterr()
+    assert ("sudo arr updater on" in captured.out + captured.err) != mine
 
 
 # --- the NAS comes along -------------------------------------------------------------------------

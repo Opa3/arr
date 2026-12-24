@@ -365,6 +365,30 @@ class Docker:
         )  # fmt: skip
         return (result.stdout or "").strip()
 
+    def restarts(self, name: str) -> int:
+        """How often Docker had to start this container again since it was made."""
+        result = subprocess.run(
+            ["docker", "inspect", "--format", "{{.RestartCount}}", name],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        text = result.stdout.strip()
+        return int(text) if result.returncode == 0 and text.isdigit() else 0
+
+    def service_image(self, name: str) -> str:
+        """The image compose takes for a service, with all files and ``.env`` read; empty if it
+        cannot say."""
+        service = (self._config().get("services") or {}).get(name) or {}
+        return str(service.get("image") or "")
+
+    def pull(self, image: str) -> str:
+        """Load an image. "" if it is there now, else what Docker says."""
+        result = subprocess.run(
+            ["docker", "pull", "--quiet", image], capture_output=True, text=True, check=False
+        )
+        if result.returncode == 0:
+            return ""
+        return (result.stderr or "").strip() or f"docker pull Code {result.returncode}"
+
     def pull_denied(self, image: str) -> bool:
         """True if the registry refuses this image: an outdated login, or it is not public."""
         result = subprocess.run(
