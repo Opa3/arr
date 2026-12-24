@@ -8,10 +8,19 @@ import os
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from arrcli import envfile
-from arrcli.catalog import CADDY, DEFAULT_TUNNEL, GLUETUN, NEWT, SERVICES, Selection
+from arrcli.catalog import (
+    CADDY,
+    DEFAULT_TUNNEL,
+    EVERYTHING,
+    GLUETUN,
+    NEWT,
+    SERVICES,
+    DockerAccess,
+    Selection,
+)
 from arrcli.ui import UserError
 
 DEFAULT_HOME = "/opt/arr"
@@ -43,8 +52,10 @@ ENV_SECTIONS = [
     ("Pangolin (Newt): address of your Pangolin, ID and secret of the site, network of Newt "
      "(arr newt)", [
         "PANGOLIN_ENDPOINT", "NEWT_ID", "NEWT_SECRET", "ARR_NEWT_SUBNET"]),
+    ("Network of the socket proxy (arr docker)", ["ARR_SOCKET_SUBNET"]),
     ("Worked out by arr on every run, do not edit: whom the apps believe, fixed addresses", [
-        "ARR_PROXY_TRUSTED", "ARR_CADDY_IP", "ARR_NEWT_IP"]),
+        "ARR_PROXY_TRUSTED", "ARR_CADDY_IP", "ARR_NEWT_IP", "ARR_SOCKET_IP",
+        "ARR_SOCKET_GATEWAY"]),
     ("Beszel agent: public key of the hub, and if the agent calls the hub its address, token", [
         "BESZEL_KEY", "BESZEL_HUB_URL", "BESZEL_TOKEN"]),
     ("Homarr: key that protects the logins it stores", ["HOMARR_SECRET_KEY"]),
@@ -105,6 +116,9 @@ class State:
     newt_services: List[str] = field(default_factory=list)
     """Services that Newt may reach: they join the network ``arr_newt``, Newt is in nothing
     else."""
+    docker_full: List[str] = field(default_factory=list)
+    """Services that may ask Docker for everything instead of what ``catalog.py`` lists for them
+    (``arr docker full``): a choice of the person, who gives them the server with it."""
     updater: bool = False
     """AudioARR and Filmarr may ask arr for their own update (``arr updater on``)."""
 
@@ -113,6 +127,16 @@ class State:
 
     def services(self) -> List[str]:
         return self.selection().services()
+
+    def docker_access_of(self, name: str) -> Optional[DockerAccess]:
+        """What a service may ask Docker. ``None``: nothing."""
+        access = SERVICES[name].docker
+        return EVERYTHING if access and name in self.docker_full else access
+
+    def can_take_server(self, names: List[str]) -> List[str]:
+        """Those of the services with which one can take over the server through Docker."""
+        found = [(n, self.docker_access_of(n)) for n in names]
+        return [n for n, access in found if access and access.owns_server]
 
     @property
     def vpn_enabled(self) -> bool:
@@ -213,6 +237,8 @@ def config_folders(name: str, config_root: Path) -> List[Path]:
     found = [config_root / (svc.config_host or name)] if svc.config_path else []
     if name == "audiobookshelf":
         found.append(config_root / "audiobookshelf" / "metadata")
+    if name == CADDY:  # its certificates; the Caddyfile next to them is written by arr
+        found += [config_root / CADDY / "data", config_root / CADDY / "state"]
     return found
 
 

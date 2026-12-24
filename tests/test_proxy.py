@@ -389,6 +389,26 @@ def test_the_network_of_newt_stays_clear_of_the_one_of_arr() -> None:
     assert last["ARR_NEWT_SUBNET"] == "172.31.254.0/24"
 
 
+def test_the_network_of_the_socket_proxy_stays_clear_of_the_others() -> None:
+    env = _synced(_state(["movies", "autoheal"]))
+    assert env == {
+        "ARR_SOCKET_SUBNET": "172.29.62.0/24",
+        "ARR_SOCKET_IP": "172.29.62.254",
+        "ARR_SOCKET_GATEWAY": "172.29.62.1",
+    }
+    both = _synced(_state(["movies", "newt", "autoheal"]), ARR_NEWT_SUBNET="172.29.62.0/24")
+    assert both["ARR_SOCKET_SUBNET"] == "172.29.63.0/24"  # somebody is there already
+    moved = _synced(_state(["movies", "autoheal"]), ARR_SUBNET="172.29.62.0/24", **{
+        "ARR_SOCKET_SUBNET": "172.29.62.0/24",
+    })  # fmt: skip
+    assert moved["ARR_SOCKET_SUBNET"] == "172.29.64.0/24"
+    last = _synced(_state(["movies", "newt", "autoheal"]), ARR_SUBNET="172.31.255.0/24")
+    assert last["ARR_NEWT_SUBNET"] == "172.31.254.0/24"
+    assert last["ARR_SOCKET_SUBNET"] == "172.31.253.0/24"
+    chosen = _synced(_state(["movies", "autoheal"]), ARR_SOCKET_SUBNET="10.1.2.0/24")
+    assert chosen["ARR_SOCKET_IP"] == "10.1.2.254"
+
+
 def test_an_own_proxy_works_without_a_domain_if_its_address_is_known() -> None:
     own = _state(["movies"], proxy_external=True)
     assert proxy.needs_domain(own, {}) and not proxy.needs_domain(own, {"ARR_PROXY_IP": "10.0.0.2"})

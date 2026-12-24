@@ -17,7 +17,7 @@ from arrcli.http import Http, HttpError
 from test_cli import COMMON, Calls, calls, home, install, run  # noqa: F401  (fixtures)
 from test_connect_cli import Fresh, fresh  # noqa: F401  (fixture)
 
-from fakes import FakeServarr
+from fakes import FakeDockhand, FakeServarr
 
 LOCKED = ("radarr", "sonarr", "prowlarr", "bazarr", "sabnzbd")
 
@@ -168,6 +168,53 @@ def test_who_lets_everybody_in(method: str, user: str, locked: bool) -> None:
         server.host.update(authenticationMethod=method, username=user)
         door = logins.ServarrDoor(Servarr(Http(server.url, {"X-Api-Key": "key"}), "v3"))
         assert door.locked() is locked
+
+
+# --- Dockhand: no key, no login, and it works with Docker ---------------------------------------
+
+
+def _reached(monkeypatch: pytest.MonkeyPatch, server: FakeDockhand) -> None:
+    real = commands._managed_setup
+
+    def managed_setup(*args: Any, **kwargs: Any) -> Any:
+        options, store = real(*args, **kwargs)
+        options.reach = {"dockhand": server.url}
+        return options, store
+
+    monkeypatch.setattr(commands, "_managed_setup", managed_setup)
+
+
+def test_dockhand_gets_its_docker_and_a_login_as_soon_as_it_is_added(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    assert install(home, tmp_path, "audiobooks") == 0
+    with FakeDockhand() as server:
+        _reached(monkeypatch, server)
+        assert run(home, "-y", "add", "dockhand") == 0
+        assert server.locked
+        account, environment = server.users[0], server.environments[0]
+        assert account["username"] == "arr" and len(account["password"]) > 20
+        assert (environment["host"], environment["port"]) == ("socket-proxy", 2375)
+        text = "".join(capsys.readouterr())
+        assert "Dockhand (Anmeldung)" in text and account["password"] not in text
+        assert run(home, "credentials") == 0
+        assert account["password"] in capsys.readouterr().out
+        assert run(home, "connect", "dockhand") == 0  # and once is enough
+        assert "schon eingestellt" in capsys.readouterr().out
+        assert len(server.users) == len(server.environments) == 1
+
+
+def test_dockhand_keeps_the_accounts_and_the_environments_of_a_person() -> None:
+    with FakeDockhand() as server:
+        server.users.append({"id": 1, "username": "arr", "password": "old"})
+        server.environments.append({"id": 1, "name": "arr", "host": "192.168.1.9"})
+        door = logins.door("dockhand", server.url, "", ["new-password"])
+        assert not door.locked()  # an account alone locks nothing
+        door.lock("arr", "new-password")
+        assert door.locked()
+        assert [u["password"] for u in server.users] == ["new-password"]
+        assert [e["name"] for e in server.environments] == ["arr", "socket-proxy"]
 
 
 # --- what the installer says about it ----------------------------------------------------------

@@ -6,7 +6,18 @@ import argparse
 import sys
 from typing import List, Optional
 
-from arrcli import backupcli, custom, nascli, newtcli, proxy, proxycli, tui, updatercli, vpn
+from arrcli import (
+    backupcli,
+    custom,
+    dockercli,
+    nascli,
+    newtcli,
+    proxy,
+    proxycli,
+    tui,
+    updatercli,
+    vpn,
+)
 from arrcli import commands as cmd
 from arrcli.catalog import all_settings
 from arrcli.config import Home
@@ -34,6 +45,7 @@ Beispiele:
                                       Domain und Reverse Proxy (Caddy, nur Newt, eigener unter IP)
   arr nas [setup|status|check|mount|remove]    ein NAS (NFS oder SMB) als Medienordner einbinden
   arr newt [status|allow|deny]        Pangolin: was Newt erreichen darf
+  arr docker [status|full|limited]    was Dockhand, Watchtower und Co. mit Docker dürfen
   arr config [list|get|set|unset|apply]    Einstellungen und Geheimnisse (.env) verwalten
   arr custom [list|edit|example]      eigene Dienste in compose.custom.yaml
 Anleitung: docs/anleitung.md"""
@@ -322,6 +334,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("names", nargs="*", metavar="Dienst")
     p.add_argument("--no-apply", action="store_true", help="bei allow und deny: nur schreiben")
+
+    p = add("docker", dockercli.cmd_docker, "was die Dienste mit Docker dürfen (Socket-Proxy)")
+    p.add_argument(
+        "action",
+        choices=dockercli.ACTIONS,
+        metavar="Aktion",
+        nargs="?",
+        default="status",
+        help="status (Vorgabe) | full DIENST (alles erlauben) | limited DIENST (nur das Nötige)",
+    )
+    p.add_argument("names", nargs="*", metavar="Dienst")
+    p.add_argument("--no-apply", action="store_true", help="bei full und limited: nur schreiben")
 
     p = add(
         "updater",
