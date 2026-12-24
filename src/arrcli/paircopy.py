@@ -279,7 +279,7 @@ def write(
     with shelf.spool() as spool:
         packer = Packer(box, seal, spool, term)
         try:
-            for found in walk(places):
+            for found in walk(places, report.notes):
                 _take_in(found, places, index, before, known, now_known, pieces, packer, report)
             _put_together(index, packs, pieces, packer, before)
             packer.finish()
@@ -433,7 +433,7 @@ def bring_in(
     for place in places.values():
         files.make_folder(place)
     known = shelf.known()
-    here = {found.path: (found.info, signature(found)) for found in walk(places)}
+    here = {found.path: (found.info, signature(found)) for found in walk(places, [])}
     tree = Tree(places, aside)
     report = Report(index)
     todo = [
@@ -455,7 +455,8 @@ def bring_in(
         report.changed = len(todo)
     tree.dress(index)
     os.sync()
-    now = {f.path: signature(f) for f in walk(places) if index.files.get(f.path, "?")[0] == "f"}
+    everything = walk(places, [])
+    now = {f.path: signature(f) for f in everything if index.files.get(f.path, "?")[0] == "f"}
     shelf.save(index, {p: [now[p], index.files[p][6], index.files[p][5]] for p in now})
     report.seconds = time.monotonic() - started
     return report
@@ -519,7 +520,7 @@ def _folders_and_links(index: Index, tree: Tree, here: Dict[str, Any]) -> None:
         entry = index.files[path]
         mode = here[path][0].st_mode if path in here else 0
         if entry[0] == "d" and not stat.S_ISDIR(mode) and "/" in path:
-            tree.folder(path, there=bool(mode))
+            tree.folder(path)
         elif entry[0] == "l":
             tree.link(path, entry)
         elif entry[0] == "f" and stat.S_ISDIR(mode):
@@ -564,11 +565,13 @@ class Tree:
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             return os.fdopen(os.open(name, flags, dir_fd=folder), "rb")
 
-    def folder(self, path: str, there: bool) -> None:
+    def folder(self, path: str) -> None:
         """A new folder. It gets its owner and rights when everything is in it (``dress``)."""
-        if there:
-            self.remove(path)
-        with self.above(path) as (folder, name), contextlib.suppress(FileExistsError):
+        with self.above(path) as (folder, name):
+            with contextlib.suppress(FileNotFoundError):
+                if stat.S_ISDIR(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
+                    return
+            self._remove(folder, name, path)
             os.mkdir(name, 0o700, dir_fd=folder)
 
     def link(self, path: str, entry: List[Any]) -> None:
@@ -625,7 +628,7 @@ class Tree:
         if self.aside and fresh and self._keep(folder, name, self.aside / path, info):
             return
         if stat.S_ISDIR(info.st_mode):
-            _remove_folder(folder, name)
+            files.remove_in(folder, name)
         else:
             os.unlink(name, dir_fd=folder)
 
@@ -641,7 +644,7 @@ class Tree:
         except OSError as error:
             if error.errno != errno.EXDEV:
                 raise
-        if stat.S_ISREG(info.st_mode):
+        if stat.S_ISREG(info.st_mode) and not files.is_hollow(info):
             handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
             with os.fdopen(handle, "rb") as source, open(target, "wb") as out:
                 os.fchmod(out.fileno(), 0o600)
@@ -664,14 +667,3 @@ class Tree:
 def _own(name: str, uid: int, gid: int, folder: int) -> None:
     if os.geteuid() == 0:
         os.chown(name, uid, gid, dir_fd=folder, follow_symlinks=False)
-
-
-def _remove_folder(above: int, name: str) -> None:
-    """``rm -r`` from an opened folder (``shutil.rmtree`` can do that from Python 3.11 on)."""
-    for _where, folders, names, here in os.fwalk(name, topdown=False, dir_fd=above):
-        for inner in names:
-            os.unlink(inner, dir_fd=here)
-        for inner in folders:
-            info = os.stat(inner, dir_fd=here, follow_symlinks=False)
-            (os.rmdir if stat.S_ISDIR(info.st_mode) else os.unlink)(inner, dir_fd=here)
-    os.rmdir(name, dir_fd=above)

@@ -34,7 +34,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import IO, Any, Dict, List, Optional, Tuple
 
-from arrcli import envfile, gate, pairbox
+from arrcli import envfile, files, gate, pairbox
 from arrcli.config import Home
 from arrcli.ui import UserError
 
@@ -331,7 +331,8 @@ class Local:
         envfile.write(self.folder / name, json.dumps(data) + "\n")
 
     def drop(self) -> None:
-        shutil.rmtree(self.folder, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            files.remove_folder(self.folder)
 
 
 def new_id() -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import shutil
 import sqlite3
@@ -205,6 +206,40 @@ def test_a_broken_database_does_not_stop_the_rest(one: Server, two: Server) -> N
     two.bring_in()
     assert count(two.config / "radarr" / "radarr.db") == 3  # the last good one
     assert (two.config / "sonarr" / "config.xml").read_text() == "two"
+
+
+def test_what_no_service_makes_by_itself(
+    one: Server, two: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One bad service keeps neither the others out of the copy nor the other server from taking
+    over."""
+    enormous: List[Path] = []
+
+    def huge(server: Server, name: str) -> None:
+        enormous.append(server.put(name, "x"))
+        os.truncate(enormous[-1], 10 * 1000**4)
+
+    def another_drive(*_args: object, **_how: object) -> None:
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    monkeypatch.setattr(os, "rename", another_drive)  # then what is kept has to be copied
+    for name in ("sonarr/config.xml", "radarr/config.xml", "radarr/db/file"):
+        one.put(f"config/{name}", name)
+    (one.config / "radarr" / "/".join(["a"] * 105)).mkdir(parents=True)
+    try:
+        huge(one, "config/radarr/huge")
+        notes = " ".join(one.copy().notes)
+        assert "radarr/huge gibt sich als" in notes and "mehr als 100 Ordner" in notes
+        for name in ("radarr/config.xml", "radarr/db"):
+            huge(two, f"config/{name}")
+        two.bring_in(aside=tmp_path / "aside")
+        for name in ("sonarr/config.xml", "radarr/config.xml", "radarr/db/file"):
+            assert (two.config / name).stat().st_size < 100
+            assert (two.config / name).read_text() == name
+    finally:
+        for file in enormous:
+            if file.is_file():
+                file.unlink()  # `docker build --target check` would pack all of it into its layer
 
 
 def test_what_is_gone_goes_and_logs_stay(one: Server, two: Server) -> None:

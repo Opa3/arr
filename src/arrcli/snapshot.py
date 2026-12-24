@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import IO, Any, Dict, Iterator, List, NamedTuple
+from typing import IO, Any, Callable, Dict, Iterator, List, NamedTuple, Optional
 
 from arrcli import backup, files, gate
 from arrcli.ui import UserError
@@ -80,8 +80,21 @@ class Found(NamedTuple):
     name: str
 
 
-def walk(places: Dict[str, Path]) -> Iterator[Found]:
-    """Everything that is wanted, folders before what is in them."""
+def walk(places: Dict[str, Path], strange: Optional[List[str]] = None) -> Iterator[Found]:
+    """Everything that is wanted, folders before what is in them. What no service makes by itself
+    (``backup.check_depth``, ``check_hollow``) is an error, or with ``strange`` it is left out and
+    named in there: one service must not keep the settings of all others out of a copy."""
+
+    def fine(check: Callable[..., None], *args: Any) -> bool:
+        try:
+            check(*args)
+        except UserError as error:
+            if strange is None:
+                raise
+            strange.append(str(error))
+            return False
+        return True
+
     for top, root in places.items():
         others = {os.path.abspath(p) for p in places.values() if p != root}
         try:
@@ -91,7 +104,9 @@ def walk(places: Dict[str, Path]) -> Iterator[Found]:
         try:
             for where, folders, names, here in os.fwalk(".", dir_fd=opened_root):
                 inner = "" if where == "." else where[2:] + "/"
-                backup.check_depth(inner.rstrip("/"), root)
+                if not fine(backup.check_depth, inner.rstrip("/"), root):
+                    folders[:] = []
+                    continue
                 yield Found(f"{top}/{inner}".rstrip("/"), os.fstat(here), here, ".")
                 for name in sorted([*folders, *names]):
                     path = f"{top}/{inner}{name}"
@@ -108,8 +123,7 @@ def walk(places: Dict[str, Path]) -> Iterator[Found]:
                         continue
                     if name in folders:  # a link to a folder
                         folders.remove(name)
-                    if wanted(path):
-                        backup.check_hollow(info, root / inner / name)
+                    if wanted(path) and fine(backup.check_hollow, info, root / inner / name):
                         yield Found(path, info, here, name)
         finally:
             os.close(opened_root)
