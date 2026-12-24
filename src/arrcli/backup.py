@@ -21,6 +21,7 @@ Nothing here asks questions or talks to docker: that is ``backupcli``.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -101,6 +102,8 @@ class Backup:
     env: Dict[str, str]
     login: str = field(default="", repr=False)
     """The content of ``nas.credentials``."""
+    checksum: str = ""
+    """What the file has to have, if the person knows it."""
 
 
 # --- writing -------------------------------------------------------------------------------------
@@ -143,22 +146,84 @@ def measure(parts: List[Tuple[Path, str]]) -> int:
     for root, top in parts:
         for where, folders, names in os.walk(root):
             relative = os.path.relpath(where, root)
+            check_depth(relative, root)
             prefix = top if relative == "." else f"{top}/{relative}"
             folders[:] = [f for f in folders if _wanted(tarfile.TarInfo(f"{prefix}/{f}"))]
             for name in names:
                 if _wanted(tarfile.TarInfo(f"{prefix}/{name}")):
                     with contextlib.suppress(OSError):
-                        total += os.lstat(os.path.join(where, name)).st_size
+                        info = os.lstat(os.path.join(where, name))
+                        check_hollow(info, Path(where) / name)
+                        total += info.st_size
     return total
 
 
-def write(file: Path, parts: List[Tuple[Path, str]], manifest: Manifest, login: str = "") -> bool:
-    """Write the archive. False if others can read it: a share may ignore the rights of a file."""
+def check_depth(relative: str, root: Path) -> None:
+    """Folders in one another without end: no backup could be made, and nobody would know why."""
+    parts = relative.split("/")
+    if len(parts) > files.DEEPEST:
+        raise UserError(
+            f"In {root.joinpath(*parts[:3])} stecken mehr als {files.DEEPEST} Ordner ineinander. "
+            "So etwas legt kein Dienst von sich aus an: ansehen, woher das kommt, löschen und "
+            "noch einmal sichern."
+        )
+
+
+def check_hollow(info: os.stat_result, path: Path) -> None:
+    if stat.S_ISREG(info.st_mode) and files.is_hollow(info):
+        raise UserError(
+            f"{path} gibt sich als {info.st_size // 1000**3} GB groß aus und ist fast leer. So "
+            "etwas legt kein Dienst von sich aus an: ansehen, woher das kommt, löschen und noch "
+            "einmal sichern."
+        )
+
+
+class _Summed:
+    """A file that is read or written from its beginning to its end, with a checksum of that."""
+
+    def __init__(self, raw: IO[bytes], total: hashlib._Hash) -> None:
+        self.raw, self.total = raw, total
+
+    def write(self, data: bytes) -> int:
+        self.total.update(data)
+        return self.raw.write(data)
+
+    def read(self, size: int = -1) -> bytes:
+        data = self.raw.read(size)
+        self.total.update(data)
+        return data
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.raw, name)
+
+
+def sum_of(file: Path) -> str:
+    """The checksum of a file, as ``sha256sum`` says it."""
+    total = hashlib.sha256()
+    try:
+        with open(file, "rb") as raw:
+            for part in iter(lambda: raw.read(1024 * 1024), b""):
+                total.update(part)
+    except OSError as error:
+        raise UserError(f"{file} ist nicht lesbar: {error}") from None
+    return total.hexdigest()
+
+
+def write(
+    file: Path,
+    parts: List[Tuple[Path, str]],
+    manifest: Manifest,
+    login: str = "",
+    total: Optional[hashlib._Hash] = None,
+) -> bool:
+    """Write the archive. False if others can read it: a share may ignore the rights of a file.
+    ``total`` gets the checksum of what arr has written, wherever the file goes."""
     fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # holds secrets
     try:
         with os.fdopen(fd, "wb") as raw:
             private = not stat.S_IMODE(os.fstat(raw.fileno()).st_mode) & 0o077
-            with tarfile.open(fileobj=raw, mode="w:gz", compresslevel=6) as archive:
+            out: Any = _Summed(raw, total or hashlib.sha256())
+            with tarfile.open(fileobj=out, mode="w:gz", compresslevel=6) as archive:
                 _add_text(archive, MANIFEST, json.dumps(asdict(manifest), indent=2) + "\n")
                 if login:
                     _add_text(archive, LOGIN, login)
@@ -281,13 +346,17 @@ def find(folder: Path, depth: int = 4) -> Path:
 
 
 @contextlib.contextmanager
-def _reading(file: Path, what: str) -> Iterator[Union[tarfile.TarFile, _Folder]]:
+def _reading(
+    file: Path, what: str, total: Optional[hashlib._Hash] = None
+) -> Iterator[Union[tarfile.TarFile, _Folder]]:
     try:
         if file.is_dir():
             yield _Folder(file)
             return
-        with tarfile.open(file, mode="r:gz") as archive:
-            yield archive
+        with open(file, "rb") as raw:
+            source: Any = _Summed(raw, total) if total else raw
+            with tarfile.open(fileobj=source, mode="r:gz") as archive:
+                yield archive
     except _DAMAGED as error:
         raise _damaged(file, str(error)) from None
     except OSError as error:
@@ -333,7 +402,14 @@ def read(file: Path) -> Backup:
     else:
         fields = Manifest.__dataclass_fields__
         manifest = Manifest(**{k: v for k, v in known.items() if k in fields})
-    if manifest.format > FORMAT or state.version > STATE_VERSION:
+    try:
+        inner = manifest.config.split("/") if manifest.config else []
+        newer = manifest.format > FORMAT
+    except (TypeError, AttributeError) as error:
+        raise _damaged(file, str(error)) from None
+    if any(part in ("", ".", "..") for part in inner):
+        raise UserError(f"In der Sicherung steht ein Pfad, den arr nicht nimmt: {manifest.config}")
+    if newer or state.version > STATE_VERSION:
         raise UserError(
             f"Diese Sicherung ist von einem neueren arr ({manifest.arr or 'unbekannt'}). Erst "
             "`arr self-update`, dann noch einmal."
@@ -394,13 +470,14 @@ def unpack(
     config: Optional[Path],
     users: Optional[Change] = None,
     groups: Optional[Change] = None,
+    checksum: str = "",
 ) -> Tuple[int, Dict[Path, files.Rights]]:
     """Unpack into ``home`` and ``config``: empty folders that only this user can enter. Returns
     how many owners could not be set, and whose these two folders were.
 
     The archive may have come a long way, and this usually runs as root. So everything is made
     anew (an existing name is an error), only in folders this function made itself, never through a
-    link; a link is only written down, not followed."""
+    link; a link is only written down, not followed. With ``checksum`` the file has to have it."""
     place = placer(manifest, home, config)
     users, groups = users or {}, groups or {}
     folders: Dict[Path, Optional[tarfile.TarInfo]] = {home: None}
@@ -408,10 +485,13 @@ def unpack(
         folders[config] = None
     tops: Dict[Path, files.Rights] = {}
     failed = 0
-    with _reading(file, "Auspacken ging nicht") as archive:
+    total = hashlib.sha256() if checksum else None
+    with _reading(file, "Auspacken ging nicht", total) as archive:
         for member in archive:
             if member.name == MANIFEST or member.name.split("/")[0] == SYSTEM:
                 continue
+            if f"{member.name}/".startswith(f"{HOME}/updater/"):
+                continue  # what is under way, and copies: only good on the server they are from
             target = place(member.name)
             member.uid = users.get(member.uid, member.uid)
             member.gid = groups.get(member.gid, member.gid)
@@ -447,7 +527,17 @@ def unpack(
         for folder, info in reversed(list(folders.items())):
             if info is not None:
                 failed += not _dress(folder, info)
+    if total and total.hexdigest() != checksum:
+        raise other_file(file)
     return failed, tops
+
+
+def other_file(file: Path) -> UserError:
+    return UserError(
+        f"{file} ist nicht die Datei, die `arr backup` geschrieben hat: die Prüfsumme stimmt "
+        "nicht. Beim Kopieren beschädigt, oder jemand hat sie verändert. Noch einmal vom alten "
+        "Server holen."
+    )
 
 
 def _dress(path: Path, info: tarfile.TarInfo) -> bool:
@@ -462,6 +552,12 @@ def _dress(path: Path, info: tarfile.TarInfo) -> bool:
         os.chmod(path, info.mode & (0o3777 if info.isdir() else 0o777))
         os.utime(path, (info.mtime, info.mtime))
     return good
+
+
+def is_ours(name: str) -> bool:
+    """In a folder that gets a new content: what does not count as something that was there."""
+    mine = (STAGE, gate.FOLDER, "lost+found")
+    return name in mine or name.startswith(KEPT) or bool(ARCHIVE.match(name))
 
 
 class Exchange:
@@ -489,8 +585,7 @@ class Exchange:
             self._made = files.make_folder(self.folder)
             before = files.take(self.folder)
             self.rights = None if self.new else before
-            if self.stage.exists():  # from a run that was cut off
-                shutil.rmtree(self.stage)
+            files.remove_folder(self.stage)  # from a run that was cut off
             os.mkdir(self.stage, 0o700)
         except OSError as error:
             raise UserError(f"In {self.folder} lässt sich nichts anlegen: {error}") from None
@@ -506,11 +601,7 @@ class Exchange:
         return bool(self._moved)
 
     def _stays(self, name: str) -> bool:
-        return (
-            name in (STAGE, gate.FOLDER, "lost+found", self.apart)
-            or name.startswith(KEPT)
-            or bool(ARCHIVE.match(name))
-        )
+        return name == self.apart or is_ours(name)
 
     def swap(self) -> None:
         """Move the new content into place. If something is in the way, everything is as before."""
@@ -577,7 +668,8 @@ class Exchange:
 
     def close(self) -> None:
         """Clear up: the stage, and a folder that was made for nothing."""
-        shutil.rmtree(self.stage, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            files.remove_folder(self.stage)
         if self._made and not self._moved:
             for folder in reversed(self._made):
                 with contextlib.suppress(OSError):
@@ -615,6 +707,8 @@ def mentions(root: Path, addresses: List[str]) -> List[str]:
     found = []
     for where, folders, names in os.walk(root):
         folders[:] = sorted(f for f in folders if f.lower() not in _NOT_SETTINGS)
+        if len(Path(where).relative_to(root).parts) >= files.DEEPEST:
+            folders[:] = []
         for name in sorted(names):
             path = Path(where) / name
             if not name.lower().endswith(_TEXTS) or path.is_symlink():

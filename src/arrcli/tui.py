@@ -43,13 +43,12 @@ from arrcli.catalog import DEFAULT_TUNNEL, PACKAGES, SERVICES, service_titles
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.progress import Question, Run, Step, TuiConsole
-from arrcli.ui import Console, UserError
+from arrcli.ui import CONTROL, Console, UserError, tidy
 
 MIN_WIDTH = 52
 MIN_HEIGHT = 10
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 @dataclass(frozen=True)
@@ -161,7 +160,8 @@ class CursesScreen:
             return
         # The last cell of the screen: curses writes it and then complains.
         with contextlib.suppress(self.curses.error):
-            text = text[: width - x] if self.utf8 else asciify(text)[: width - x]
+            text = tidy(text) if self.utf8 else asciify(tidy(text))
+            text = text[: width - x]
             self.win.addstr(y, x, text, self.attrs[style])
 
     def refresh(self) -> None:
@@ -960,7 +960,7 @@ class App:
             area = max(1, height - 3)
             if fetched is None or (time.monotonic() - fetched > 2 and follow):
                 text = self.ctx.docker.logs(container, 300)
-                text = _CONTROL.sub("", _ANSI.sub("", text.replace("\r", "\n").expandtabs(4)))
+                text = CONTROL.sub("", _ANSI.sub("", text.replace("\r", "\n").expandtabs(4)))
                 lines = []
                 for raw in text.splitlines():
                     lines += wrap(raw, width - 2)

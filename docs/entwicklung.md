@@ -33,6 +33,7 @@ src/arrcli/
   updatercli.py          `arr updater`: ein, aus, Stand
   backup.py              eine Sicherung schreiben, lesen, auspacken und an ihren Platz tauschen
   backupcli.py           `arr backup`, `arr restore`: Fragen, Docker, was auf einem neuen Server anders ist
+  foreign.py             was eine Sicherung außer arr mitbringt: eigene Dienste mit mehr Rechten, Links
   gate.py                zwei Server: die Sperre vor den Containern, und was nur zu diesem Server gehört
   pair.py                zwei Server: ihr gemeinsamer Ordner auf dem NAS, Schlüssel und Unterschrift
   pairbox.py             die Zugriffe darauf, als eigenes kleines Programm mit Zeitgrenze
@@ -81,6 +82,14 @@ Regeln, die der Aufbau durchsetzt:
 - **Root arbeitet im Medienordner und unter `CONFIG_ROOT` nur über `files.py`.** Dort schreibt auch
   der Benutzer der Dienste; ein `mkdir`, `chown` oder `write_text` über den Pfad folgte einem Link,
   den er im passenden Moment dorthin legt.
+- **Was aus einem Container kommt, ist nur Text von einem Fremden.** Dateien der Dienste liest
+  `files.read` (keine Links, nur gewöhnliche Dateien, mit Größengrenze), Antworten `Http` (mit Grenze für
+  Größe und Zeit, keine Weiterleitung zu einem anderen Server). `ui.tidy` nimmt Steuerzeichen heraus,
+  bevor etwas ins Terminal kommt; wer etwas ausgibt, nimmt dafür `ctx.console`.
+- **Eine Sicherung kann jemand geändert haben.** `foreign.strange` vergleicht, was Docker Compose mit und
+  ohne `compose.custom.yaml` versteht, und meldet alles, was nicht in `HARMLESS` steht, auch Schlüssel,
+  die es noch nicht kennt. Schreibt `compose.py` Neues, betrifft das die Liste nicht: verglichen wird nur,
+  was dazukommt.
 
 ## Prüfen
 

@@ -207,6 +207,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="KENNUNG",
         help="bei Backrest: welche Sicherung (Vorgabe: arr fragt; latest: die neueste)",
     )
+    p.add_argument(
+        "--sha256",
+        metavar="PRÜFSUMME",
+        help="die Prüfsumme, die arr backup genannt hat: eine andere Datei nimmt arr dann nicht",
+    )
     p.add_argument("--dry-run", action="store_true", help="nur zeigen, was es täte")
     p.add_argument("--no-start", action="store_true", help="nur auspacken, nichts starten")
     p.add_argument(

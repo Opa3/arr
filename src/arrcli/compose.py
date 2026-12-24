@@ -237,8 +237,11 @@ def _gluetun(state: State) -> List[str]:
         ("VPN_PORT_FORWARDING", "${VPN_PORT_FORWARDING:-off}"),
         ("PORT_FORWARD_ONLY", "${PORT_FORWARD_ONLY:-}"),
         # Reachable inside the network only (http://gluetun:8888): AudioARR's MyAnonamouse
-        # requests can go through the same tunnel as Prowlarr and qBittorrent.
+        # requests can go through the same tunnel as Prowlarr and qBittorrent. With a login, or
+        # every container could use the internet in the name of the VPN account.
         ("HTTPPROXY", "on"),
+        ("HTTPPROXY_USER", "arr"),
+        ("HTTPPROXY_PASSWORD", "${VPN_PROXY_PASSWORD:?VPN_PROXY_PASSWORD fehlt in .env}"),
         ("FIREWALL_OUTBOUND_SUBNETS", "${ARR_SUBNET}"),
         ("TZ", "${TZ}"),
     ]

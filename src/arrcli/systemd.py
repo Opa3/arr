@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
+from arrcli import files
 from arrcli.config import Home
 
 PAUSE = 10
@@ -40,10 +41,8 @@ def take(inbox: Path, name: str, limit: int = 4096) -> Optional[bytes]:
         except FileNotFoundError:
             return None
         data = _read_small(box, name, limit)
-        try:
-            os.unlink(name, dir_fd=box)
-        except IsADirectoryError:
-            shutil.rmtree(f"/proc/self/fd/{box}/{name}", ignore_errors=True)
+        with contextlib.suppress(OSError):  # then it is still there, and the next run tries again
+            files.remove_in(box, name)
     finally:
         os.close(box)
     return data
@@ -191,21 +190,45 @@ def service_text(about: str, note: str, home: Home, command: str) -> str:
 
 
 def writable_by_others(home: Home) -> List[Path]:
-    """Folders with code or settings of arr that somebody other than root may change: root would
-    then run what they put there."""
-    found = []
-    for path in (program().parent.parent, home.path):
-        with contextlib.suppress(OSError):
-            info = path.stat()
-            if info.st_uid != 0 or info.st_mode & 0o022:
-                found.append(path)
+    """Where somebody other than root may change code or settings of arr: root would then run what
+    they put there. That is the folder of the program with all that is in it, the files of this
+    installation that say what is started, and every folder on the way to them."""
+    code = program().parent.parent
+    settings = [home.env_file, home.state_file, home.compose_file, home.custom_file]
+    found: List[Path] = []
+    for path in (code, home.path):
+        way = [*reversed(path.resolve().parents), path]
+        found += [step for step in way if _others_may_change(step) and step not in found]
+    found += [path for path in settings if _others_may_change(path)]
+    if code not in found:
+        for where, folders, names in os.walk(code):
+            inside = [Path(where) / name for name in [*folders, *names]]
+            found += [path for path in inside if _others_may_change(path)]
     return found
+
+
+def _others_may_change(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return info.st_uid != 0
+    shared = info.st_mode & 0o002 or (info.st_mode & 0o020 and info.st_gid != 0)
+    if stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX:
+        shared = 0  # /tmp: there everybody may only touch what is their own
+    return info.st_uid != 0 or bool(shared)
 
 
 def others_may_write(home: Home) -> List[str]:
     """The same in words, for who switches a service on."""
+    found = writable_by_others(home)
+    if not found:
+        return []
+    names = ", ".join(str(path) for path in found[:5])
+    more = f" und {len(found) - 5} weitere" if len(found) > 5 else ""
     return [
-        f"In {path} darf nicht nur root schreiben. Der Dienst läuft als root: wer dort etwas "
-        "ändert, bestimmt mit, was root tut."
-        for path in writable_by_others(home)
+        f"Hier darf nicht nur root schreiben: {names}{more}. Der Dienst läuft als root: wer dort "
+        "etwas ändert, bestimmt mit, was root tut. So gehört es root allein: "
+        "sudo chown root:root … und sudo chmod go-w …"
     ]

@@ -165,6 +165,36 @@ def releases(name: str) -> List[str]:
     ]
 
 
+ASKED_PER_HOUR = 10
+"""GitHub answers a server without a login 60 times an hour, and both apps share that. So an app
+that asks for an update again and again gets the answer from before."""
+
+
+def known_releases(home: Home, name: str, wanted: str) -> List[str]:
+    """``releases`` for a request that came from the app. GitHub is asked if the version is not
+    known yet, and not without end."""
+    file = folder(home) / name / "releases.json"
+    known: List[str] = []
+    asked: List[float] = []
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        before = json.loads(file.read_text(encoding="utf-8"))
+        known = [str(version) for version in before["versions"]]
+        asked = [float(when) for when in before["asked"] if 0 <= time.time() - when < 3600]
+    if wanted in known:
+        return known
+    if len(asked) >= ASKED_PER_HOUR:
+        if known:
+            return known
+        raise Stop("github_unreachable", "In der letzten Stunde schon zu oft gefragt.")
+    asked.append(time.time())
+    try:
+        known = releases(name)
+    finally:
+        ensure_folder(file.parent, 0o700)
+        envfile.write(file, json.dumps({"versions": known, "asked": asked}) + "\n")
+    return known
+
+
 # --- the folder of the updater -------------------------------------------------------------------
 
 
@@ -309,7 +339,7 @@ def _check(ctx: Context, job: Job) -> str:
     current = parse(job.old)
     if current is None:
         raise Stop("custom_image", f"{svc.version_env}={job.old}")
-    published = releases(job.app)
+    published = known_releases(home, job.app, job.new) if job.id else releases(job.app)
     if not job.new and published:
         job.new = published[0]
     numbers = parse(job.new)

@@ -81,10 +81,12 @@ class Docker:
             "-f", str(self.home.compose_file),
         ]  # fmt: skip
 
+    def _with_own(self) -> List[str]:
+        own = self.home.custom_file
+        return self._base() + (["-f", str(own)] if own.exists() else [])
+
     def base(self) -> List[str]:
-        cmd = self._base()
-        if self.home.custom_file.exists():
-            cmd += ["-f", str(self.home.custom_file)]
+        cmd = self._with_own()
         if gate.paired(self.home.path) and self._write_override():
             cmd += ["-f", str(self.home.path / gate.OVERRIDE)]
         return cmd
@@ -282,6 +284,18 @@ class Docker:
             return dict(json.loads(out))
         except ValueError:
             return {}
+
+    def without_and_with_own(self) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """What compose makes of the file of arr alone, and of it together with
+        ``compose.custom.yaml``. ``UserError`` if it cannot read them."""
+        both = []
+        for command in (self._base(), self._with_own()):
+            out = self._read([*command, "config", "--format", "json"])
+            try:
+                both.append(dict(json.loads(out)))
+            except ValueError:
+                raise UserError("Docker Compose sagt nicht, was in den Dateien steht.") from None
+        return both[0], both[1]
 
     def mounts(self, names: List[str]) -> List[Tuple[str, str]]:
         """What these services mount: ``("bind", "/srv/x")`` and ``("volume", "arr_data")``."""

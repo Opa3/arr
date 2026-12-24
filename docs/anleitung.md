@@ -741,8 +741,10 @@ Benutzernamen (bei Proton mit WireGuard muss „NAT-PMP“ beim Erzeugen der Kon
 einzutragen übernimmt `arr` nicht.
 
 AudioARRs Anfragen an MyAnonamouse können durch denselben Tunnel gehen: gluetun hat einen
-HTTP-Proxy, den die anderen Container als `http://gluetun:8888` erreichen. Ob AudioARR ihn nutzt,
-stellst du in AudioARR selbst ein (der Weg über den Proxy ist von `arr` aus nicht ausprobiert).
+HTTP-Proxy, den die anderen Container unter `gluetun:8888` erreichen. Er verlangt eine Anmeldung, damit
+nicht jeder Container im Netz über dein VPN ins Internet kommt. Die ganze Adresse mit Benutzer und
+Passwort (`http://arr:…@gluetun:8888`) zeigt `arr credentials`; genau so trägst du sie in AudioARR ein
+(der Weg über den Proxy ist von `arr` aus nicht ausprobiert).
 
 ### MyAnonamouse: Mousehole
 
@@ -1039,8 +1041,10 @@ Adresse teilen, erreicht Newt dann **alles**, was im Tunnel läuft. `arr newt st
 besser den Dienst aus dem Tunnel nehmen (`arr vpn remove NAME`).
 
 **Was `arr_newt` nicht verhindert:** Newt darf ins Internet, ins Heimnetz und an die Ports, die der
-Server selbst veröffentlicht (über die Adresse des Docker-Hosts). Das zu sperren ist eine Regel
-in der Firewall des Servers; `arr` schreibt keine.
+Server selbst veröffentlicht (über die Adresse des Docker-Hosts). Dasselbe gilt für jeden anderen
+Container. Das zu sperren ist eine Regel in der Firewall des Servers; `arr` schreibt keine. Läuft der
+Server als VM oder Container unter Proxmox, setzt du sie dort: Proxmox selbst (Port 8006 und 22), Router
+und NAS sollte er nur erreichen, wo er es braucht.
 
 **Zwei Server?** Pangolin nimmt für eine Ressource zwei Ziele und merkt selbst, welcher Server gerade
 antwortet, siehe [Zwei Server](zwei-server.md#pangolin).
@@ -1274,7 +1278,13 @@ bekommen sie **keinen Docker-Zugang**, und `arr` öffnet keinen Port:
 - Wie weit es ist, schreibt `arr` in einen zweiten Ordner, den die App nur lesen darf.
 
 Selbst eine übernommene App kann darüber also nur eines: sich auf eine veröffentlichte neuere Version
-bringen. In den Apps dürfen nur angemeldete Admins drücken, ein API-Key genügt nicht.
+bringen. In den Apps dürfen nur angemeldete Admins drücken, ein API-Key genügt nicht. Fragt eine App
+ständig, fragt `arr` für sie höchstens zehnmal in der Stunde bei GitHub nach und merkt sich die Antwort.
+
+Weil dieser Dienst als root läuft, darf niemand sonst ändern, was er ausführt. `arr updater` prüft das
+für den Programmordner von `arr`, für `.env`, `arr.json`, `compose.yaml`, `compose.custom.yaml` und die
+Ordner darüber. Gehört etwas davon einem anderen Benutzer, nennt es die Stelle und den Befehl, der es
+behebt.
 
 Steht das Image in `compose.custom.yaml` anders fest, lässt `arr` es in Ruhe und sagt das in der App.
 Ohne systemd (`arr updater on` sagt es) ruft ein eigener Zeitplan `arr updater run` als root auf.
@@ -1292,6 +1302,14 @@ Das ist der Weg für einen Umzug und vor einem großen Update. Regelmäßig und 
 Laufwerk Dateirechte kennt. Eine SMB-Freigabe kennt sie nicht: dort liest die Datei, wer auf die
 Freigabe kommt. `arr` sagt es dann; besser an einen anderen Ort sichern.
 
+**Nicht in den Medienordner.** Dort dürfen die Dienste schreiben, ein übernommener könnte die Datei also
+austauschen, und `arr` spielt sie später als root zurück. `arr` warnt davor.
+
+**Die Prüfsumme.** Nach dem Sichern nennt `arr` eine Prüfsumme (SHA-256) der Datei. Wer sie woanders
+aufhebt, kann später sicher sein, dass niemand die Datei geändert hat: `sudo arr restore DATEI --sha256
+PRÜFSUMME` spielt sonst nichts zurück. Das lohnt sich, wenn die Sicherung auf einem NAS oder einer
+Platte liegt, an die auch andere kommen.
+
 **Zurückspielen** auf demselben Server, zum Beispiel nach einem Update, das schiefging:
 
 ```bash
@@ -1304,6 +1322,19 @@ Stand wieder da und läuft. Was vorher da war, bleibt auch sonst liegen (`/opt/a
 bis du es löschst; den Befehl dafür nennt `arr` am Ende. Was zu diesem Server gehört, bleibt, wie es
 ist: Medienordner, NAS, Benutzer und der Ordner mit den Einstellungen. `--dry-run` zeigt nur, was
 geschähe, `--no-start` lässt alles gestoppt.
+
+**Was `arr` dabei nachfragt.** Spiel nur eigene Sicherungen zurück: darin stehen Dienste, die danach auf
+deinem Server laufen. Das meiste schreibt `arr` neu, zwei Dinge kommen aus der Datei:
+
+- **Deine eigenen Dienste** (`compose.custom.yaml`). Bekommt einer davon mehr als ein gewöhnlicher
+  Container, zum Beispiel einen Ordner des Servers außerhalb von Medien und Einstellungen, den
+  Docker-Socket oder `privileged`, zählt `arr` das auf und fragt, ob es von dir ist. Bei Nein, und
+  immer mit `-y`, starten deine eigenen Dienste nicht: die Datei liegt dann als
+  `compose.custom.yaml.aus-sicherung` daneben, und `arr` nennt den Befehl, der sie wieder einsetzt.
+- **Links**, die aus der Sicherung hinausführen, etwa weil du einen Ordner auf eine andere Platte
+  gelegt hast. `arr` zeigt sie und fragt; ohne ein Ja stellt es nichts wieder her.
+
+Ist die Datei mit den eigenen Diensten dieselbe wie die auf dem Server, fragt `arr` nicht.
 
 ### Jede Nacht von selbst: Backrest
 
@@ -1393,8 +1424,8 @@ sudo arr backup /home/alex --move
 
 Mit `--move` bleiben die Dienste danach gestoppt, auch nach einem Neustart. Das ist wichtig: liefen
 beide Server zugleich, kämen sich dieselben Torrents, der VPN-Zugang und der Tunnel von Pangolin in die
-Quere. Am Ende stehen die Befehle für den neuen Server zum Kopieren da. (Doch hier bleiben:
-`arr start`.)
+Quere. Am Ende stehen die Befehle für den neuen Server zum Kopieren da, mit der
+[Prüfsumme](#sichern) der Datei. (Doch hier bleiben: `arr start`.)
 
 **2. Die Medien** sind nicht in der Sicherung. Drei Wege:
 
@@ -1411,10 +1442,12 @@ Quere. Am Ende stehen die Befehle für den neuen Server zum Kopieren da. (Doch h
 
 ```bash
 scp alex@192.168.1.20:/home/alex/arr-backup-2026-01-31-040000.tar.gz .
-curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash -s -- --restore arr-backup-2026-01-31-040000.tar.gz
+curl -fsSL https://raw.githubusercontent.com/Opa3/arr/main/get.sh | sudo bash -s -- --restore arr-backup-2026-01-31-040000.tar.gz --sha256 PRÜFSUMME
 ```
 
-Ist `arr` dort schon da: `sudo arr restore DATEI`. Gibt es den alten Server nicht mehr, nimmst du statt
+Ist `arr` dort schon da: `sudo arr restore DATEI --sha256 PRÜFSUMME`. Hast du
+[eigene Dienste](#8-eigene-dienste) mit besonderen Rechten, fragt `arr` danach (siehe
+[Sichern](#sichern)). Gibt es den alten Server nicht mehr, nimmst du statt
 der Datei den Ordner, in den [Backrest](#jede-nacht-von-selbst-backrest) gesichert hat. `arr` zeigt, was es wohin legt, bindet das NAS ein,
 packt aus, lädt die Images und startet. Ein paar Dinge kannst du ändern:
 
@@ -1425,6 +1458,7 @@ packt aus, lädt die Images und startet. Ein paar Dinge kannst du ändern:
 | `--config-dir ORDNER` | die Einstellungen der Dienste woanders ablegen, zum Beispiel auf einer SSD |
 | `--nas ADRESSE` | ein anderes NAS einbinden, mit denselben Optionen wie bei [`arr install`](#die-medien-liegen-auf-einem-nas) |
 | `--user NAME` | die Dateien einem anderen Benutzer geben (Vorgabe: dieselbe Benutzer-ID) |
+| `--sha256 PRÜFSUMME` | nur weitermachen, wenn die Datei genau die ist, die `arr backup` geschrieben hat |
 | `--dry-run` | nur zeigen, was es täte |
 | `--no-start` | nur auspacken |
 | `--snapshot KENNUNG` | bei Backrest: welche Sicherung (`latest`: die neueste) |

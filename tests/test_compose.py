@@ -19,6 +19,7 @@ VPN_ENV = {
     "WIREGUARD_PRIVATE_KEY": "not-a-real-key",
     "OPENVPN_USER": "vpn-user-test",
     "OPENVPN_PASSWORD": "vpn-password-test",
+    "VPN_PROXY_PASSWORD": "vpn-proxy-password-test",
     "SEARXNG_SECRET": "0" * 64,
     "MOUSEHOLE_AUTH_PASSWORD": "mousehole-password-test",
     "NEWT_SECRET": "newt-secret-test",

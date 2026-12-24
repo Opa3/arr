@@ -1535,7 +1535,8 @@ def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
     # Without the accounts that are not finished: ``arr connect`` goes on with those.
     secrets = {n: values for n, values in ctx.home.secrets().items() if not values.get("pending")}
     env = ctx.home.env()
-    if not secrets and not any(env.get(name) for name in ENV_PASSWORDS.values()):
+    in_env = [*ENV_PASSWORDS.values(), "VPN_PROXY_PASSWORD"]
+    if not secrets and not any(env.get(name) for name in in_env):
         ctx.console.say("arr hat keine Zugänge angelegt.")
         return 0
     for name, values in secrets.items():
@@ -1554,6 +1555,9 @@ def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
         if env.get(key):
             user = "" if name == "mousehole" else "Benutzer arr  "
             ctx.console.say(f"{name}: {user}Passwort {env[key]}  (steht in .env)")
+    if env.get("VPN_PROXY_PASSWORD") and GLUETUN in ctx.home.load_state().services():
+        address = f"http://arr:{env['VPN_PROXY_PASSWORD']}@{GLUETUN}:8888"
+        ctx.console.say(f"{GLUETUN}: HTTP-Proxy {address}  (für MyAnonamouse in AudioARR)")
     return 0
 
 
