@@ -544,7 +544,8 @@ def test_a_broken_copy(both: Lab) -> None:
     one.config("radarr/config.xml").write_text("<ApiKey>newest</ApiKey>")
     one.job("copy")
     newest = sorted(both.shared.glob("index-*"))[-1]
-    newest.write_bytes(newest.read_bytes()[:-1] + b"?")
+    *data, last = newest.read_bytes()
+    newest.write_bytes(bytes([*data, last ^ 1]))
     said = two.job("bring")
     assert "beschädigt" in said
     assert two.config("radarr/config.xml").read_text() == "<ApiKey>one</ApiKey>"
