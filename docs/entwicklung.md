@@ -235,13 +235,28 @@ derselbe Wächter (`arr-pair.service`); sie reden nur über den Ordner `.arr-pai
   Befehl dort ablegt.
 - **Ein neuer Befehl, der etwas ändert oder startet**, ruft zuerst `gate.require_open`. Was einem Paar den
   Boden wegzieht (anderes NAS, anderer Benutzer), ruft `gate.require_single`.
-- Was auf dem NAS liegt, kann jeder ändern, der auf die Freigabe darf. Darum ist alles unterschrieben
-  (`pair.Seal`), und nichts wird gelesen, bevor die Unterschrift stimmt.
+- **Was auf dem NAS liegt, kann jeder ändern, der auf die Freigabe darf.** Darum ist alles unterschrieben
+  (`pair.Seal`), nichts zählt vor der Unterschrift, auch kein Name einer Datei, und nichts wird ohne Grenze
+  gelesen. Ob jemand etwas Altes zurückgelegt hat, sagt keine Unterschrift. Also gilt nur, was neuer ist als das,
+  was schon da war (Nummer der Führung, Lebenszeichen, Kopie), und die eigene Unterschrift erst, wenn sie beim
+  nächsten Mal noch dasteht (`Watch.sure`). Wer jedem Server im richtigen Moment etwas anderes zeigt, bringt
+  trotzdem beide zum Laufen. Dagegen hülfe nur, den anderen direkt zu fragen, und das gibt es nicht.
+- **Kein Dienst sieht diesen Ordner.** `gate.override` legt in jedem Container, der den Medienordner oder einen
+  darüber einhängt, die leere Sperre über `.arr-pair`. Wer was einhängt, sagt `docker compose config`. Fehlt der
+  Ordner beim Start, legt Docker ihn an, und zwar auf dem Server selbst, wenn das NAS gerade nicht eingebunden
+  ist: darum glaubt `pair.Box` ihm nur, solange das NAS vor und nach dem Zugriff eingebunden ist.
+- **Ordner der Dienste sind fremder Boden**: was dort als root oder als `PUID` auf dem Server selbst arbeitet, folgt
+  keinem Link, geht von Ordner zu Ordner (`paircopy.Tree`) und sieht nach, ob noch dieselbe Datei gemeint ist
+  (`snapshot._COPY`). Und Namen von Dateien gehören ins Journal, nicht in eine Nachricht (`pairjobs.MORE`).
+- **Startet der Wächter nicht mehr**, hält systemd die Dienste an, mit einer Zeile Shell ohne `arr` und ohne Python
+  (`pairservice._last_resort`). Sie richtet sich nach dem Alter von `/run/arr-pair/watch.json`: das ist immer die
+  Zeit der letzten Unterschrift.
 
 `test_pairwatch.py` spielt beide Wächter gegen ein erfundenes NAS mit einer eigenen Uhr durch, auch
 Stunden voller Pech (`test_whatever_happens_never_both`): wer an `pairwatch.py` arbeitet, lässt das einmal mit
 ein paar hundert Startwerten laufen. `test_pair.py` spielt die Befehle und Aufträge mit zwei Ordnern und
-einem erfundenen Docker. `ARR_PAIR_RUN` verlegt `/run/arr-pair`.
+einem erfundenen Docker, `test_pair_strangers.py` jemanden, der auf die Freigabe oder in den Ordner eines
+Dienstes schreiben darf (einiges davon nur als root). `ARR_PAIR_RUN` verlegt `/run/arr-pair`.
 
 ## Einen VPN-Anbieter dazunehmen
 

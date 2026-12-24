@@ -103,6 +103,7 @@ Passwort fürs NAS in `ARR_NAS_PASSWORD`, die Site in `ARR_NEWT_ID` und `ARR_NEW
 | Nur der aktive Server erreicht das NAS nicht mehr | Er hält die Dienste nach 90 Sekunden an, der andere übernimmt nach drei Minuten. |
 | Docker auf dem aktiven Server antwortet nicht mehr | Er gibt nach etwa zehn Minuten ab. Hängt Docker nur, laufen die Dienste bis dahin weiter. |
 | Ein einzelner Dienst startet nicht | Die übrigen laufen, und du bekommst eine Nachricht. Gewechselt wird deswegen nicht. |
+| Der Wächter auf dem aktiven Server startet nicht mehr | systemd hält die Dienste nach etwa 90 Sekunden an, der andere übernimmt nach drei Minuten. |
 | Der zweite Server fällt aus | Die Dienste laufen weiter. Nach zehn Minuten kommt eine Nachricht: solange übernimmt niemand. |
 | Überall ist der Strom weg | Danach macht der Server weiter, der zuletzt dran war. Kommt er nicht wieder, übernimmt der andere. |
 | Die Server sehen einander nicht, aber beide das NAS | Nichts. Sie verständigen sich nur über das NAS. |
@@ -186,7 +187,12 @@ Zugänge. Die letzten zeigt auch `sudo arr pair status`.
 |---|---|
 | „Der Wächter läuft nicht“ | `sudo systemctl restart arr-pair`. Ohne ihn starten keine Dienste, und nach drei Minuten übernimmt der andere Server. |
 | „… meldet sich nicht“ | Der andere Server ist aus, erreicht das NAS nicht, oder sein Wächter läuft nicht. Dort `arr pair status`. |
-| „Auf dem NAS fehlt der Marker, wer dran ist“ | Jemand hat den Ordner `.arr-pair` im Medienordner gelöscht, oder es ist ein anderes NAS eingebunden. Läuft der aktive Server noch, legt er den Marker neu an. Sonst: `sudo arr pair leave` auf beiden, `sudo arr start` auf dem mit dem neueren Stand, dann von vorn mit `setup` und `join`. |
+| „Auf dem NAS fehlt der Marker, wer dran ist“ | Im Ordner `.arr-pair` bei den Medien hat jemand etwas gelöscht, oder das NAS hat dort einen alten Stand zurückgeholt. Läuft der aktive Server, schreibt er den Marker nach ein paar Sekunden neu. Sonst: `sudo arr pair leave` auf beiden, `sudo arr start` auf dem mit dem neueren Stand, dann von vorn mit `setup` und `join`. |
+| „… .arr-pair ist nicht da. Ist das NAS eingebunden?“ | Das NAS fehlt (`arr nas status`), es ist ein anderes, oder jemand hat den ganzen Ordner gelöscht. Die Dienste halten dann an, und niemand übernimmt. Ist der Ordner weg, hilft nur: auflösen und von vorn, wie in der Zeile darüber. |
+| „Auf dem NAS setzt etwas den Marker immer wieder zurück“ | Ein Programm (ein Abgleich, eine Wiederherstellung) schreibt alte Dateien nach `.arr-pair`, oder jemand tut es mit Absicht. So lange stehen die Dienste. Nimm den Ordner davon aus. |
+| „Die neueste Kopie ließ sich nicht nehmen“ | Sie fehlt auf dem NAS oder ist beschädigt. `arr` nimmt dann die davor, aber nie eine ältere als die, die der Server schon hat, und der aktive macht von selbst wieder eine ganze. Kommt die Meldung bei einer Übernahme, fehlt, was seit der genommenen Kopie geschah. |
+| „Nicht alles ließ sich kopieren: … (1 Datei)“ | Welche, steht auf dem aktiven Server in `journalctl -u arr-pair`. Meist ist es eine Datenbank, die beschädigt ist: sieh in dem Dienst nach, oder hol sie aus einer [Sicherung](anleitung.md#sichern). In der Kopie bleibt so lange der Stand davor. |
+| „Das neue arr startet nicht“ | `arr self-update` hat etwas geholt, das hier nicht läuft. Die Dienste laufen weiter, aber es kommen keine neuen Kopien. Sobald es eine Korrektur gibt: noch einmal `sudo arr self-update`. Den anderen Server so lange nicht aktualisieren. |
 | Der zweite Server ist kaputt oder neu aufgesetzt | Den neuen mit `sudo arr pair join …` dazunehmen (`sudo arr pair code` auf dem aktiven nennt den Befehl). `arr` fragt, ob er den alten ersetzen soll. Oder ohne ihn weiter: `sudo arr pair leave` auf dem aktiven. |
 | „Auf diesem Server benutzt schon etwas anderes: Port …“ | Auf dem zweiten Server läuft noch etwas auf einem Port der Dienste. Abschalten, sonst fehlt dieser Dienst nach einer Übernahme. |
 | „Die Adressen 172.29.60.0/24 hat auf diesem Server schon das Docker-Netz …“ | Ein anderes Docker-Netz auf dem zweiten Server benutzt die Adressen von `arr`. Entweder dort ändern, oder auf dem aktiven Server andere wählen: `sudo arr config set ARR_SUBNET 172.29.70.0/24` (die Meldung nennt den Namen), dann `sudo arr config apply`. Sonst startet dort nach einer Übernahme nichts. |
@@ -208,15 +214,27 @@ Zugänge. Die letzten zeigt auch `sudo arr pair status`.
 - Die Kopie enthält den Ordner von `arr` und die Einstellungen der Dienste, ohne Logs und Zwischenspeicher.
   Datenbanken kopiert SQLite selbst, im laufenden Betrieb. Übertragen wird nur, was sich geändert hat, und
   alles ist verschlüsselt und unterschrieben (AES-256, HMAC-SHA256): wer auf die Freigabe kommt, kann nichts
-  lesen und keine Übernahme auslösen.
+  davon lesen, und was er ändert, nimmt `arr` nicht an.
+- Die Dienste sehen den Ordner `.arr-pair` nicht, obwohl er bei den Medien liegt: in ihren Containern ist an der
+  Stelle ein leerer. Wer einen Dienst kapert, kommt also nicht an das, womit sich die Server verständigen.
 - Der zweite Server spielt jede Stunde die neueste Kopie bei sich ein und lädt die Images dazu. So ist bei
   einer Übernahme fast alles schon da, und was nicht ginge, fällt vorher auf.
 
-**Wo die Grenzen sind.** Hängt der ganze aktive Server so, dass seine Container noch laufen, sein Wächter aber
-nicht mehr, hält niemand sie an. systemd startet den Wächter dann neu, und der hält als Erstes die Dienste
-an; ist auch systemd stehen geblieben, laufen sie für kurze Zeit auf beiden. Dasselbe gilt, wenn ein Dienst
-beim Verlust des NAS so in einem Zugriff feststeckt, dass Docker ihn nicht beenden kann. Ganz ausschließen
-ließe sich das nur mit einer Steckdose, die der andere Server abschaltet.
+**Wo die Grenzen sind.** In zwei Fällen können die Dienste doch auf beiden laufen:
+
+- **Der aktive Server hängt als Ganzes**, sein Wächter steht, aber die Container laufen noch. Hängt nur der
+  Wächter, startet systemd ihn neu, und er hält als Erstes die Dienste an; startet er nicht mehr, tut es systemd
+  selbst. Ist auch systemd stehen geblieben, hält sie niemand an, bis der Server neu startet. Dasselbe gilt,
+  wenn ein Dienst beim Verlust des NAS so in einem Zugriff feststeckt, dass Docker ihn nicht beenden kann. Ganz
+  ausschließen ließe sich das nur mit einer Steckdose, die der andere Server abschaltet.
+- **Jemand spielt am NAS selbst.** Wer im Ordner `.arr-pair` schreiben darf, kann zwar nichts lesen und nichts
+  fälschen, aber löschen und Altes zurücklegen. Damit kann er die Dienste anhalten lassen, eine Übernahme
+  erzwingen und mit einiger Mühe beide Server laufen lassen. Gib die Freigabe also nur den beiden Servern und
+  Leuten, denen du traust.
+
+Vor den Diensten versteckt `arr` diesen Ordner. Das geht nicht, wenn das NAS root nicht in den Medienordner lässt
+(`setup` und `join` sagen es dann), und nicht bei einem eigenen Dienst, der das NAS auf einem anderen Weg
+einbindet, zum Beispiel mit einem Volume für `nfs` oder `cifs`.
 
 Was davon mit echten Diensten ausprobiert ist und was nicht, steht in
 [Entwicklung](entwicklung.md#was-gegen-echte-dienste-lief).
