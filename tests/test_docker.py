@@ -295,15 +295,20 @@ def test_down_works_with_broken_files_too(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_an_old_image_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    tags = {"sha256:1": "[]", "sha256:2": '["radarr:mine"]', "sha256:3": "null",
-            "app:1": '["app:1"]'}  # fmt: skip
+    tags = {
+        "r@sha256:1": "[]",  # pulled by its address, or Docker keeps its images the old way
+        "sha256:2": '["r@sha256:2"]',  # pulled by its name, and Docker keeps them the new way
+        "r@sha256:3": '["r:mine", "r@sha256:3"]',
+        "r@sha256:4": "null",
+        "app:1": '["app:1"]',
+    }
     removed: List[str] = []
 
     def run(command: List[str], **kwargs: Any) -> Any:
         number, code, out = command[-1], 0, ""
         if command[2] == "rm":
             removed.append(number)
-            code = 1 if number == "sha256:3" else 0  # a container has it
+            code = 1 if number == "r@sha256:4" else 0  # a container has it
         elif number in tags:
             out = tags[number]
         else:
@@ -312,10 +317,10 @@ def test_an_old_image_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
     docker = installed(tmp_path, ["movies"])
     monkeypatch.setattr("arrcli.docker.subprocess.run", run)
-    assert [docker.drop_image(f"sha256:{n}") for n in (1, 2, 3, 4)] == [True, True, False, True]
-    assert removed == ["sha256:1", "sha256:3"]
-    assert docker.drop_image("app:1") and removed[-1] == "app:1"
-    assert docker.image_id("sha256:4") == ""
+    gone = [docker.drop_image(f"r@sha256:{n}") for n in (1, 2, 3, 4, 5)]
+    assert gone == [True, True, True, False, True]
+    assert removed == ["r@sha256:1", "sha256:2", "r@sha256:4"]
+    assert docker.drop_image("app:1") and docker.drop_image("app:2") and removed[-1] == "app:1"
 
 
 def test_the_addresses_in_docker_networks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -250,7 +250,6 @@ def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
     for name, fake in (
         ("compose", compose), ("halt", halt), ("bring_image", bring_image),
         ("drop_image", drop_image), ("project_containers", containers),
-        ("image_id", lambda _, name: lab.now.images.get(name, "")),
         ("ps_text", lambda _: "".join(f"{n}|{s}||{n}\n" for n, s in lab.now.states.items())),
         ("running", lambda _: sorted(lab.now.running)),
         ("running_services", lambda _: sorted(lab.now.running)),
@@ -817,6 +816,33 @@ def test_old_versions_do_not_pile_up(both: Lab) -> None:
     two.job("practice")
     two.job("practice")
     assert two.dropped == [f"{app}.0", f"{app}.1"]
+
+
+def test_what_was_updated_here_goes_when_the_other_one_works(both: Lab) -> None:
+    one, two = both.one, both.two
+    one.images[RADARR] = "radarr@sha256:2"  # by `arr update`
+    one.job("copy")
+    assert one.local.load("images.json")["old"] == ["radarr@sha256:1"] and not one.dropped
+    both.change_over(one, two)
+    two.job("copy")
+    one.job("practice")
+    assert one.dropped == ["radarr@sha256:1"]
+
+
+def test_the_old_image_stays_while_the_new_one_does_not_come(both: Lab) -> None:
+    one, two = both.one, both.two
+
+    def broken(self: Docker, name: str, address: str) -> None:
+        raise UserError("no internet")
+
+    fine = Docker.bring_image
+    both.patch.setattr(Docker, "bring_image", broken)
+    one.images[RADARR] = "radarr@sha256:2"
+    one.job("copy")
+    assert "no internet" in two.job("practice") and not two.dropped
+    both.patch.setattr(Docker, "bring_image", fine)
+    two.job("practice")
+    assert two.dropped == ["radarr@sha256:1"]
 
 
 def test_an_update_right_before_the_takeover(both: Lab) -> None:

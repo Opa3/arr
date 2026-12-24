@@ -64,7 +64,7 @@ HALF_FILE = "bringing.json"
 """A copy is just being brought in: ``.env`` may be the one of the other server."""
 RECENT_FILE = "recent.json"
 IMAGES_FILE = "images.json"
-"""``names``: the images the copies asked for. ``old``: those that a newer one replaced here."""
+"""``now``: the images of the services (as in a copy). ``old``: those that have a newer one."""
 ASIDE = "before-"
 MISSING = "fehlt"
 TRIES = 3
@@ -325,6 +325,7 @@ def _copy(job: Job, settled: bool) -> None:
     index = Index(server=job.member.name, settled=settled, about=about)
     report = paircopy.write(_places(job), job.local, job.box, job.member.seal, term, index)
     _keep(job, report)
+    _remember_images(job, about["images"])
     if settled:
         (job.local.folder / DIRTY_FILE).unlink(missing_ok=True)
     else:
@@ -459,7 +460,7 @@ def practice(job: Job) -> None:
         index = bring(job)
     _need_docker(job)
     bring_images(job, index)
-    _drop_old_images(job, index.about.get("images", {}))
+    _drop_old_images(job)
     state = job.ctx.home.load_state()
     if NEWT in state.services() and not has_newt(job.member):
         job.note("Newt hat hier keine eigene Site und startet bei einer Übernahme nicht.")
@@ -470,8 +471,9 @@ def practice(job: Job) -> None:
 def bring_images(job: Job, index: Index) -> None:
     """The very images of the other server: with newer ones, a service could change its database so
     that the other server cannot read it any more."""
-    docker = job.ctx.docker
-    for name, address in index.about.get("images", {}).items():
+    docker, images = job.ctx.docker, index.about.get("images", {})
+    complete = True
+    for name, address in images.items():
         here = docker.digest_of(name)
         if address and here == address:
             continue
@@ -481,29 +483,36 @@ def bring_images(job: Job, index: Index) -> None:
             job.note(f"Das Image {name} gibt es nur auf {index.server}, es wurde dort gebaut.")
             continue
         job.ctx.console.say(f"Image {name} …")
-        before = docker.image_id(name)
         try:
             docker.bring_image(name, address)
         except UserError as error:
             job.note(str(error))
-            continue
-        if before:
-            known = job.local.load(IMAGES_FILE)
-            job.local.save(IMAGES_FILE, {**known, "old": [*known.get("old", []), before]})
+            complete = False
+    if complete:
+        _remember_images(job, images)
 
 
-def _drop_old_images(job: Job, wanted: Dict[str, str]) -> None:
-    """Nobody works on a server that waits: with every update its disk would get fuller. What has
-    no newer one stays, the service may only be away while the copy was made."""
+def _remember_images(job: Job, now: Dict[str, str]) -> None:
+    """Keep in mind which images have a newer one by now. One that is only missing may belong to a
+    service that was away while the copy was made."""
 
     def bare(name: str) -> str:
         return re.sub(r":[^:/]*$", "", name)
 
     known = job.local.load(IMAGES_FILE)
-    names, now = {*known.get("names", []), *wanted}, {bare(name) for name in wanted}
-    old = {*known.get("old", []), *(n for n in names if bare(n) in now)} - set(wanted)
-    left = [image for image in sorted(old) if not job.ctx.docker.drop_image(image)]
-    job.local.save(IMAGES_FILE, {"names": sorted(names - old), "old": left})
+    before, newer = known.get("now", {}), {bare(name) for name in now}
+    old = {address for name, address in before.items() if now.get(name, address) != address}
+    old |= {name for name in before if name not in now and bare(name) in newer}
+    old = {*old, *known.get("old", [])} - {"", *now, *now.values()}
+    names = {name: address for name, address in {**before, **now}.items() if name not in old}
+    job.local.save(IMAGES_FILE, {"now": names, "old": sorted(old)})
+
+
+def _drop_old_images(job: Job) -> None:
+    """Nobody works on a server that waits: with every update its disk would get fuller."""
+    known = job.local.load(IMAGES_FILE)
+    left = [image for image in known.get("old", []) if not job.ctx.docker.drop_image(image)]
+    job.local.save(IMAGES_FILE, {**known, "old": left})
 
 
 def look_at_server(job: Job, state: State) -> None:

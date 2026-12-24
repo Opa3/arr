@@ -491,27 +491,25 @@ class Docker:
                 lines = (done.stderr or "").strip().splitlines()
                 raise UserError(f"Image {name}: {lines[-1] if lines else 'ging nicht'}")
 
-    def image_id(self, image: str) -> str:
-        """Empty if there is no such image here."""
-        result = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
-            capture_output=True, text=True, check=False,
-        )  # fmt: skip
-        return result.stdout.strip() if result.returncode == 0 else ""
-
     def drop_image(self, image: str) -> bool:
-        """Remove an image, by its name or by the ``sha256:…`` of one that lost its name to a newer
-        one. ``False`` if a container still has it."""
-        named = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{json .RepoTags}}", image],
-            capture_output=True, text=True, check=False,
-        )  # fmt: skip
-        if named.returncode != 0:
-            return True  # it is gone already
-        if image.startswith("sha256:") and json.loads(named.stdout or "null"):
-            return True  # somebody wants it under another name
-        command = ["docker", "image", "rm", image]
-        return subprocess.run(command, capture_output=True, text=True, check=False).returncode == 0
+        """Remove an image: ``name:tag``, or the ``name@sha256:…`` of one that lost its name to a
+        newer one. ``False`` if a container still has it."""
+        digest = image.partition("@")[2]
+        for what in filter(None, (image, digest)):  # it depends on how Docker keeps its images
+            shown = subprocess.run(
+                ["docker", "image", "inspect", "--format", "{{json .RepoTags}}", what],
+                capture_output=True, text=True, check=False,
+            )  # fmt: skip
+            if shown.returncode != 0:
+                continue
+            if digest and [
+                tag for tag in json.loads(shown.stdout or "null") or [] if "@" not in tag
+            ]:
+                return True  # somebody wants it under another name
+            command = ["docker", "image", "rm", what]
+            done = subprocess.run(command, capture_output=True, text=True, check=False)
+            return done.returncode == 0
+        return True  # it is gone already
 
     def exec(self, container: str, *command: str) -> str:
         result = subprocess.run(
