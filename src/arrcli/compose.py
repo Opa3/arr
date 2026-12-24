@@ -9,9 +9,22 @@ secrets) are not in it but in ``.env``, referenced as ``${NAME}``. Own services 
 from __future__ import annotations
 
 import json
-from typing import List
+from typing import Dict, List, Sequence
 
-from arrcli.catalog import CADDY, DOCKER_SOCKET, EDGE_NETWORK, GLUETUN, NEWT, SERVICES, Service
+from arrcli.catalog import (
+    CADDY,
+    DOCKER_SOCKET,
+    EDGE_NETWORK,
+    GLUETUN,
+    NEWT,
+    SERVICES,
+    SOCKET_NETWORK,
+    SOCKET_PORT,
+    SOCKET_PROXY,
+    DockerAccess,
+    Service,
+    docker_access,
+)
 from arrcli.config import State
 
 PROJECT = "arr"
@@ -22,6 +35,8 @@ OPENVPN_VARIABLES = ["OPENVPN_USER", "OPENVPN_PASSWORD", "OPENVPN_KEY_PASSPHRASE
                      "OPENVPN_CUSTOM_CONFIG"]  # fmt: skip
 WIREGUARD_VARIABLES = ["WIREGUARD_ADDRESSES", "WIREGUARD_PRESHARED_KEY", "WIREGUARD_PUBLIC_KEY",
                        "WIREGUARD_ENDPOINT_IP", "WIREGUARD_ENDPOINT_PORT"]  # fmt: skip
+
+AS_USER = '    user: "${PUID}:${PGID}"'
 
 SEARXNG_PORT = 8080
 """The port SearXNG listens on in its own container (its image's default)."""
@@ -74,26 +89,53 @@ def _env_block(pairs: List[tuple]) -> List[str]:
     return ["    environment:"] + [f"      {key}: {q(value)}" for key, value in pairs]
 
 
+def _rights(caps: Sequence[str] = (), read_only: bool = False) -> List[str]:
+    """What the processes of a container may do besides what any user may: ``caps`` and nothing
+    else, and no program in it can give them more (``sudo``, setuid)."""
+    lines = ["    read_only: true", "    tmpfs:", "      - /tmp"] if read_only else []
+    lines += ["    cap_drop:", "      - ALL"]
+    if caps:
+        lines += ["    cap_add:"] + [f"      - {cap}" for cap in caps]
+    return lines + ["    security_opt:", '      - "no-new-privileges:true"']
+
+
 def _labels(svc: Service, state: State) -> List[str]:
     """The labels that tell Autoheal and Watchtower (if installed) to look after the container.
-    They only act on containers that carry them, so the others on the host stay alone."""
+    They only act on containers that carry them, so the others on the host stay alone. And the
+    list for the socket proxy, if the service works with Docker."""
     services = state.services()
     found = []
     if "autoheal" in services and svc.autoheal:
         found.append(("autoheal", "true"))
     if "watchtower" in services and svc.auto_update:
         found.append(("com.centurylinklabs.watchtower.enable", "true"))
+    access = state.docker_access_of(svc.name)
+    if access and svc.network_mode != "host":  # in the network of the host it is a rule for all
+        found += _access_labels(access)
     if not found:
         return []
     return ["    labels:"] + [f"      {q(key)}: {q(value)}" for key, value in found]
 
 
+def _access_labels(access: DockerAccess) -> List[tuple]:
+    """The requests that the socket proxy lets through for the container with these labels."""
+    counts: Dict[str, int] = {}
+    found = []
+    for method, path in access.rules:
+        counts[method] = counts.get(method, 0) + 1
+        found.append((f"socket-proxy.allow.{method.lower()}.{counts[method]}", path))
+    return found
+
+
 def _networks(state: State, name: str) -> List[str]:
-    """The networks of a container outside the tunnel: arr's own, and ``arr_newt`` if Newt may
-    reach it."""
-    nets = [NETWORK]
+    """The networks of a container outside the tunnel: arr's own, ``arr_newt`` if Newt may reach
+    it, and the one of the socket proxy if it works with Docker."""
+    svc = SERVICES[name]
+    nets = [] if svc.docker and not svc.port and not svc.needs_internet else [NETWORK]
     if name in state.newt_reach():
         nets.append(EDGE_NETWORK)
+    if svc.docker:
+        nets.append(SOCKET_NETWORK)
     return ["    networks:"] + [f"      - {net}" for net in nets]
 
 
@@ -117,10 +159,14 @@ def _service(svc: Service, state: State) -> List[str]:
     ]
     if svc.init:
         lines.append("    init: true")
+    lines += _rights(svc.caps, svc.read_only)
     # In the tunnel some services listen on another port (two cannot share one address).
     extra_env = list(svc.env) + (list(svc.tunnel_env) if tunnel else [])
+    if svc.docker:
+        host = "${ARR_SOCKET_IP}" if svc.network_mode == "host" else SOCKET_PROXY
+        extra_env.append((svc.docker_env, f"tcp://{host}:{SOCKET_PORT}"))
     if svc.drop_ids:
-        lines.append('    user: "${PUID}:${PGID}"')
+        lines.append(AS_USER)
         lines += _env_block([("TZ", "${TZ}")])
         lines += [f"      {k}: {q(v)}" for k, v in extra_env]
     else:
@@ -145,27 +191,26 @@ def _service(svc: Service, state: State) -> List[str]:
     if state.updater and svc.releases:  # the update button (updater.py): ask, and see how it goes
         volumes.append(f"./updater/{svc.name}/inbox:/arr/inbox")
         volumes.append(f"./updater/{svc.name}/status:/arr/status:ro")
-    if svc.docker_socket:
-        mode = ":ro" if svc.docker_socket == "ro" else ""
-        volumes.append(f"{DOCKER_SOCKET}:{DOCKER_SOCKET}{mode}")
     if volumes:
         lines += ["    volumes:"] + [f"      - {q(v)}" for v in volumes]
     lines += _labels(svc, state)
+    if svc.docker:
+        lines += _after(SOCKET_PROXY)
     if svc.network_mode:  # host or none: no ports, no address in the network of arr
         lines.append(f"    network_mode: {q(svc.network_mode)}")
     elif tunnel:
-        lines += [
-            f'    network_mode: "service:{GLUETUN}"',
-            "    depends_on:",
-            f"      {GLUETUN}:",
-            "        condition: service_healthy",
-        ]
+        lines += [f'    network_mode: "service:{GLUETUN}"', *_after(GLUETUN)]
     else:
         ports = _ports(svc, False)
         if ports:
             lines += ["    ports:"] + [f"      - {q(p)}" for p in ports]
         lines += _networks(state, svc.name)
     return lines
+
+
+def _after(name: str) -> List[str]:
+    """Start only when this one is healthy."""
+    return ["    depends_on:", f"      {name}:", "        condition: service_healthy"]
 
 
 def _ports(svc: Service, tunnel: bool) -> List[str]:
@@ -202,8 +247,7 @@ def _gluetun(state: State) -> List[str]:
         f"    image: {q(SERVICES[GLUETUN].image)}",
         f"    container_name: {q(GLUETUN)}",
         '    restart: "unless-stopped"',
-        "    cap_add:",
-        "      - NET_ADMIN",
+        *_rights(SERVICES[GLUETUN].caps),
         "    devices:",
         '      - "/dev/net/tun:/dev/net/tun"',
     ]
@@ -228,6 +272,8 @@ def _caddy(state: State) -> List[str]:
         f"    image: {q(SERVICES[CADDY].image)}",
         f"    container_name: {q(CADDY)}",
         '    restart: "unless-stopped"',
+        *_rights(SERVICES[CADDY].caps, SERVICES[CADDY].read_only),
+        AS_USER,
         "    environment:",
         '      TZ: "${TZ}"',
         "    ports:",
@@ -251,6 +297,8 @@ def _searxng(state: State) -> List[str]:
         f"    image: {q(svc.image)}",
         '    container_name: "searxng"',
         '    restart: "unless-stopped"',
+        *_rights(svc.caps),
+        '    user: "searxng:searxng"',  # the user in the image; as root it only becomes that one
         "    environment:",
         '      SEARXNG_SECRET: "${SEARXNG_SECRET:?SEARXNG_SECRET fehlt in .env}"',
         '      GRANIAN_HOST: "0.0.0.0"',
@@ -272,12 +320,7 @@ def _searxng(state: State) -> List[str]:
     ]
     lines += _labels(svc, state)
     if tunnel:
-        lines += [
-            f'    network_mode: "service:{GLUETUN}"',
-            "    depends_on:",
-            f"      {GLUETUN}:",
-            "        condition: service_healthy",
-        ]
+        lines += [f'    network_mode: "service:{GLUETUN}"', *_after(GLUETUN)]
     else:
         lines += _networks(state, "searxng")
     return lines
@@ -295,20 +338,59 @@ def _newt(state: State) -> List[str]:
         '    restart: "unless-stopped"',
     ]
     lines += _env_block([(s.env, f"${{{s.env}:?{s.env} fehlt in .env}}") for s in svc.settings])
-    lines += [
-        "    cap_drop:",
-        "      - ALL",
-        "    security_opt:",
-        '      - "no-new-privileges:true"',
-    ]
+    lines += [*_rights(svc.caps, svc.read_only), AS_USER]
     return lines + _labels(svc, state) + _fixed_address(EDGE_NETWORK, "ARR_NEWT_IP")
 
 
-def _network(name: str, subnet: str) -> List[str]:
-    """A network with a subnet of its own: Docker gives fixed addresses only in such a one."""
+def _socket_proxy(state: State) -> List[str]:
+    """The only container that gets the Docker socket. It has no way to the internet, no port on
+    the server, no shell in its image, and lets through what is on the labels of the container that
+    asks (``_access_labels``). A service in the network of the host has no address of its own to
+    tell it by; its rules hold for the server itself.
+
+    It runs as root because the socket belongs to root, whatever number the group ``docker`` has
+    on this server; of the rights of root it has none (``_rights``)."""
+    svc = SERVICES[SOCKET_PROXY]
+    command = [
+        "-listenip=0.0.0.0",
+        f"-proxycontainername={SOCKET_PROXY}",
+        "-allowhealthcheck",
+        # After an update of Docker the old socket is dead: stop, and the restart opens the new one.
+        "-watchdoginterval=60",
+        "-stoponwatchdog",
+    ]
+    for name in docker_access(state.services()):
+        access = state.docker_access_of(name)
+        if access and SERVICES[name].network_mode == "host":
+            command.append("-allowfrom=${ARR_SOCKET_GATEWAY}")
+            command += [f"-allow{method}={path}" for method, path in access.rules]
+    lines = [
+        f"  {SOCKET_PROXY}:",
+        f"    image: {q(svc.image)}",
+        f"    container_name: {q(SOCKET_PROXY)}",
+        '    restart: "unless-stopped"',
+        '    user: "0:0"',
+        *_rights(svc.caps, svc.read_only),
+        "    command:",
+        *[f"      - {q(part)}" for part in command],
+        "    healthcheck:",
+        '      test: ["CMD", "./healthcheck"]',
+        "      interval: 10s",
+        "      timeout: 5s",
+        "      retries: 3",
+        "    volumes:",
+        f"      - {q(f'{DOCKER_SOCKET}:{DOCKER_SOCKET}:ro')}",
+    ]
+    return lines + _labels(svc, state) + _fixed_address(SOCKET_NETWORK, "ARR_SOCKET_IP")
+
+
+def _network(name: str, subnet: str, internal: bool = False) -> List[str]:
+    """A network with a subnet of its own: Docker gives fixed addresses only in such a one.
+    ``internal``: nothing in it gets out."""
     return [
         f"  {name}:",
         f"    name: {q(name)}",
+        *(["    internal: true"] if internal else []),
         "    ipam:",
         "      config:",
         f"        - subnet: {q(subnet)}",
@@ -328,6 +410,8 @@ def render(state: State) -> str:
             blocks.append(_caddy(state))
         elif name == NEWT:
             blocks.append(_newt(state))
+        elif name == SOCKET_PROXY:
+            blocks.append(_socket_proxy(state))
         else:
             blocks.append(_service(SERVICES[name], state))
     for index, block in enumerate(blocks):
@@ -337,6 +421,9 @@ def render(state: State) -> str:
     lines += ["", "networks:", *_network(NETWORK, "${ARR_SUBNET}")]
     if NEWT in services:  # Newt's own network: only what is let in is in it
         lines += _network(EDGE_NETWORK, "${ARR_NEWT_SUBNET:?ARR_NEWT_SUBNET fehlt in .env}")
+    if SOCKET_PROXY in services:
+        subnet = "${ARR_SOCKET_SUBNET:?ARR_SOCKET_SUBNET fehlt in .env}"
+        lines += _network(SOCKET_NETWORK, subnet, internal=True)
     if "searxng" in services:
         lines += ["", "configs:", "  searxng_settings:", "    content: |"]
         lines += [f"      {row}" if row else "" for row in _SEARXNG_SETTINGS.splitlines()]

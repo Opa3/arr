@@ -34,6 +34,9 @@ BASE_ENV = {
     "ARR_SUBNET": "172.29.60.0/24",
     "ARR_CADDY_IP": "172.29.60.254",
     "ARR_NEWT_SUBNET": "172.29.61.0/24",
+    "ARR_SOCKET_SUBNET": "172.29.62.0/24",
+    "ARR_SOCKET_IP": "172.29.62.254",
+    "ARR_SOCKET_GATEWAY": "172.29.62.1",
     "ARR_NEWT_IP": "172.29.61.254",
     "AUDIOARR_VERSION": "0.16.0",
     "FILMARR_VERSION": "0.7.0",
@@ -121,6 +124,7 @@ def test_with_everything_in_the_tunnel_only_gluetun_and_caddy_keep_their_network
     text = compose.render(state)
     assert set(state.services()) - set(state.tunnelled()) == {
         "gluetun", "caddy", "newt", "autoheal", "watchtower", "dockhand", "beszel-agent",
+        "socket-proxy",
     }  # fmt: skip
     for name in state.tunnelled():
         block = _block(text, name)
@@ -444,21 +448,72 @@ def test_a_service_in_the_tunnel_that_newt_may_reach_takes_gluetun_into_the_edge
     )  # in the tunnel it has no network of its own
 
 
-def test_the_docker_socket_goes_to_the_four_tools_and_to_nobody_else() -> None:
+def test_only_the_socket_proxy_gets_the_docker_socket() -> None:
     state = _state(["audiobooks", "dockhand", "autoheal", "watchtower", "beszel", "homarr"])
     text = compose.render(state)
-    with_socket = {n for n in state.services() if "docker.sock" in _block(text, n)}
-    assert with_socket == {"dockhand", "autoheal", "watchtower", "beszel-agent"}
-    assert '"/var/run/docker.sock:/var/run/docker.sock:ro"' in _block(text, "beszel-agent")
-    assert '"/var/run/docker.sock:/var/run/docker.sock"' in _block(text, "autoheal")
+    assert [n for n in state.services() if "docker.sock" in _block(text, n)] == ["socket-proxy"]
+    block = _block(text, "socket-proxy")
+    assert '"/var/run/docker.sock:/var/run/docker.sock:ro"' in block
+    assert "ports:" not in block and "cap_add:" not in block and "arr_network" not in block
+    assert "\n    internal: true\n" in text.split("\n  arr_socket:\n")[1]
 
 
-def test_autoheal_and_beszel_have_no_address_in_the_network_of_arr() -> None:
+def test_without_a_service_that_works_with_docker_there_is_no_socket_proxy() -> None:
+    text = compose.render(_state(["audiobooks", "movies", "audioarr", "filmarr", "vpn"]))
+    assert "socket" not in text.replace("arr_socket", "socket")
+
+
+def test_each_service_that_works_with_docker_asks_the_proxy_and_has_its_own_list() -> None:
+    state = _state(["audiobooks", "dockhand", "autoheal", "watchtower"])
+    text = compose.render(state)
+    autoheal = _block(text, "autoheal")
+    assert 'DOCKER_SOCK: "tcp://socket-proxy:2375"' in autoheal
+    assert '"socket-proxy.allow.post.1"' in autoheal and "post.2" not in autoheal
+    assert "/restart" in autoheal and "create" not in autoheal and "exec" not in autoheal
+    for name in ("dockhand", "watchtower"):
+        block = _block(text, name)
+        assert 'DOCKER_HOST: "tcp://socket-proxy:2375"' in block and "- arr_socket" in block
+        assert "socket-proxy:\n        condition: service_healthy" in block
+    assert "containers/create" in _block(text, "watchtower")
+    assert "containers/create" not in _block(text, "dockhand")
+    assert "socket-proxy.allow" not in _block(text, "audiobookshelf")
+    assert "-allowfrom" not in text  # only what carries a list gets through
+
+
+def test_a_service_with_all_of_docker_is_a_choice_of_the_person() -> None:
+    state = _state(["audiobooks", "dockhand", "autoheal"], docker_full=["dockhand"])
+    text = compose.render(state)
+    assert '"socket-proxy.allow.post.1": ".*"' in _block(text, "dockhand")
+    assert '".*"' not in _block(text, "autoheal")
+
+
+def test_autoheal_sees_nothing_but_the_proxy_and_beszel_the_network_of_the_server() -> None:
     text = compose.render(_state(["audiobooks", "autoheal", "beszel"]))
     autoheal, beszel = _block(text, "autoheal"), _block(text, "beszel-agent")
-    assert 'network_mode: "none"' in autoheal and 'network_mode: "host"' in beszel
-    for block in (autoheal, beszel):
-        assert "ports:" not in block and "networks:" not in block
+    assert autoheal.rstrip().endswith("networks:\n      - arr_socket")
+    assert 'network_mode: "host"' in beszel and "networks:" not in beszel
+    assert "ports:" not in autoheal and "ports:" not in beszel
+    # In the network of the server it has no name there, and its list cannot be on a label.
+    assert 'DOCKER_HOST: "tcp://${ARR_SOCKET_IP}:2375"' in beszel and ".allow." not in beszel
+    proxy = _block(text, "socket-proxy")
+    assert '"-allowfrom=${ARR_SOCKET_GATEWAY}"' in proxy and "/stats" in proxy
+    assert "-allowPOST" not in proxy
+
+
+def test_no_container_keeps_a_right_that_it_does_not_need() -> None:
+    state = _everything()
+    text = compose.render(state)
+    for name in state.services():
+        block = _block(text, name)
+        assert "    cap_drop:\n      - ALL\n" in block, name
+        assert '      - "no-new-privileges:true"\n' in block, name
+        assert "privileged:" not in block, name
+    assert "      - NET_ADMIN\n" in _block(text, "gluetun")
+    assert "NET_ADMIN" not in text.replace("      - NET_ADMIN\n", "", 1)
+    for name in ("audioarr", "filmarr", "audiobookshelf", "seerr", "caddy", "newt", "dockhand"):
+        assert 'user: "${PUID}:${PGID}"' in _block(text, name), name
+    for name in ("audioarr", "filmarr", "caddy", "newt", "socket-proxy"):
+        assert "    read_only: true\n    tmpfs:\n      - /tmp\n" in _block(text, name), name
 
 
 def test_beszel_agent_reads_key_hub_and_token_from_the_env_file() -> None:
@@ -474,7 +529,9 @@ def test_watchtower_updates_only_what_carries_its_label() -> None:
     text = compose.render(state)
     label = "com.centurylinklabs.watchtower.enable"
     labelled = {n for n in state.services() if label in _block(text, n)}
-    assert labelled == set(state.services()) - {"audioarr", "gluetun", "watchtower", "dockhand"}
+    assert labelled == set(state.services()) - {
+        "audioarr", "gluetun", "watchtower", "dockhand", "socket-proxy",
+    }  # fmt: skip
     assert 'WATCHTOWER_LABEL_ENABLE: "true"' in _block(text, "watchtower")
     assert "com.centurylinklabs" not in compose.render(_state(["audiobooks", "audioarr"]))
 
@@ -488,7 +545,7 @@ def test_autoheal_watches_only_what_carries_its_label() -> None:
     state = _state(["audiobooks", "audioarr", "vpn", "proxy", "autoheal"])
     text = compose.render(state)
     labelled = {n for n in state.services() if '"autoheal": "true"' in _block(text, n)}
-    assert labelled == set(state.services()) - {"gluetun", "autoheal"}
+    assert labelled == set(state.services()) - {"gluetun", "autoheal", "socket-proxy"}
     assert 'AUTOHEAL_CONTAINER_LABEL: "autoheal"' in _block(text, "autoheal")
     assert '"autoheal": "true"' not in compose.render(_state(["audiobooks", "audioarr"]))
 
@@ -515,4 +572,4 @@ def test_flaresolverr_has_no_port_on_the_server() -> None:
 def test_qui_is_a_plain_container_with_its_own_config_folder() -> None:
     block = _block(compose.render(_state(["audiobooks", "qui"])), "qui")
     assert '"7476:7476"' in block and "${CONFIG_ROOT}/qui:/config" in block
-    assert 'PUID: "${PUID}"' in block and "user:" not in block
+    assert 'user: "${PUID}:${PGID}"' in block and "PUID:" not in block

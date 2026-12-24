@@ -26,6 +26,7 @@ src/arrcli/
   nascli.py              `arr nas` und die Fragen des Assistenten (auch aus `arr install`)
   newt.py                Pangolin-Newt: was es erreichen darf (reine Funktionen), Warnungen, Fragen
   newtcli.py             `arr newt`: ansehen, freigeben, zurücknehmen
+  dockercli.py           `arr docker`: was die Dienste mit Docker dürfen
   safeupdate.py          eine App aktualisieren: Kopie, neue Version, warten, sonst zurück
   updater.py             der Update-Knopf der Apps: Auftrag und Stand als Dateien, systemd-Dienst
   updatercli.py          `arr updater`: ein, aus, Stand
@@ -217,21 +218,30 @@ dort nicht (dem Kernel fehlen die Clients).
 
 ## Dienste mit Docker-Zugang, Werten und Newt
 
-- **Docker-Socket**: `Service(docker_socket="rw"|"ro")`. `docker_access(...)` in `catalog.py` liefert
-  die Dienste, `arr install` und `arr add` warnen und fragen. Wer ihn bekommt, steht in der Anleitung
-  (Zusatzdienste).
+- **Docker**: `Service(docker=DockerAccess(…))` nennt die Anfragen, die ein Dienst stellen darf (Methode
+  und Pfad als regulärer Ausdruck, der ganze Pfad muss passen). Den Socket bekommt nur der
+  Socket-Proxy; die Liste steht als Etikett an dem Container, der fragt (`compose._access_labels`), und
+  der Proxy erkennt ihn an seiner Adresse in `arr_socket`. Ein Dienst im Netz des Servers
+  (Beszel-Agent) hat dort keine: seine Liste steht am Proxy selbst und gilt für die Adresse des
+  Servers. `owns_server=True`, wenn sich mit der Liste der Server übernehmen lässt (Container anlegen).
+  Was ein Dienst wirklich fragt, zeigt der Proxy mit `-loglevel=DEBUG`.
+- **Rechte**: `compose._rights` nimmt jedem Container alle Sonderrechte; `Service.caps` gibt einzelne
+  zurück, `drop_ids` lässt ihn als `PUID:PGID` laufen, `read_only` macht sein Dateisystem fest. Ein
+  neuer Dienst bekommt nur, womit er nachweislich läuft: erst ohne alles starten, dann das Fehlende
+  dazu. Lief er früher als root, `was_root=True`: `arr` übergibt dann seine Dateien.
 - **Werte, die ein Dienst verlangt**: `Setting(...)` an `Service.settings` (Name in `.env`, Frage,
   Hinweis, versteckt, Pflicht, Vorgabe, `option` für ein Argument von `arr install`). Geheimnisse
   (`hidden=True`) nur ohne Echo, über `ARR_<NAME>` oder `arr config set`, nie als Argument.
   Pflichtwerte stehen in der Compose-Datei als `${NAME:?…}`, `arr start` und `arr config apply`
   prüfen sie vorher (`install.check_settings`).
 - **Etiketten**: `auto_update=False` nimmt einen Dienst aus Watchtower, `autoheal=False` aus Autoheal
-  (gluetun, AudioARR, Filmarr und alles mit `docker_socket` für Watchtower). Ein neuer Dienst bekommt
+  (gluetun, AudioARR, Filmarr der Socket-Proxy und alles mit `docker` für Watchtower). Ein neuer Dienst bekommt
   beides, sofern er nichts anderes sagt.
 - **Newt**: `State.newt_services` (was freigegeben ist), `State.newt_reach()` (dazu gluetun, wenn ein
   Dienst im Tunnel freigegeben ist). `compose._networks` hängt nur diese Dienste an `arr_newt`;
   Newt selbst hängt nur dort. Ein neuer Dienst mit `public=True` wird von `newt.offer_new` freigegeben.
-  Ein Dienst mit `network_mode: host|none` (Beszel-Agent, Autoheal) bekommt weder Ports noch Netze.
+  Ein Dienst mit `network_mode: host` (Beszel-Agent) bekommt weder Ports noch Netze, einer mit
+  `needs_internet=False` (Autoheal) nur `arr_socket`.
 
 ## Wer der Proxy ist
 
@@ -328,6 +338,15 @@ Im Dezember 2026 einmal von Hand durchgespielt, vor 0.4.0: die echten Images in 
 - der Umstieg einer Installation von 0.3.0: `arr self-update`, `arr update`, `arr connect`
 - die Oberfläche in `tmux`, und `get.sh` gegen das echte GitHub
 - Watchtower, Autoheal, Dockhand und Newt (mit `cap_drop: ALL`) starten und laufen
+
+Die Rechte der Container und der Socket-Proxy danach, nach 0.4.0:
+
+- eine neue Installation mit allen Diensten, eine ganz im VPN (OpenVPN) und der Umstieg einer von 0.4.0
+  mit Caddy, Beszel-Agent und Dockhand: alles läuft und verbindet sich mit den Rechten aus dem Katalog
+- Autoheal startet einen kranken Container neu, Watchtower erneuert einen, Dockhand zeigt Container und
+  Logs, startet und stoppt; Anlegen und Löschen lehnt der Socket-Proxy ab
+- nicht probiert, weil es ihre Images nur auf ghcr.io gibt: Homarr und qui; dazu WireGuard und ein
+  Beszel-Hub
 
 Der Update-Knopf danach, nach 0.4.0: AudioARR und Filmarr aus ihrem Quelltext mit erfundenen
 Versionsnummern, eine eigene Registry unter dem Namen `ghcr.io`, ein Nachbau der Release-Liste von

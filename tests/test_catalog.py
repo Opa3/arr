@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from arrcli.catalog import (
@@ -10,6 +12,7 @@ from arrcli.catalog import (
     NEWT,
     PACKAGES,
     SERVICES,
+    SOCKET_PROXY,
     Selection,
     all_settings,
     docker_access,
@@ -98,7 +101,7 @@ def test_resolve_unknown_package() -> None:
 
 
 NEVER_IN_THE_TUNNEL = {
-    GLUETUN, CADDY, NEWT, "autoheal", "watchtower", "dockhand", "beszel-agent",
+    GLUETUN, CADDY, NEWT, SOCKET_PROXY, "autoheal", "watchtower", "dockhand", "beszel-agent",
 }  # fmt: skip
 
 
@@ -189,18 +192,44 @@ def test_bazarr_is_part_of_movies_and_series() -> None:
     assert "bazarr" in PACKAGES["movies"].services and "bazarr" in PACKAGES["series"].services
 
 
-def test_only_four_services_get_the_docker_socket_and_only_one_of_them_read_only() -> None:
-    with_socket = {n: s.docker_socket for n, s in SERVICES.items() if s.docker_socket}
-    assert with_socket == {
-        "dockhand": "rw", "autoheal": "rw", "watchtower": "rw", "beszel-agent": "ro",
+def test_four_services_work_with_docker_and_bring_the_socket_proxy() -> None:
+    assert {n for n, s in SERVICES.items() if s.docker} == {
+        "dockhand", "autoheal", "watchtower", "beszel-agent",
     }  # fmt: skip
     assert docker_access(["radarr", "dockhand", "autoheal"]) == ["dockhand", "autoheal"]
+    assert SOCKET_PROXY in Selection(["audiobooks", "autoheal"]).services()
+    assert SOCKET_PROXY not in Selection(["audiobooks"]).services()
+    # It goes with the last of them, and nobody can leave it out.
+    assert SOCKET_PROXY not in Selection(["audiobooks"], services_on=[SOCKET_PROXY]).services()
+    assert SOCKET_PROXY in Selection(["autoheal"], services_off=[SOCKET_PROXY]).services()
 
 
-def test_only_the_beszel_agent_and_autoheal_have_a_network_mode_of_their_own() -> None:
-    assert {n: s.network_mode for n, s in SERVICES.items() if s.network_mode} == {
-        "beszel-agent": "host", "autoheal": "none",
-    }  # fmt: skip
+def test_only_watchtower_can_take_over_the_server_with_its_list() -> None:
+    assert [n for n, s in SERVICES.items() if s.docker and s.docker.owns_server] == ["watchtower"]
+    for name in ("dockhand", "autoheal", "beszel-agent"):
+        access = SERVICES[name].docker
+        assert access is not None
+        for path in (
+            "/v1.51/containers/create",
+            "/v1.51/containers/radarr/exec",
+            "/v1.51/containers/radarr/archive",
+            "/v1.51/containers/radarr/update",
+            "/v1.51/containers/../containers/create",
+            "/v1.51/exec/abc/start",
+            "/v1.51/build",
+            "/v1.51/plugins/pull",
+            "/v1.51/swarm/init",
+            "/v1.51/volumes/create",
+        ):
+            for method, rule in access.rules:
+                assert method not in ("POST", "PUT") or not re.fullmatch(rule, path), (name, path)
+                if path.endswith("archive"):
+                    assert not re.fullmatch(rule, path), (name, path)
+
+
+def test_only_the_beszel_agent_has_a_network_mode_of_its_own() -> None:
+    modes = {n: s.network_mode for n, s in SERVICES.items() if s.network_mode}
+    assert modes == {"beszel-agent": "host"}
     for service in SERVICES.values():
         if service.network_mode:
             assert not service.vpn_capable and not service.port
@@ -208,13 +237,14 @@ def test_only_the_beszel_agent_and_autoheal_have_a_network_mode_of_their_own() -
 
 def test_watchtower_leaves_the_apps_the_tunnel_and_the_docker_tools_alone() -> None:
     held = {n for n, s in SERVICES.items() if not s.auto_update}
-    assert held == {"audioarr", "filmarr", GLUETUN, *docker_access(SERVICES)}
+    assert held == {"audioarr", "filmarr", GLUETUN, SOCKET_PROXY, *docker_access(SERVICES)}
     for name in ("audioarr", "filmarr"):
         assert "${" in SERVICES[name].image  # pinned: `arr update` moves it, not Watchtower
 
 
 def test_autoheal_leaves_gluetun_and_itself_alone() -> None:
-    assert {n for n, s in SERVICES.items() if not s.autoheal} == {GLUETUN, "autoheal"}
+    held = {n for n, s in SERVICES.items() if not s.autoheal}
+    assert held == {GLUETUN, "autoheal", SOCKET_PROXY}
 
 
 def test_flaresolverr_leaves_through_the_tunnel_of_prowlarr() -> None:

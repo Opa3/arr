@@ -473,6 +473,35 @@ class FakeBazarr(FakeServer):
         return 204, None, {}
 
 
+class FakeDockhand(FakeServer):
+    """Open to everybody until ``authEnabled``, however many accounts there are."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.locked = False
+        self.users: List[Dict[str, Any]] = []
+        self.environments: List[Dict[str, Any]] = []
+
+    def handle(self, method: str, path: str, headers: Any, body: Any) -> Reply:
+        if self.locked:
+            return 401, {"error": "Unauthorized"}, {}
+        route = urlparse(path).path
+        if route == "/api/auth/settings":
+            if method == "PUT":
+                self.locked = bool(body["authEnabled"])
+            return 200, {"authEnabled": self.locked}, {}
+        rows = {"/api/users": self.users, "/api/environments": self.environments}
+        if route in rows:
+            if method == "POST":
+                rows[route].append({"id": len(rows[route]) + 1, **body})
+                return 201, rows[route][-1], {}
+            return 200, rows[route], {}
+        if method == "PUT" and route.startswith("/api/users/"):
+            self.users[int(route.rsplit("/", 1)[1]) - 1].update(body)
+            return 200, {}, {}
+        return 404, {"error": "not found"}, {}
+
+
 class FakeSeerr(FakeServer):
     """Seerr: the radarr and sonarr server lists, and the test that lists profiles and folders.
     Until it is set up (``initialized``) it refuses its own API key. The setup is a login with the

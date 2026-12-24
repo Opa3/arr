@@ -1,9 +1,9 @@
 """A login for the management pages that come without one.
 
-Radarr, Sonarr, Prowlarr, Bazarr and SABnzbd let everybody in until a person sets a password, and
-hand out their API key with it. arr wires them over their API, so nobody ever has to open those
-pages, and an open door would go unnoticed. ``arr connect`` sets a login where there is none.
-One that is there stays as it is, whoever set it and of whatever kind.
+Radarr, Sonarr, Prowlarr, Bazarr, SABnzbd and Dockhand let everybody in until a person sets a
+password, and (all but Dockhand) hand out their API key with it. arr wires them over their API, so
+nobody ever has to open those pages, and an open door would go unnoticed. ``arr connect`` sets a
+login where there is none. One that is there stays as it is, whoever set it and of whatever kind.
 
 The API keys go on working, so what is connected already does not notice.
 """
@@ -12,9 +12,10 @@ from __future__ import annotations
 
 from typing import Dict, List, Protocol
 
+from arrcli.catalog import SOCKET_PORT, SOCKET_PROXY
 from arrcli.connect.managed import Sabnzbd
 from arrcli.connect.servarr import Servarr
-from arrcli.http import Http
+from arrcli.http import Http, HttpError
 
 USER = "arr"
 SERVARR = {
@@ -25,7 +26,9 @@ SERVARR = {
     "prowlarr": "v1",
 }
 """Those that share one settings API, with its version."""
-SERVICES_WITH_LOGIN: List[str] = [*SERVARR, "bazarr", "sabnzbd"]
+KEYLESS = ("dockhand",)
+"""They have no API key in a file: until they have a login, everybody may do everything."""
+SERVICES_WITH_LOGIN: List[str] = [*SERVARR, "bazarr", "sabnzbd", *KEYLESS]
 
 
 class Door(Protocol):
@@ -96,9 +99,59 @@ class SabnzbdDoor:
         self.sab.set_misc("password", password)
 
 
+class DockhandDoor:
+    """Dockhand starts without a login, and an account alone does not switch it on. Every account is
+    an admin in the free edition. While the door is still open it also gets its Docker, the socket
+    proxy: a person would have to look up that address."""
+
+    ENVIRONMENT = "arr"
+
+    def __init__(self, http: Http) -> None:
+        self.http = http
+
+    def locked(self) -> bool:
+        try:
+            settings = self.http.get("/api/auth/settings") or {}
+        except HttpError as error:
+            if error.status == 401:
+                return True
+            raise
+        return bool(settings.get("authEnabled"))
+
+    def lock(self, user: str, password: str) -> None:
+        self._environment()
+        accounts = self.http.get("/api/users") or []
+        mine = [a["id"] for a in accounts if a.get("username") == user]
+        if mine:
+            self.http.put(f"/api/users/{mine[0]}", {"password": password})
+        else:
+            account = {"username": user, "password": password, "displayName": user}
+            self.http.post("/api/users", account)
+        self.http.put("/api/auth/settings", {"authEnabled": True})
+
+    def _environment(self) -> None:
+        known = self.http.get("/api/environments") or []
+        if any(e.get("host") == SOCKET_PROXY for e in known):
+            return
+        names = [e.get("name") for e in known]
+        name = self.ENVIRONMENT if self.ENVIRONMENT not in names else SOCKET_PROXY
+        self.http.post(
+            "/api/environments",
+            {
+                "name": name,
+                "connectionType": "direct",
+                "host": SOCKET_PROXY,
+                "port": SOCKET_PORT,
+                "protocol": "http",
+            },
+        )
+
+
 def door(name: str, url: str, api_key: str, secrets: List[str]) -> Door:
     """The login of a service at ``url``. ``secrets`` are masked in error messages."""
     hidden = [api_key, *secrets]
+    if name == "dockhand":
+        return DockhandDoor(Http(url, secrets=hidden))
     if name == "sabnzbd":
         return SabnzbdDoor(Sabnzbd(url, api_key, secrets))
     if name == "bazarr":

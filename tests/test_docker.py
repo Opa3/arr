@@ -305,3 +305,36 @@ def test_the_addresses_in_docker_networks(tmp_path: Path, monkeypatch: pytest.Mo
 
     monkeypatch.setattr(Docker, "_read", staticmethod(silent))
     assert docker.gateways() == []
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="only root can give files away")
+def test_what_caddy_wrote_as_root_follows_it_to_its_new_user(shell: Shell, tmp_path: Path) -> None:
+    """Up to 0.4 Caddy ran as root: its folders belong to the user, its certificates to root."""
+    docker = installed(tmp_path, ["audiobooks", "proxy"], own="")
+    caddy = tmp_path / "config" / "caddy"
+    for name in ("etc/custom", "data/caddy/certificates", "state"):
+        (caddy / name).mkdir(parents=True)
+    key = caddy / "data" / "caddy" / "certificates" / "site.key"
+    key.write_text("x")
+    key.chmod(0o600)
+    (caddy / "etc" / "Caddyfile").write_text("x")
+    elsewhere = tmp_path / "of-root"
+    elsewhere.write_text("x")
+    os.link(elsewhere, caddy / "data" / "second-name")
+    for name in ("data", "state"):
+        os.chown(caddy / name, 1000, 1000)
+    shell.answer = json.dumps({"services": {"caddy": {"user": "1000:1000"}}})
+    docker.compose("up", "-d")
+    calls = [c.split(" ", 2)[2] for c in shell.compose_calls()]
+    assert calls == ["config --format json", "stop caddy", "up -d"]
+    assert owners(caddy / "data" / "caddy") == {(1000, 1000)}
+    assert owners(elsewhere) == {(0, 0)}  # a file of root somewhere else is not given away
+    assert owners(caddy / "etc") == {(0, 0)}  # arr writes the Caddyfile
+
+
+def test_the_network_of_arr_is_not_made_by_a_service_that_is_not_in_it(
+    shell: Shell, tmp_path: Path
+) -> None:
+    installed(tmp_path, ["autoheal", "flaresolverr"]).compose("up", "-d")
+    first = next(c for c in shell.commands if "--no-start" in c)
+    assert first[-1] == "flaresolverr"
