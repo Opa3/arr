@@ -226,6 +226,13 @@ class Systemd:
         if self.available():
             self._systemctl("daemon-reload")
 
+    def serves(self, home: Home) -> bool:
+        """Watching, and for this installation: a backup may be unpacked next to another one."""
+        try:
+            return self.files[0].read_text(encoding="utf-8") == path_unit(home) and self.watching()
+        except OSError:
+            return False
+
     def watching(self) -> bool:
         return self.available() and self._systemctl("is-active", f"{UNIT}.path").returncode == 0
 

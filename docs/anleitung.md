@@ -1282,7 +1282,9 @@ leeren Ordner alles für gelöscht. Nach dem Kopieren: `sudo arr start`.
 
 **4. Was außerhalb von `arr` liegt**, nennt `restore` am Ende: DNS und Portfreigaben, die Zieladresse in
 einem eigenen Proxy, das System im Hub von Beszel, und jede Einstellung der Dienste, in der noch die
-Adresse des alten Servers steht. Pangolin braucht nichts: Newt meldet sich vom neuen Server. Nicht
+Adresse des alten Servers steht. War der [Update-Knopf](#per-knopf-aus-der-app)
+der Apps an, braucht der neue Server ihn noch einmal: `sudo arr updater on`. Pangolin braucht nichts:
+Newt meldet sich vom neuen Server. Nicht
 dabei ist, was deine eigenen Dienste außerhalb von `/opt/arr` ablegen (andere Ordner, Docker-Volumes);
 `arr backup` zählt es auf. Auf MyAnonamouse kann die Sitzung an der Adresse hängen: läuft Mousehole
 ohne VPN, gilt der Cookie auf dem neuen Anschluss vielleicht nicht mehr.

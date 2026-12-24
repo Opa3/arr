@@ -154,7 +154,9 @@ Datei nur Kennung und Versionsnummer.
 
 `updater/journal.json` gibt es nur, während ein Update läuft. Liegt sie nach einem Abbruch noch da,
 startet systemd den Dienst, und `recover` räumt auf. Wer sonst Dienste stoppt oder ihre Ordner kopiert,
-nimmt `safeupdate.undisturbed`, damit kein Update dazwischenkommt.
+nimmt `safeupdate.undisturbed`, damit kein Update dazwischenkommt. `arr restore` nimmt nur
+`safeupdate.alone`: ein abgebrochenes Update kann der Grund sein, zurückzugehen, und das Journal geht
+mit dem alten Stand beiseite.
 
 `ARR_GITHUB_API` und `ARR_SYSTEMD_DIR` stellen für Versuche GitHub und den Ordner der systemd-Dienste
 um.

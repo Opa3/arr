@@ -132,7 +132,7 @@ def status(ctx: Context) -> int:
     c.head("Update-Knopf in AudioARR und Filmarr")
     if not state.updater:
         c.say("  Aus. Einschalten: sudo arr updater on")
-    elif updater.Systemd().watching():
+    elif updater.Systemd().serves(ctx.home):
         c.say("  Ein, arr wartet auf Aufträge.")
     else:
         c.warn(

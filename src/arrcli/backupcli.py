@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import __version__, backup, install, nascli, prepare, proxy
+from arrcli import __version__, backup, install, nascli, prepare, proxy, safeupdate, updater
 from arrcli import commands as cmd
 from arrcli.backup import Backup, Exchange, Manifest
 from arrcli.catalog import NEWT, service_titles
@@ -146,20 +146,8 @@ def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
             c.say("Abgebrochen.")
             return 1
     manifest, login = _manifest(ctx, state, env, a.move)
-    # What ran before runs again afterwards, the person's own services too, and nothing else.
-    running = [] if a.hot else ctx.docker.running_services()
-    packed = False
-    try:
-        if running:
-            c.say("Stoppe die Dienste, damit die Datenbanken ruhig sind …")
-            ctx.docker.compose("stop")
-        size = size_text(manifest.size)
-        c.say(f"Sichere {' und '.join(str(path) for path, _ in parts)} ({size}) nach {file} …")
-        private = backup.write(file, parts, manifest, login)
-        packed = True
-    finally:
-        if running and not (a.move and packed):
-            ctx.docker.compose("start", *running)
+    with safeupdate.undisturbed(home):  # an update stops, starts and changes an app
+        private = _pack(ctx, a, file, parts, manifest, login)
     c.ok(f"Fertig: {file} ({size_text(file.stat().st_size)})")
     c.warn("Die Sicherung enthält Passwörter und Schlüssel (.env, Konfiguration). Gut verwahren.")
     if not private:
@@ -177,6 +165,29 @@ def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
     if a.move:
         _next_steps(ctx, file, state, env, manifest)
     return 0
+
+
+def _pack(
+    ctx: Context, a: argparse.Namespace, file: Path, parts: List[Tuple[Path, str]],
+    manifest: Manifest, login: str,
+) -> bool:  # fmt: skip
+    """Stop, write, start. False if others can read the file."""
+    c = ctx.console
+    # What ran before runs again afterwards, the person's own services too, and nothing else.
+    running = [] if a.hot else ctx.docker.running_services()
+    packed = False
+    try:
+        if running:
+            c.say("Stoppe die Dienste, damit die Datenbanken ruhig sind …")
+            ctx.docker.compose("stop")
+        size = size_text(manifest.size)
+        c.say(f"Sichere {' und '.join(str(path) for path, _ in parts)} ({size}) nach {file} …")
+        private = backup.write(file, parts, manifest, login)
+        packed = True
+    finally:
+        if running and not (a.move and packed):
+            ctx.docker.compose("start", *running)
+    return private
 
 
 def _next_steps(
@@ -287,7 +298,12 @@ def cmd_restore(ctx: Context, a: argparse.Namespace) -> int:
         if target.plan.protocol != EXTERN:
             c.head("NAS einbinden")
         _mount(target, saved.state)
-    return _bring_back(target, saved, start)
+    if not target.replaces:
+        return _bring_back(target, saved, start)
+    # Not ``undisturbed``: an update that was cut off may be why the backup is needed. What is left
+    # of it is put aside with the rest.
+    with safeupdate.alone(target.home, wait=False):
+        return _bring_back(target, saved, start)
 
 
 def _target(ctx: Context, a: argparse.Namespace, saved: Backup) -> Target:
@@ -561,7 +577,17 @@ def _replaced(target: Target, both: List[Exchange], start: bool) -> int:
     if kept:
         c.say("Der Stand von vorher liegt noch da. Wenn alles läuft, kann er weg:")
         c.say(f"  sudo rm -r {' '.join(shlex.quote(path) for path in kept)}")
+    _say_button(ctx)
     return 1 if late else 0
+
+
+def _say_button(ctx: Context) -> None:
+    """The systemd unit that waits for the update button is not in a backup."""
+    if ctx.home.load_state().updater and not updater.Systemd().serves(ctx.home):
+        ctx.console.warn(
+            "Auf den Update-Knopf in AudioARR und Filmarr hört hier noch niemand. Einschalten: "
+            "sudo arr updater on"
+        )
 
 
 def _moved_in(target: Target, saved: Backup, start: bool) -> int:
@@ -595,6 +621,7 @@ def _moved_in(target: Target, saved: Backup, start: bool) -> int:
         c.say("Was außerhalb von arr noch auf den alten Server zeigt:")
         for text in todo:
             c.say(f"  - {text}")
+    _say_button(ctx)
     c.say("")
     c.say(
         "Läuft hier alles, auf dem alten Server `arr destroy` (entfernt nur die Container). Die "
