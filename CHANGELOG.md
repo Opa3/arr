@@ -4,6 +4,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+## [0.5.0] - 2026-12-24
+
+Neue Installationen starten mit AudioARR 0.17.0 und Filmarr 0.8.0.
+
 ### Neu
 
 - **AudioARR und Filmarr per Knopf aktualisieren** (freiwillig, aus): `sudo arr updater on`, danach
