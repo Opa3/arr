@@ -57,6 +57,9 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `newt` | Newt: verbindet den Server mit deinem Pangolin, ohne offene Ports; erreicht nur die Dienste, die du freigibst (`arr newt`) |
 | `flaresolverr` | FlareSolverr: löst Cloudflare-Prüfungen für Indexer in Prowlarr |
 | `qui` | qui: eine zweite Oberfläche für qBittorrent |
+| `backup` | Backrest: sichert alle Einstellungen jede Nacht im laufenden Betrieb, verschlüsselt, auf eine andere Platte, ein NAS oder in die Cloud ([mehr](docs/anleitung.md#jede-nacht-von-selbst-backrest)) |
+| `unpackerr` | Unpackerr: entpackt Filme und Serien, die als RAR-Archiv im Torrent stecken (braucht `movies` oder `series`) |
+| `recyclarr` | Recyclarr: Qualitätsprofile der TRaSH-Guides für Radarr und Sonarr (braucht `movies` oder `series`; unnötig, wenn Filmarr die Qualität regelt) |
 | `homarr` | Homarr: Startseite mit Kacheln für alle Dienste |
 | `dockhand`, `beszel`, `autoheal`, `watchtower` | Dockhand (Container im Browser), Beszel-Agent (meldet den Server an einen Hub), Autoheal (startet kranke Container neu), Watchtower (lädt nachts neue Images, außer für AudioARR, Filmarr, gluetun und diese vier). Mit Docker sprechen sie nur über einen Socket-Proxy, der für jeden nur das Nötige durchlässt, siehe die [Anleitung](docs/anleitung.md#docker-zugang) |
 
@@ -70,7 +73,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 
 - `arr backup ORDNER --move` und `arr restore DATEI`: auf einen neuen Server
   [umziehen](docs/anleitung.md#auf-einen-neuen-server-umziehen), mit allen Einstellungen, Zugängen und
-  dem NAS
+  dem NAS; `arr restore` nimmt auch den Ordner, in den Backrest sichert
+- `arr backrest status | accept`: wie es um die nächtlichen Sicherungen steht (Paket `backup`)
 - `arr vpn status | check | start | stop | restart | logs | config | set | add | remove | providers`:
   das VPN betreiben, die aktuelle Einstellung von gluetun sehen und wählen, welche Dienste durch das
   VPN laufen (`arr vpn add radarr`, `arr vpn set --services all`)
@@ -96,7 +100,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   Geheimnisse, eigene Dienste, was nach der Installation von Hand bleibt, aktualisieren, sichern, auf einen
   neuen Server umziehen, Fehlersuche
 - [Dienste verbinden](docs/verbinden.md): `arr connect` trägt die Dienste ineinander ein (Radarr,
-  Sonarr, Prowlarr, Download-Clients, Bazarr, Seerr, FlareSolverr) und in AudioARR und Filmarr;
+  Sonarr, Prowlarr, Download-Clients, Bazarr, Seerr, FlareSolverr, Unpackerr, Recyclarr) und in
+  AudioARR und Filmarr;
   dazu die Konten und Bibliotheken in Jellyfin, Audiobookshelf und Seerr;
   alle oder einzelne (`arr connect radarr`, `arr connect qbittorrent --in radarr`), die Adressen für
   das, was von Hand bleibt (`arr connect --list`, in der Oberfläche `c`), und wie du ein vorhandenes

@@ -9,8 +9,9 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import compose, files, firstrun, prepare, providers, proxy, updater
+from arrcli import backrest, compose, files, firstrun, prepare, providers, proxy, updater
 from arrcli.catalog import (
+    BACKREST,
     CADDY,
     DEFAULT_TUNNEL,
     GLUETUN,
@@ -26,6 +27,7 @@ from arrcli.catalog import (
     tunnel_capable,
 )
 from arrcli.config import Home, State, owner_of
+from arrcli.connect import written
 from arrcli.context import Context
 from arrcli.ui import Console, UserError
 
@@ -100,10 +102,14 @@ def ensure_folders(ctx: Context, state: State, env: Dict[str, str]) -> None:
     media, config = prepare.folders(state, Path(env["MEDIA_ROOT"]), root)
     created, warning = prepare.create_folders(media, config, *owner_of(env))
     updater.ensure_folders(ctx.home, state, env)
+    notes = backrest.ensure_folders(ctx.home, state, env)
+    if "unpackerr" in state.services():
+        written.start_unpackerr(root / "unpackerr")
     if created:
         ctx.console.ok(f"{len(created)} Ordner angelegt.")
-    if warning:
-        ctx.console.warn(warning)
+    for text in [warning, *notes]:
+        if text:
+            ctx.console.warn(text)
 
 
 def _from_environment(field: providers.Field) -> str:
@@ -335,6 +341,14 @@ def check_setting(setting: Setting, value: str) -> str:
                 f"{setting.env}: „{value}“ ist keine Adresse wie https://pangolin.example.com."
             )
         return value.rstrip("/")
+    if setting.kind == "folder":
+        folder = Path(value.strip()).expanduser()
+        if not folder.is_absolute() or folder == Path("/") or any(ch in value for ch in ":$"):
+            raise UserError(
+                f"{setting.env}: „{value}“ ist kein Ordner wie /srv/backup (vollständiger Pfad, "
+                "ohne : und $)."
+            )
+        return os.path.normpath(folder)
     return value.strip()
 
 
@@ -409,6 +423,9 @@ NOT_IN_TUNNEL = {
     "beszel-agent": "er braucht das Netz des Servers selbst",
     "watchtower": "es holt die Images direkt aus den Registern",
     "dockhand": "er verwaltet Docker auf dem Server, er lädt nichts",
+    "unpackerr": "es spricht nur mit Radarr und Sonarr",
+    "recyclarr": "es holt nur die Guides von GitHub",
+    BACKREST: "es sichert auf eine Platte, das NAS oder deinen Speicher in der Cloud",
 }
 
 

@@ -56,7 +56,8 @@ def test_wanted(path: str) -> None:
     [f"arr/{gate.FOLDER}", f"arr/{gate.OVERRIDE}", "arr/updater", f"arr/{backup.STAGE}",
      f"arr/{backup.KEPT}2026-01-01", "arr/arr-backup-2026-01-01.tar.gz", "config/radarr/logs",
      "config/radarr/logs.db", "config/radarr/logs.db-wal", "config/radarr/radarr.pid",
-     "config/jellyfin/cache", "config/jellyfin/data/transcodes", "config/sonarr/Sentry"],
+     "config/jellyfin/cache", "config/jellyfin/data/transcodes", "config/sonarr/Sentry",
+     "config/recyclarr/resources"],
 )  # fmt: skip
 def test_not_wanted(path: str) -> None:
     assert not snapshot.wanted(path)

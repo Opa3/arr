@@ -19,12 +19,14 @@ from typing import Dict, List, Optional, Tuple
 
 from arrcli import (
     __version__,
+    backrest,
     backup,
     gate,
     install,
     nascli,
     prepare,
     proxy,
+    restic,
     safeupdate,
     updater,
 )
@@ -46,7 +48,7 @@ def args(**values: object) -> argparse.Namespace:
     unset = {
         "destination": None, "hot": False, "move": False,
         "file": None, "dry_run": False, "no_start": False, "home": None, "config_dir": None,
-        "media_dir": None, "user": None,
+        "media_dir": None, "user": None, "snapshot": None,
     }  # fmt: skip
     return nascli.args(**{**unset, **values})
 
@@ -119,7 +121,9 @@ def _filled(folder: Path) -> bool:
         return False
 
 
-def _manifest(ctx: Context, state: State, env: Dict[str, str], moved: bool) -> Tuple[Manifest, str]:
+def manifest_of(
+    ctx: Context, state: State, env: Dict[str, str], moved: bool, size: int
+) -> Tuple[Manifest, str]:
     """What the backup says about itself, and the login of the NAS."""
     home = ctx.home
     more, login = nascli.for_backup(state)
@@ -132,7 +136,7 @@ def _manifest(ctx: Context, state: State, env: Dict[str, str], moved: bool) -> T
             moved=moved,
             home=str(home.path),
             config=config,
-            size=backup.measure(backup.sources(home)),
+            size=size,
             addresses=_addresses(ctx.docker),
             media=_media_folders(state, Path(env.get("MEDIA_ROOT") or "/srv/media")),
             nas=more,
@@ -156,7 +160,7 @@ def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
         if not c.confirm("Weiter?", default=True):
             c.say("Abgebrochen.")
             return 1
-    manifest, login = _manifest(ctx, state, env, a.move)
+    manifest, login = manifest_of(ctx, state, env, a.move, backup.measure(parts))
     with safeupdate.undisturbed(home):  # an update stops, starts and changes an app
         private = _pack(ctx, a, file, parts, manifest, login)
     c.ok(f"Fertig: {file} ({size_text(file.stat().st_size)})")
@@ -269,24 +273,65 @@ class Target:
 
 def cmd_restore(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
-    given = a.file or (c.ask("Die Sicherung (Datei)") if c.interactive else "")
+    given = a.file or (c.ask("Die Sicherung (Datei oder Ordner)") if c.interactive else "")
     if not given:
-        raise UserError("Welche Sicherung? arr restore DATEI")
-    file = Path(given).expanduser().resolve()
-    if not file.is_file():
-        raise UserError(f"Die Datei {file} gibt es nicht.")
+        raise UserError("Welche Sicherung? arr restore DATEI oder ORDNER")
+    path = Path(given).expanduser().resolve()
+    if path.is_file():
+        return _restore(ctx, a, path)
+    if not path.is_dir():
+        raise UserError(f"Die Sicherung {path} gibt es nicht.")
+    repos = restic.repository(path)
+    if not repos:
+        return _restore(ctx, a, backup.find(path))
+    if len(repos) > 1:
+        names = ", ".join(map(str, repos))
+        raise UserError(f"In {path} liegen Sicherungen mehrerer Server, eine nennen: {names}")
+    _check_docker(ctx)
+    with restic.brought_back(ctx, repos[0], _key(ctx, repos[0]), a.snapshot or "") as folder:
+        return _restore(ctx, a, backup.find(folder), repos[0])
+
+
+def _key(ctx: Context, repo: Path) -> str:
+    """The key of the backups that Backrest made: arr knows its own, else it asks."""
+    given = os.environ.get(restic.KEY_ENV, "")
+    if given:
+        return given
+    with contextlib.suppress(
+        UserError, OSError, KeyError
+    ):  # no installation, or none with Backrest
+        home = ctx.home
+        if (backrest.root(home.env()) / backrest.repo(home)).resolve() == repo:
+            return str(home.secrets()[backrest.BACKREST]["key"])
+    if ctx.console.interactive:
+        given = ctx.console.ask("Schlüssel der Sicherungen (wird nicht angezeigt)", secret=True)
+    if not given:
+        raise UserError(
+            f"Diese Sicherungen sind verschlüsselt. Den Schlüssel übergibt {restic.KEY_ENV} (er "
+            "stand auf dem Server, von dem sie sind, in `arr credentials`)."
+        )
+    return given
+
+
+def _check_docker(ctx: Context) -> None:
+    problems = Docker.problems()
+    if problems:
+        for problem in problems:
+            ctx.console.fail(problem)
+        raise UserError("Docker ist nicht bereit (siehe oben).")
+
+
+def _restore(ctx: Context, a: argparse.Namespace, file: Path, source: Optional[Path] = None) -> int:
+    """``source``: where the person knows the backup from, if ``file`` is only a copy."""
+    c = ctx.console
     saved = backup.read(file)
     target = _target(ctx, a, saved)
-    _show(ctx, saved, target)
+    _show(ctx, saved, target, source or file)
     if a.dry_run:
         c.say("")
         c.say("Trockenlauf: nichts wurde geändert.")
         return 0
-    problems = Docker.problems()
-    if problems:
-        for problem in problems:
-            c.fail(problem)
-        raise UserError("Docker ist nicht bereit (siehe oben).")
+    _check_docker(ctx)
     if os.geteuid() != 0:
         c.warn(
             "Ohne root gehören danach alle Dateien dem aktuellen Benutzer. Besser: sudo arr "
@@ -380,13 +425,13 @@ def _owner(a: argparse.Namespace, env: Dict[str, str]) -> Tuple[int, int]:
     return owner_of(env)
 
 
-def _show(ctx: Context, saved: Backup, target: Target) -> None:
+def _show(ctx: Context, saved: Backup, target: Target, source: Path) -> None:
     c, manifest = ctx.console, saved.manifest
     c.head("Das wird wiederhergestellt")
     made = [manifest.created[:16].replace("T", " "), f"arr {manifest.arr}" if manifest.arr else ""]
     size = size_text(manifest.size) if manifest.size else ""
     about = ", ".join(part for part in [*made, size] if part)
-    c.say(f"  Sicherung:     {saved.file}" + (f"  ({about})" if about else ""))
+    c.say(f"  Sicherung:     {source}" + (f"  ({about})" if about else ""))
     c.say(f"  Dienste:       {service_titles(saved.state.services())}")
     c.say(f"  arr:           {target.home.path}")
     if not backup.inside(target.config, target.home.path):

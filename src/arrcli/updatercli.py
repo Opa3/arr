@@ -10,7 +10,7 @@ import argparse
 import os
 from typing import Dict, List, Tuple
 
-from arrcli import gate, install, prepare, safeupdate, updater
+from arrcli import gate, install, prepare, safeupdate, systemd, updater
 from arrcli.catalog import SERVICES, service_titles, updatable
 from arrcli.config import State
 from arrcli.connect.apps import App
@@ -60,18 +60,15 @@ def switch_on(ctx: Context) -> int:
     if not c.confirm("Einschalten?", default=c.interactive):
         c.say("Abgebrochen.")
         return 1
-    for path in updater.writable_by_others(ctx.home):
-        c.warn(
-            f"In {path} darf nicht nur root schreiben. Der Dienst läuft als root: wer dort etwas "
-            "ändert, bestimmt mit, was root tut."
-        )
+    for text in systemd.others_may_write(ctx.home):
+        c.warn(text)
     _switch_hint_on(ctx, names)  # before the apps start anew: now they answer
     state.updater = True
     with safeupdate.undisturbed(ctx.home):
         _apply(ctx, state, env)
-    systemd = updater.Systemd()
-    if systemd.available():
-        problem = systemd.switch_on(ctx.home)
+    units = updater.Systemd()
+    if units.available():
+        problem = units.switch_on(ctx.home)
         if problem:
             raise UserError(f"systemd nimmt den Dienst nicht an: {problem}")
         c.ok("Eingeschaltet, arr wartet auf Aufträge.")

@@ -32,6 +32,8 @@ BESIDE = ("-wal", "-shm", "-journal")
 
 _NOISE = {"log", "logs", "cache", ".cache", "transcodes", "sentry"}
 """Folders of a service (or one level further down) that it makes again by itself."""
+_LOADED_AGAIN = {"recyclarr/resources"}
+"""The same, for one service only: the guides, as large as the settings of all others."""
 
 _SQLITE = b"SQLite format 3\0"
 _COPY = """
@@ -65,7 +67,7 @@ def wanted(path: str) -> bool:
         if len(parts) == 1 and (name in ours or name.startswith(backup.KEPT)):
             return False
         return not backup.ARCHIVE.match(name)
-    if len(parts) in (2, 3) and name.lower() in _NOISE:
+    if (len(parts) in (2, 3) and name.lower() in _NOISE) or "/".join(parts) in _LOADED_AGAIN:
         return False
     return not (len(parts) == 2 and (name.startswith("logs.db") or name.endswith(".pid")))
 
