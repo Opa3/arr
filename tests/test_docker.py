@@ -295,7 +295,8 @@ def test_down_works_with_broken_files_too(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_an_old_image_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    tags = {"sha256:1": "[]", "sha256:2": '["radarr:mine"]', "sha256:3": "null"}
+    tags = {"sha256:1": "[]", "sha256:2": '["radarr:mine"]', "sha256:3": "null",
+            "app:1": '["app:1"]'}  # fmt: skip
     removed: List[str] = []
 
     def run(command: List[str], **kwargs: Any) -> Any:
@@ -313,6 +314,7 @@ def test_an_old_image_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr("arrcli.docker.subprocess.run", run)
     assert [docker.drop_image(f"sha256:{n}") for n in (1, 2, 3, 4)] == [True, True, False, True]
     assert removed == ["sha256:1", "sha256:3"]
+    assert docker.drop_image("app:1") and removed[-1] == "app:1"
     assert docker.image_id("sha256:4") == ""
 
 

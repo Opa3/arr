@@ -499,16 +499,18 @@ class Docker:
         )  # fmt: skip
         return result.stdout.strip() if result.returncode == 0 else ""
 
-    def drop_image(self, number: str) -> bool:
-        """Remove an image that nobody here has a name for any more. ``False`` if that did not work,
-        because a container still has it."""
+    def drop_image(self, image: str) -> bool:
+        """Remove an image, by its name or by the ``sha256:…`` of one that lost its name to a newer
+        one. ``False`` if a container still has it."""
         named = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{json .RepoTags}}", number],
+            ["docker", "image", "inspect", "--format", "{{json .RepoTags}}", image],
             capture_output=True, text=True, check=False,
         )  # fmt: skip
-        if named.returncode != 0 or json.loads(named.stdout or "null"):
-            return True  # it is gone, or somebody wants it under another name
-        command = ["docker", "image", "rm", number]
+        if named.returncode != 0:
+            return True  # it is gone already
+        if image.startswith("sha256:") and json.loads(named.stdout or "null"):
+            return True  # somebody wants it under another name
+        command = ["docker", "image", "rm", image]
         return subprocess.run(command, capture_output=True, text=True, check=False).returncode == 0
 
     def exec(self, container: str, *command: str) -> str:

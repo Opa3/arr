@@ -782,6 +782,25 @@ def test_old_images_do_not_pile_up(both: Lab) -> None:
     assert two.dropped == ["radarr@sha256:2", "radarr@sha256:1"]
 
 
+def test_old_versions_do_not_pile_up(both: Lab) -> None:
+    one, two = both.one, both.two
+    app, other = "ghcr.io/opa3/filmarr:0.7", "host:5000/tool:2"
+    one.images.update({f"{app}.0": "filmarr@sha256:7", other: "tool@sha256:2"})
+    one.job("copy")
+    two.job("practice")
+    del one.images[f"{app}.0"], one.images[other]
+    one.images[f"{app}.1"] = "filmarr@sha256:8"
+    one.job("copy")
+    two.job("practice")
+    assert two.dropped == [f"{app}.0"]  # not the other one: there is nothing newer
+    del one.images[f"{app}.1"]
+    one.images[f"{app}.0"] = "filmarr@sha256:7"  # back to the old version
+    one.job("copy")
+    two.job("practice")
+    two.job("practice")
+    assert two.dropped == [f"{app}.0", f"{app}.1"]
+
+
 def test_an_update_right_before_the_takeover(both: Lab) -> None:
     both.one.images[RADARR] = "radarr@sha256:2"
     both.one.job("copy")
