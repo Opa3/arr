@@ -5,5 +5,5 @@ AudioARR and Filmarr are pinned to a fixed release on purpose (never ``main``, n
 numbers when the apps publish a release that arr has been tried with.
 """
 
-AUDIOARR_VERSION = "0.17.0"
-FILMARR_VERSION = "0.8.0"
+AUDIOARR_VERSION = "0.18.0"
+FILMARR_VERSION = "0.8.1"
