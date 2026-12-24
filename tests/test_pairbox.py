@@ -92,6 +92,10 @@ def test_what_the_person_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 def test_a_nas_that_is_gone_for_a_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Each look at it may leave a process behind that nothing can end."""
     now, started = [1000.0], []
+    line = "36 35 {} / {} rw shared:1 - nfs4 192.168.1.10:/media rw\n"
+    mounts = tmp_path / "mountinfo"
+    mounts.write_text(line.format("0:51", tmp_path), encoding="utf-8")
+    monkeypatch.setenv("ARR_MOUNTINFO", str(mounts))
 
     class Stuck:
         pid, gone, stdin, stdout, stderr = 0, False, None, None, None
@@ -120,11 +124,19 @@ def test_a_nas_that_is_gone_for_a_day(tmp_path: Path, monkeypatch: pytest.Monkey
     while now[0] < 24 * 3600:
         look()
     assert 20 < len(started) < 80
+    before = len(started)
+    look()
+    assert len(started) == before
+    mounts.write_text(line.format("0:52", tmp_path), encoding="utf-8")
+    look()  # mounted anew: what hangs there says nothing about it
+    assert len(started) == before + 1
+    mounts.write_text(line.format("0:51", tmp_path), encoding="utf-8")
+    look()
+    assert len(started) == before + 1
     for one in started:
         one.gone = True
-    before = len(started)
     look()  # the NAS is back, and nobody waits
-    assert len(started) == before + 1
+    assert len(started) == before + 2
 
 
 def test_only_names_never_paths(folder: Path) -> None:

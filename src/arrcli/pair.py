@@ -34,7 +34,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import IO, Any, Dict, List, Optional, Tuple
 
-from arrcli import envfile, files, gate, pairbox
+from arrcli import envfile, files, gate, nas, pairbox
 from arrcli.config import Home
 from arrcli.ui import UserError
 
@@ -243,26 +243,37 @@ def _encode(value: Any) -> Any:
 
 
 FEW = 5
-_hanging: List[Tuple[float, subprocess.Popen]] = []
-"""Helpers that wait for a NAS that is gone, and since when. Nothing can end them before it is back
-(or its folder is mounted anew)."""
+_hanging: List[Tuple[float, str, subprocess.Popen]] = []
+"""Helpers that wait for a NAS that is gone: since when, and for which mount. Often nothing can end
+them before it is back."""
 
 
-def _enough_hang() -> bool:
+def _device_of(folder: str) -> str:
+    """On which mount it is. (Who asks the folder itself hangs as well.)"""
+    mount = nas.mount_of(folder, nas.System().mounts())
+    return mount.device if mount else ""
+
+
+def _enough_hang(folder: str) -> bool:
     """The watcher looks at the NAS every few seconds, and an outage may last for days. So the more
-    helpers hang already, the longer until the next one."""
-    _hanging[:] = [(since, process) for since, process in _hanging if process.poll() is None]
-    return len(_hanging) >= FEW and clock() - _hanging[-1][0] < 60 * len(_hanging)
+    helpers hang already, the longer until the next one. Those of an older mount do not count: they
+    hang for ever, and the new one may be fine."""
+    _hanging[:] = [one for one in _hanging if one[2].poll() is None]
+    if len(_hanging) < FEW:
+        return False
+    device = _device_of(folder)
+    here = [since for since, where, _ in _hanging if where == device]
+    return len(here) >= FEW and clock() - here[-1] < 60 * len(here)
 
 
-def _leave_behind(process: subprocess.Popen) -> None:
+def _leave_behind(process: subprocess.Popen, folder: str) -> None:
     with contextlib.suppress(OSError):
         os.killpg(process.pid, signal.SIGKILL)
     for pipe in (process.stdin, process.stdout, process.stderr):
         with contextlib.suppress(OSError):
             if pipe:
                 pipe.close()
-    _hanging.append((clock(), process))
+    _hanging.append((clock(), _device_of(folder), process))
 
 
 def helper(
@@ -272,9 +283,10 @@ def helper(
     target: Any = subprocess.PIPE,
     owner: Optional[Tuple[int, int]] = None,
 ) -> Tuple[Optional[int], bytes, str]:
-    """Run ``pairbox.py`` as this user. The code is ``None`` if it took too long: whoever waits for
-    a NAS that is gone cannot always be killed, so it is left behind."""
-    if _enough_hang():
+    """Run ``pairbox.py`` as this user, the folder is the first argument. The code is ``None`` if it
+    took too long: whoever waits for a NAS that is gone cannot always be killed, so it is left
+    behind."""
+    if _enough_hang(args[0]):
         return None, b"", ""
     program = Path(pairbox.__file__).read_text(encoding="utf-8")
     extra: Dict[str, Any] = {}
@@ -290,7 +302,7 @@ def helper(
             source if isinstance(source, bytes) else None, timeout=timeout
         )
     except subprocess.TimeoutExpired:
-        _leave_behind(process)
+        _leave_behind(process, args[0])
         return None, b"", ""
     return process.returncode, out or b"", (error or b"").decode("utf-8", "replace")
 

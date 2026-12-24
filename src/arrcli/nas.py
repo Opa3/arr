@@ -305,6 +305,8 @@ class Mount:
     fstype: str
     source: str
     options: str = ""
+    device: str = ""
+    """``major:minor``. The same share mounted anew has another one."""
 
     @property
     def network(self) -> bool:
@@ -334,7 +336,8 @@ def parse_mountinfo(text: str) -> List[Mount]:
         fields, rest = head.split(), tail.split()
         if not separator or len(fields) < 6 or len(rest) < 2:
             continue
-        mounts.append(Mount(fstab_unescape(fields[4]), rest[0], fstab_unescape(rest[1]), fields[5]))
+        point, source = fstab_unescape(fields[4]), fstab_unescape(rest[1])
+        mounts.append(Mount(point, rest[0], source, fields[5], fields[2]))
     return mounts
 
 
