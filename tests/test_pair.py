@@ -1221,6 +1221,8 @@ def ready(both: Lab) -> Lab:
     """Both watchers know each other."""
     both.two.status(holder="nas1", peer=both.one.seen(role=ACTIVE, phase=RUNNING))
     both.one.status(role=ACTIVE, phase=RUNNING, peer=both.two.seen())
+    for server in (both.one, both.two):
+        (both.shared / pair.server_file(server.member.id)).write_text("x")
     return both
 
 
@@ -1305,8 +1307,9 @@ def test_leave_begins_on_the_server_that_waits(ready: Lab, capsys: Capture[str])
     assert not two.states and len(list(ready.shared.glob("server-*"))) == 0
     assert ready.watchers[-1] == "nas2 off"
 
-    one.status(role=ACTIVE, phase=RUNNING, peer={})
-    assert one.arr("pair", "leave") == 0
+    capsys.readouterr()
+    assert one.arr("pair", "leave") == 0  # at once: its watcher does not know yet that nas2 left
+    assert "nas2" not in capsys.readouterr().err
     assert not gate.paired(one.path) and not (one.path / gate.OVERRIDE).exists()
     assert not ready.shared.exists() and "radarr" in one.running
     one.here()

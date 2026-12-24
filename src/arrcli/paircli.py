@@ -754,6 +754,8 @@ def _leave(ctx: Context, a: argparse.Namespace) -> int:
     status = _status_with_the_other(c)
     peer = status.get("peer") or {}
     if _has_the_services(member, status):
+        if peer and _has_left(member, peer):
+            peer = {}
         if peer.get("fresh"):
             raise UserError(f"Erst auf {peer['name']}: sudo arr pair leave. Dann hier noch einmal.")
         c.say("Das Paar wird aufgelöst. Die Dienste bleiben hier und starten einmal neu, die")
@@ -798,6 +800,15 @@ def _leave(ctx: Context, a: argparse.Namespace) -> int:
         f"sudo rm -r {shlex.quote(str(ctx.home.path))}"
     )
     return 0
+
+
+def _has_left(member: Member, peer: Dict[str, Any]) -> bool:
+    """Our watcher looks only every half minute, and people are faster."""
+    try:
+        there = pairjobs.box_of(member).exchange(list=True)["list"]
+    except BoxError:
+        return False
+    return pair.server_file(peer["id"]) not in there
 
 
 def _has_the_services(member: Member, status: Dict[str, Any]) -> bool:
