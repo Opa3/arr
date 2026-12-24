@@ -27,6 +27,8 @@ NEWT = "newt"
 EDGE_NETWORK = "arr_newt"
 """Sorts after ``arr_network`` on purpose: of the networks of a container Docker takes the first
 by name as its way out, and that is also where visitors of a published port come in."""
+# Backups by themselves (the package ``backup``); see ``backrest.py``.
+BACKREST = "backrest"
 DOCKER_SOCKET = "/var/run/docker.sock"
 """Where the Docker socket is on the host. Only ``SOCKET_PROXY`` gets it."""
 SOCKET_PROXY = "socket-proxy"
@@ -61,7 +63,7 @@ class Setting:
     default: str = ""
     """Offered as the answer to the question; never taken without asking."""
     kind: str = "text"
-    """``url`` is checked to be a web address."""
+    """``url`` is checked to be a web address, ``folder`` to be a whole path."""
     option: str = ""
     """Name of an ``arr install`` option that hands the value over (``newt-endpoint``); empty:
     only the prompt and the variable ``ARR_<NAME>`` (always the way for a secret)."""
@@ -444,6 +446,76 @@ SERVICES: Dict[str, Service] = {
             tunnel_port=8082,
             tunnel_env=(("GRANIAN_PORT", "8082"),),
         ),
+        # The three below only talk to the services of arr (or, Backrest and Recyclarr, to the place
+        # of the backups and to GitHub): there is nothing for them in the tunnel.
+        Service(
+            "unpackerr",
+            "Unpackerr",
+            "Entpackt Filme und Serien, die als RAR-Archiv im Torrent stecken, für Radarr und "
+            "Sonarr",
+            "docker.io/golift/unpackerr:latest",
+            read_only=True,
+            port=0,
+            media=True,
+            drop_ids=True,
+            vpn_capable=False,
+        ),
+        Service(
+            "recyclarr",
+            "Recyclarr",
+            "Trägt die Qualitätsprofile der TRaSH-Guides in Radarr und Sonarr ein und hält sie "
+            "aktuell",
+            "docker.io/recyclarr/recyclarr:9",
+            read_only=True,
+            port=7982,
+            drop_ids=True,
+            vpn_capable=False,
+            env=(
+                ("RECYCLARR_API_KEY", "${RECYCLARR_KEY:?RECYCLARR_KEY fehlt in .env}"),
+                ("RECYCLARR_AUTH_USERNAME", "arr"),
+                (
+                    "RECYCLARR_AUTH_PASSWORD",
+                    "${RECYCLARR_PASSWORD:?RECYCLARR_PASSWORD fehlt in .env}",
+                ),
+            ),
+        ),
+        Service(
+            BACKREST,
+            "Backrest",
+            "Sichert die Einstellungen aller Dienste jede Nacht, im laufenden Betrieb, auf eine "
+            "andere Platte, ein NAS oder in die Cloud",
+            "docker.io/garethgeorge/backrest:latest",
+            port=9898,
+            drop_ids=True,
+            vpn_capable=False,
+            healthcheck="curl -fsS http://localhost:9898/healthz || exit 1",
+            env=(
+                ("BACKREST_PORT", "0.0.0.0:9898"),
+                ("BACKREST_CONFIG", "/config/config.json"),
+                ("BACKREST_DATA", "/config/data"),
+                ("XDG_CACHE_HOME", "/config/cache"),
+                ("HOME", "/config"),
+            ),
+            extra_volumes=(
+                "${BACKUP_ROOT:?BACKUP_ROOT fehlt in .env}:/backups",
+                "${MEDIA_ROOT}:/media:ro",
+                "./backrest/settings:/arr/settings:ro",
+                "./backrest/inbox:/arr/inbox",
+                "./backrest/status:/arr/status:ro",
+                "./backrest/passwd:/etc/passwd:ro",
+            ),
+            settings=(
+                Setting(
+                    "BACKUP_ROOT",
+                    "Ordner für die Sicherungen",
+                    hint="Am besten auf einer anderen Platte oder dem NAS: geht die Platte mit den "
+                    "Einstellungen kaputt, sind die Sicherungen sonst mit weg.",
+                    default="/srv/backup",
+                    kind="folder",
+                    option="backup-dir",
+                ),
+            ),
+        ),
         Service(
             "homarr",
             "Homarr",
@@ -763,6 +835,31 @@ PACKAGES: Dict[str, Package] = {
             "Eine zweite Oberfläche für qBittorrent (braucht Hörbücher, Filme oder Serien)",
             ("qui",),
             needs_one_of=("audiobooks", "movies", "series"),
+            kind="extra",
+        ),
+        Package(
+            "unpackerr",
+            "Unpackerr",
+            "Entpackt Filme und Serien, die als RAR-Archiv im Torrent stecken (braucht Filme oder "
+            "Serien)",
+            ("unpackerr",),
+            needs_one_of=("movies", "series"),
+            kind="extra",
+        ),
+        Package(
+            "recyclarr",
+            "Recyclarr",
+            "Qualitätsprofile der TRaSH-Guides für Radarr und Sonarr; unnötig, wenn Filmarr die "
+            "Qualität regelt (braucht Filme oder Serien)",
+            ("recyclarr",),
+            needs_one_of=("movies", "series"),
+            kind="extra",
+        ),
+        Package(
+            "backup",
+            "Sicherungen",
+            "Backrest sichert alle Einstellungen jede Nacht von selbst, ohne etwas zu stoppen",
+            (BACKREST,),
             kind="extra",
         ),
         Package(

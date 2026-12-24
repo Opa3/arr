@@ -56,6 +56,10 @@ ENV_SECTIONS = [
     ("Worked out by arr on every run, do not edit: whom the apps believe, fixed addresses", [
         "ARR_PROXY_TRUSTED", "ARR_CADDY_IP", "ARR_NEWT_IP", "ARR_SOCKET_IP",
         "ARR_SOCKET_GATEWAY"]),
+    ("Backups (Backrest): the folder they go to, best on another drive or a NAS", [
+        "BACKUP_ROOT"]),
+    ("Recyclarr: login of its web page (user arr), key of its interface", [
+        "RECYCLARR_PASSWORD", "RECYCLARR_KEY"]),
     ("Beszel agent: public key of the hub, and if the agent calls the hub its address, token", [
         "BESZEL_KEY", "BESZEL_HUB_URL", "BESZEL_TOKEN"]),
     ("Homarr: key that protects the logins it stores", ["HOMARR_SECRET_KEY"]),

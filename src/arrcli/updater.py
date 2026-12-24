@@ -16,19 +16,14 @@ Only who is root on the server switches this on (``arr updater on``), nobody can
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
-import shutil
-import stat
-import subprocess
-import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from arrcli import __version__, files, safeupdate
+from arrcli import __version__, files, safeupdate, systemd
 from arrcli.catalog import SERVICES, updatable
 from arrcli.config import Home, State, owner_of
 from arrcli.context import Context
@@ -38,13 +33,9 @@ PROTOCOL = 1
 """Of the two files. The apps know the same number (``core/updates/installer.py`` there)."""
 REQUEST = "request.json"
 STATUS = "status.json"
-MAX_REQUEST = 4096
 REQUEST_ID = re.compile(r"^[0-9A-Za-z-]{8,64}$")
 
 UNIT = "arr-updater"
-
-PAUSE = 10
-"""Seconds from the end of one run of the service to the next one."""
 
 LAST_WITHOUT = {"audioarr": (0, 16, 0), "filmarr": (0, 7, 0)}
 """The last releases of the apps that do not know the button yet."""
@@ -98,39 +89,9 @@ def last_job(home: Home, name: str) -> Optional[Job]:
 
 def take_request(home: Home, name: str) -> Optional[Dict[str, str]]:
     """The request of an app, taken out of its inbox. ``None``: there is none. Empty: something
-    lies there that is none. The app writes in this folder, so nothing in it is followed, waited
-    for or read without a limit."""
-    try:
-        box = os.open(inbox(home, name), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    try:
-        try:
-            os.stat(REQUEST, dir_fd=box, follow_symlinks=False)
-        except FileNotFoundError:
-            return None
-        data = _read_small(box)
-        try:
-            os.unlink(REQUEST, dir_fd=box)
-        except IsADirectoryError:
-            shutil.rmtree(f"/proc/self/fd/{box}/{REQUEST}", ignore_errors=True)
-    finally:
-        os.close(box)
-    return _understand(data)
-
-
-def _read_small(box: int) -> bytes:
-    try:
-        handle = os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=box)
-    except OSError:
-        return b""
-    try:
-        if not stat.S_ISREG(os.fstat(handle).st_mode):
-            return b""
-        data = os.read(handle, MAX_REQUEST + 1)
-        return data if len(data) <= MAX_REQUEST else b""
-    finally:
-        os.close(handle)
+    lies there that is none."""
+    data = systemd.take(inbox(home, name), REQUEST)
+    return None if data is None else _understand(data)
 
 
 def _understand(data: bytes) -> Dict[str, str]:
@@ -180,76 +141,22 @@ def run(ctx: Context) -> List[Job]:
 
 # --- systemd -------------------------------------------------------------------------------------
 
+program = systemd.program
+writable_by_others = systemd.writable_by_others
+_quoted = systemd.quoted
+_NOTE = "arr updater on; `arr updater off` removes it"
 
-class Systemd:
+
+class Systemd(systemd.Watch):
     """The two units: one that watches for a request, one that works on it."""
 
-    def __init__(self) -> None:
-        self.folder = Path(os.environ.get("ARR_SYSTEMD_DIR") or "/etc/systemd/system")
+    unit = UNIT
 
-    @property
-    def files(self) -> List[Path]:
-        return [self.folder / f"{UNIT}.path", self.folder / f"{UNIT}.service"]
+    def path_unit(self, home: Home) -> str:
+        return path_unit(home)
 
-    @staticmethod
-    def available() -> bool:
-        return Path("/run/systemd/system").is_dir() and shutil.which("systemctl") is not None
-
-    @staticmethod
-    def _systemctl(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(["systemctl", *args], capture_output=True, text=True, check=False)
-
-    def switch_on(self, home: Home) -> str:
-        """Write the units and start watching. Returns "" or what went wrong."""
-        self.folder.mkdir(parents=True, exist_ok=True)
-        for file, text in zip(self.files, (path_unit(home), service_unit(home))):
-            file.write_text(text, encoding="utf-8")
-            file.chmod(0o644)  # whatever the umask is: root runs what stands there
-        for args in (
-            ("daemon-reload",),
-            ("reset-failed", f"{UNIT}.path", f"{UNIT}.service"),  # fails if there is nothing
-            ("enable", f"{UNIT}.path"),
-            ("restart", f"{UNIT}.path"),
-        ):
-            done = self._systemctl(*args)
-            if done.returncode != 0 and args[0] != "reset-failed":
-                return (done.stderr or "").strip() or f"systemctl {args[0]}: Code {done.returncode}"
-        return ""
-
-    def switch_off(self) -> None:
-        if not any(file.exists() for file in self.files):
-            return
-        if self.available():
-            self._systemctl("disable", "--now", f"{UNIT}.path")
-        for file in self.files:
-            file.unlink(missing_ok=True)
-        if self.available():
-            self._systemctl("daemon-reload")
-
-    def serves(self, home: Home) -> bool:
-        """Watching, and for this installation: a backup may be unpacked next to another one."""
-        try:
-            return self.files[0].read_text(encoding="utf-8") == path_unit(home) and self.watching()
-        except OSError:
-            return False
-
-    def watching(self) -> bool:
-        return self.available() and self._systemctl("is-active", f"{UNIT}.path").returncode == 0
-
-
-def _plain(path: object) -> str:
-    """A path in a unit file: ``%`` starts a placeholder there."""
-    return str(path).replace("%", "%%")
-
-
-def _quoted(path: object) -> str:
-    text = _plain(path).replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$")
-    return f'"{text}"'
-
-
-def program() -> Path:
-    """``bin/arr`` next to this code."""
-    return Path(__file__).resolve().parents[2] / "bin" / "arr"
+    def service_unit(self, home: Home) -> str:
+        return service_unit(home)
 
 
 def path_unit(home: Home) -> str:
@@ -257,52 +164,9 @@ def path_unit(home: Home) -> str:
     # journal.json is only there while an update runs. Is it still there after a restart of the
     # server, that update was cut off, and the service puts it right.
     watched = [inbox(home, name) / REQUEST for name in updatable(list(SERVICES))]
-    lines = [f"PathExists={_plain(p)}" for p in [*watched, safeupdate.journal_file(home)]]
-    return "\n".join([
-        "# Written by arr (arr updater on), removed by `arr updater off`.",
-        "[Unit]",
-        "Description=arr: update requests of AudioARR and Filmarr",
-        "",
-        "[Path]",
-        *lines,
-        "",
-        "[Install]",
-        "WantedBy=multi-user.target",
-        "",
-    ])  # fmt: skip
+    about = "update requests of AudioARR and Filmarr"
+    return systemd.path_text(about, _NOTE, [*watched, safeupdate.journal_file(home)])
 
 
 def service_unit(home: Home) -> str:
-    command = " ".join(
-        [_quoted(sys.executable), _quoted(program()), "--home", _quoted(home.path), "updater run"]
-    )
-    return "\n".join([
-        "# Written by arr (arr updater on), removed by `arr updater off`.",
-        "[Unit]",
-        "Description=arr: update AudioARR or Filmarr on request",
-        "Wants=network-online.target",
-        "After=network-online.target docker.service",
-        "# With a limit, systemd would stop watching for good once it is reached. The pause below",
-        "# does instead, for an app that asks without end and for a Docker that does not answer.",
-        "StartLimitIntervalSec=0",
-        "",
-        "[Service]",
-        "Type=oneshot",
-        f"ExecStart={command}",
-        f"ExecStopPost=/bin/sleep {PAUSE}",
-        "Environment=HOME=/root",
-        "TimeoutStartSec=1h",
-        "",
-    ])  # fmt: skip
-
-
-def writable_by_others(home: Home) -> List[Path]:
-    """Folders with code or settings of arr that somebody other than root may change: root would
-    then run what they put there."""
-    found = []
-    for path in (program().parent.parent, home.path):
-        with contextlib.suppress(OSError):
-            info = path.stat()
-            if info.st_uid != 0 or info.st_mode & 0o022:
-                found.append(path)
-    return found
+    return systemd.service_text("update AudioARR or Filmarr on request", _NOTE, home, "updater run")

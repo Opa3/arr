@@ -23,6 +23,8 @@ VPN_ENV = {
     "MOUSEHOLE_AUTH_PASSWORD": "mousehole-password-test",
     "NEWT_SECRET": "newt-secret-test",
     "BESZEL_TOKEN": "beszel-token-test",
+    "RECYCLARR_KEY": "recyclarr-key-test",
+    "RECYCLARR_PASSWORD": "recyclarr-password-test",
     "HOMARR_SECRET_KEY": "1" * 64,
 }
 BASE_ENV = {
@@ -45,6 +47,7 @@ BASE_ENV = {
     "NEWT_ID": "newt-id-test",
     "BESZEL_KEY": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest",
     "BESZEL_HUB_URL": "https://beszel.example.com",
+    "BACKUP_ROOT": "/mnt/backup",
 }
 
 
@@ -124,7 +127,7 @@ def test_with_everything_in_the_tunnel_only_gluetun_and_caddy_keep_their_network
     text = compose.render(state)
     assert set(state.services()) - set(state.tunnelled()) == {
         "gluetun", "caddy", "newt", "autoheal", "watchtower", "dockhand", "beszel-agent",
-        "socket-proxy",
+        "socket-proxy", "unpackerr", "recyclarr", "backrest",
     }  # fmt: skip
     for name in state.tunnelled():
         block = _block(text, name)
@@ -265,7 +268,8 @@ def _compose_config(
     )
 
 
-ADD_ONS = ["newt", "flaresolverr", "qui", "homarr", "dockhand", "beszel", "autoheal", "watchtower"]
+ADD_ONS = ["newt", "flaresolverr", "qui", "homarr", "dockhand", "beszel", "autoheal", "watchtower",
+           "unpackerr", "recyclarr", "backup"]  # fmt: skip
 
 
 def _combinations() -> List[List[str]]:

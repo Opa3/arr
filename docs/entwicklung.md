@@ -28,10 +28,18 @@ src/arrcli/
   newtcli.py             `arr newt`: ansehen, freigeben, zurücknehmen
   dockercli.py           `arr docker`: was die Dienste mit Docker dürfen
   safeupdate.py          eine App aktualisieren: Kopie, neue Version, warten, sonst zurück
-  updater.py             der Update-Knopf der Apps: Auftrag und Stand als Dateien, systemd-Dienst
+  systemd.py             Aufträge aus einem Container: Datei annehmen, Dienst, der auf sie wartet
+  updater.py             der Update-Knopf der Apps: Auftrag und Stand als Dateien
   updatercli.py          `arr updater`: ein, aus, Stand
   backup.py              eine Sicherung schreiben, lesen, auspacken und an ihren Platz tauschen
   backupcli.py           `arr backup`, `arr restore`: Fragen, Docker, was auf einem neuen Server anders ist
+  gate.py                Namen der Dateien, die nur zu diesem Server gehören
+  snapshot.py            was zu einer Kopie der Einstellungen gehört; Datenbanken im Betrieb lesen
+  mirror.py              einen Ordner auf dem Stand der Einstellungen halten (nur was sich änderte)
+  backrest.py            Backrest: erste Einstellung, Platte, Auftrag und Antwort als Dateien
+  backrestcli.py         `arr backrest`: Stand, Kopie, neue Platte
+  restic.py              für `arr restore` eine Sicherung aus einem restic-Repository holen
+  bcrypt.py              der Hash für das Passwort von Backrest (Python hat keinen)
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
   tui.py                 die Oberfläche (`arr` ohne Befehl): curses, Menüs, Logs, Pakete
   progress.py            Paket-Änderung im Hintergrund: Fortschritt, Log, Fragen an die Oberfläche
@@ -44,6 +52,7 @@ src/arrcli/
   connect/links.py       die Verbindungen der Dienste untereinander (Tabelle und Handler)
   connect/logins.py      eine Anmeldung einrichten, wo ein Dienst jeden hineinlässt
   connect/setup.py       Ersteinrichtung von Jellyfin, Audiobookshelf und Seerr: Konto, Bibliotheken
+  connect/written.py     Radarr und Sonarr in den Dateien von Unpackerr und Recyclarr
   connect/servarr.py     Radarr, Sonarr, Prowlarr: Einträge anlegen über das Schema des Dienstes
   connect/overview.py    `arr connect --list` und die Ansicht der Oberfläche: Stand und Adressen
   connect/managed.py     qBittorrent-Zugang; Hostliste, Ordner und Kategorien von SABnzbd
@@ -161,6 +170,32 @@ mit dem alten Stand beiseite.
 
 `ARR_GITHUB_API` und `ARR_SYSTEMD_DIR` stellen für Versuche GitHub und den Ordner der systemd-Dienste
 um.
+
+## Backrest und die Kopie der Einstellungen
+
+Backrest läuft als `PUID`, ohne Docker-Zugang, und sieht die Einstellungen nie dort, wo die Dienste
+schreiben. Es sichert `backrest/settings` (im Container `/arr/settings`), und vor jeder Sicherung läuft
+in ihm `copy.sh` als „Hook“:
+
+1. `copy.sh` legt eine Nummer nach `/arr/inbox/request`.
+2. systemd (`arr-backrest.path`) startet `arr backrest run`. Das liest höchstens die Nummer, sonst nichts
+   (`systemd.take`), und bringt die Kopie auf den neuesten Stand (`mirror.refresh`).
+3. `arr` schreibt `/arr/status/answer`: `<Nummer> running|done|failed <Grund>`. Bei `failed`, ohne
+   Antwort oder ohne die Platte bricht der Hook ab, und es gibt keine Sicherung (`ON_ERROR_FATAL`).
+4. Nach der Sicherung zeigt `check.sh`, was `arr` nicht sauber kopieren konnte (`status/problems`).
+
+Der Ordner `settings` ist aufgebaut wie ein Archiv von `arr backup`, mit `arr-backup.json` als letzter
+Datei: fehlt sie, ist die Kopie nicht fertig. Weil alles darin `PUID` gehört, steht der wahre Besitzer
+unter `owners` in dieser Datei; `backup._Folder` liest den Ordner wie ein Archiv und setzt ihn wieder.
+Bilder sind Hardlinks und keine Kopien.
+
+`config.json` von Backrest schreibt `arr` nur, wenn es keine gibt. Ein neues Format hebt Backrest selbst
+an; `_SCHEMA` ist die Fassung, die `arr` schreibt. Der Schlüssel des Repositorys steht in
+`.arr-secrets.json` und bleibt auch nach `arr remove backup`.
+
+Die Platte erkennt `arr` an einem leeren Ordner `.arr-disk-<Nummer>` darauf. Fangen die Sicherungen neu an
+(anderer `BACKUP_ROOT`, neue Platte), nimmt `arr` in `config.json` die `guid` des alten Repositorys heraus:
+nur dann legt Backrest ein neues an, sonst schlüge jede Sicherung fehl (`backrest._new_place`).
 
 ## Einen VPN-Anbieter dazunehmen
 
@@ -359,6 +394,25 @@ GitHub (`ARR_GITHUB_API`) und systemd 252 in einem Container, der `arr` und den 
 - `arr` mitten im Update hart beendet, an zufälligen Stellen: systemd startet es wieder, und App,
   `.env` und die Meldung in der App passen danach zusammen
 
+Backrest, Unpackerr und Recyclarr danach, nach 0.4.0, mit den echten Images, Radarr, Sonarr, Prowlarr,
+Bazarr, Jellyfin und qBittorrent und mit den Rechten aus dem Katalog (`cap_drop: ALL`, `PUID`):
+
+- eine Sicherung, während ein Programm 10 000 Zeilen in der Sekunde in eine SQLite-Datei schreibt: alle
+  Datenbanken in der Sicherung bestehen `PRAGMA integrity_check`, und keine Transaktion ist halb darin.
+  Danach `restic check` und `prune` aus Backrest
+- `arr restore` aus dem Ordner der Sicherungen in eine andere Installation: dieselben Zugänge, alle
+  Verbindungen stehen, und Backrest sichert dort in dasselbe Repository weiter
+- der Auftrag über systemd 252, auch zwei gleich nacheinander, und dass Backrest wartet, wenn die Antwort
+  erst nach einer Minute kommt
+- eine kaputte Datenbank (steht als Fehler neben der Sicherung), eine fehlende Platte und ein leerer
+  `CONFIG_ROOT` (keine Sicherung)
+- ein anderer `BACKUP_ROOT` und eine leere Platte an der alten Stelle (`arr backrest accept`): Backrest
+  fängt dort neu an
+- einen Ordner in der Oberfläche von Backrest zurückholen
+- Unpackerr entpackt ein RAR-Archiv aus einem fertigen Torrent, den Radarr in seiner Warteschlange hat
+- Recyclarr legt mit den Dateien von `arr` die Profile an; neben Filmarrs Profil „Filmarr“ ändert keiner
+  der beiden, was der andere eingetragen hat (Filmarr aus seinem Quelltext)
+
 ## Was noch nicht gegen echte Dienste lief
 
 Gebaut nach Dokumentation und Quellen und mit Nachbauten getestet, aber nicht an der echten Sache
@@ -392,6 +446,8 @@ probiert:
 - qui, Homarr (`SECRET_ENCRYPTION_KEY`) und das echte FlareSolverr (probiert ist ein Nachbau an seiner
   Adresse), der Beszel-Agent mit einem echten Schlüssel und Hub, der nächtliche Lauf von Watchtower und
   Autoheal bei einem kranken Container
+- Backrest mit einem Ziel im Netz (SFTP, S3, rclone), mit einem NAS als `BACKUP_ROOT` und über Wochen
+  (Aufräumen nach dem Plan)
 - die Merkdatei `/etc/arr/home` auf einem echten System (nicht schreibbar, anderer Benutzer)
 - die Oberfläche bei vielen Containern und in anderen Terminals (Mac-Terminal, Windows Terminal über
   SSH, PuTTY), und die Farben dort

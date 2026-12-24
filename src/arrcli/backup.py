@@ -7,6 +7,9 @@ In the archive:
 - ``arr-config/``: the settings of the services, if ``CONFIG_ROOT`` is not below the folder of arr
 - ``arr-system/nas.credentials``: the login of the NAS, if arr mounts one
 
+A folder with the same content, as ``mirror.py`` makes it for other backup programs, can be brought
+back in the same way (``find``, ``_Folder``).
+
 Archives from before there was an ``arr-backup.json`` have ``arr/`` (0.4.0 also ``arr-config/``) and
 can be read too.
 
@@ -28,7 +31,7 @@ import tarfile
 import zlib
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Pattern, Tuple
+from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Pattern, Tuple, Union
 
 from arrcli import envfile, files
 from arrcli.config import DEFAULT_HOME, STATE_VERSION, Home, State, state_from
@@ -47,8 +50,12 @@ KEPT = ".arr-before-"
 """What was there before a restore, with the time behind it."""
 
 ARCHIVE = re.compile(r"^arr-backup-.*\.tar\.gz$")
-_CACHES = re.compile(r"config/jellyfin/(cache|transcodes|log)(/|$)")
+_CACHES = re.compile(
+    r"config/(jellyfin/(cache|transcodes|log)|backrest/cache|recyclarr/resources)(/|$)"
+)
 """Not ``logging.json`` next to ``log``: that one is a setting."""
+_COPY_FOR_BACKREST = f"{HOME}/backrest"
+"""The settings once more, for Backrest (``backrest.py``)."""
 _UPDATE_COPIES = re.compile(r"^arr/updater/[^/]+/backups$")
 """Copies of the settings of one app from before an update: large, and of no use elsewhere."""
 
@@ -78,6 +85,10 @@ class Manifest:
     ``login`` (it has one, see ``LOGIN``)."""
     left_out: List[str] = field(default_factory=list)
     """Folders and volumes of the person's own services that are not in the archive."""
+    owners: Dict[str, List[int]] = field(default_factory=dict)
+    """Only for a folder (``mirror.py``), where everything belongs to one user: who really owns it,
+    ``name: [user, group]``. A name that is not here belongs to whom the folder above it does, and
+    the uppermost to the user the services run as."""
 
 
 @dataclass
@@ -100,6 +111,8 @@ def _wanted(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
     in the folder of arr."""
     name = info.name.rsplit("/", 1)[-1]
     if ARCHIVE.match(name) or name == STAGE or name.startswith(KEPT):
+        return None
+    if info.name == _COPY_FOR_BACKREST:
         return None
     skip = _UPDATE_COPIES.match(info.name) or _CACHES.search(info.name)
     return None if skip else info
@@ -173,9 +186,106 @@ _SMALL = 4 * 1024 * 1024
 """More than any ``.env`` or ``arr.json``."""
 
 
+class _Folder:
+    """A folder with an installation in it, read like an archive: the same few calls."""
+
+    fileobj = io.BytesIO()
+    """There is nothing behind the last member."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._texts: Dict[str, bytes] = {}
+        self._here = -1
+        self._whose: Dict[str, List[int]] = {}
+        self._owners: Dict[str, List[int]] = {}
+
+    def __iter__(self) -> Iterator[tarfile.TarInfo]:
+        for name in (MANIFEST, LOGIN):
+            if (self.root / name).is_file():
+                self._texts[name] = (self.root / name).read_bytes()
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(self._texts[name]), 0o600
+                yield info
+        self._know_owners()
+        for top in (HOME, OUTSIDE_CONFIG):
+            if (self.root / top).is_dir():
+                yield from self._tree(top)
+
+    def _know_owners(self) -> None:
+        env = envfile.parse((self.root / HOME / ".env").read_text("utf-8", "replace"))
+        with contextlib.suppress(ValueError):
+            self._whose[""] = [int(env.get("PUID", "")), int(env.get("PGID", ""))]
+        with contextlib.suppress(ValueError, AttributeError):
+            self._owners = dict(json.loads(self._texts.get(MANIFEST, b"")).get("owners") or {})
+
+    def _tree(self, top: str) -> Iterator[tarfile.TarInfo]:
+        """Who made the folder may still write there: names are looked up in the folder that is
+        open, and links are not followed."""
+        root = files.open_folder(self.root / top)
+        try:
+            for where, folders, names, here in os.fwalk(".", dir_fd=root):
+                inner = top if where == "." else f"{top}/{where[2:]}"
+                yield self._member(inner, os.fstat(here))
+                for name in sorted([*folders, *names]):
+                    info = os.stat(name, dir_fd=here, follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        continue  # its turn comes
+                    member = self._member(f"{inner}/{name}", info)
+                    if member.issym():
+                        member.linkname = os.readlink(name, dir_fd=here)
+                    self._here = here
+                    yield member
+        finally:
+            os.close(root)
+
+    def _member(self, name: str, info: os.stat_result) -> tarfile.TarInfo:
+        member = tarfile.TarInfo(name)
+        member.mode, member.mtime = stat.S_IMODE(info.st_mode), int(info.st_mtime)
+        whose = self._owners.get(name) or self._whose.get(name.rpartition("/")[0])
+        member.uid, member.gid = whose or (info.st_uid, info.st_gid)
+        if stat.S_ISDIR(info.st_mode):
+            member.type = tarfile.DIRTYPE
+            self._whose[name] = [member.uid, member.gid]
+        elif stat.S_ISLNK(info.st_mode):
+            member.type = tarfile.SYMTYPE
+        elif stat.S_ISREG(info.st_mode):
+            member.size = info.st_size
+        else:
+            member.type = tarfile.FIFOTYPE  # not taken along
+        return member
+
+    def extractfile(self, member: tarfile.TarInfo) -> IO[bytes]:
+        if member.name in self._texts:
+            return io.BytesIO(self._texts[member.name])
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        return os.fdopen(os.open(member.name.rpartition("/")[2], flags, dir_fd=self._here), "rb")
+
+
+def find(folder: Path, depth: int = 4) -> Path:
+    """The folder with an installation in it, at most ``depth`` further down: a backup program
+    brings it back together with the folders it was in."""
+    found = []
+    for where, folders, names in os.walk(folder):
+        here = Path(where)
+        if MANIFEST in names:
+            found.append(here)
+            folders[:] = []
+        elif len(here.relative_to(folder).parts) >= depth:
+            folders[:] = []
+    if not found:
+        raise UserError(f"In {folder} ist keine Sicherung von arr ({MANIFEST} fehlt).")
+    if len(found) > 1:
+        names = ", ".join(sorted(str(path) for path in found))
+        raise UserError(f"In {folder} sind mehrere Sicherungen, eine davon nennen: {names}")
+    return found[0]
+
+
 @contextlib.contextmanager
-def _reading(file: Path, what: str) -> Iterator[tarfile.TarFile]:
+def _reading(file: Path, what: str) -> Iterator[Union[tarfile.TarFile, _Folder]]:
     try:
+        if file.is_dir():
+            yield _Folder(file)
+            return
         with tarfile.open(file, mode="r:gz") as archive:
             yield archive
     except _DAMAGED as error:
