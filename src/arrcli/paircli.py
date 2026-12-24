@@ -803,12 +803,13 @@ def _leave(ctx: Context, a: argparse.Namespace) -> int:
 
 
 def _has_left(member: Member, peer: Dict[str, Any]) -> bool:
-    """Our watcher looks only every half minute, and people are faster."""
+    """Our watcher looks only every half minute, and people are faster. (Reads the file: a list of
+    the folder may be as old, network file systems remember it for a while.)"""
+    file = pair.server_file(peer["id"])
     try:
-        there = pairjobs.box_of(member).exchange(list=True)["list"]
+        return pairjobs.box_of(member).exchange(read=[file])["read"][file] is None
     except BoxError:
         return False
-    return pair.server_file(peer["id"]) not in there
 
 
 def _has_the_services(member: Member, status: Dict[str, Any]) -> bool:
