@@ -26,6 +26,7 @@ from arrcli import (
     backrest,
     envfile,
     gate,
+    nas,
     notify,
     pair,
     paircli,
@@ -1304,7 +1305,8 @@ def test_leave_begins_on_the_server_that_waits(ready: Lab, capsys: Capture[str])
 
     assert two.arr("pair", "leave") == 0
     assert not gate.paired(two.path) and not (two.path / gate.OVERRIDE).exists()
-    assert not two.states and len(list(ready.shared.glob("server-*"))) == 0
+    left = [file.name for file in ready.shared.glob("server-*")]
+    assert not two.states and left == [pair.server_file(one.member.id)]
     assert ready.watchers[-1] == "nas2 off"
 
     capsys.readouterr()
@@ -1326,6 +1328,46 @@ def test_leave_when_the_nas_is_gone_for_good(both: Lab) -> None:
     one.states["prowlarr"] = "exited"
     assert one.arr("pair", "leave") == 0
     assert "radarr" in one.running
+
+
+# --- the NAS -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("unit", ["known", "after a reload", "unknown"])
+def test_systemd_mounts_the_nas(both: Lab, unit: str) -> None:
+    """What the watcher starts itself ends with it, also the program behind a mount like sshfs."""
+    asked: List[str] = []
+    known = unit == "known"
+
+    class Host(nas.System):
+        def run(self, args: Any, **_how: Any) -> nas.Result:
+            nonlocal known
+            asked.append(" ".join(args))
+            if args[0] == "systemd-escape":
+                return nas.Result(0, "srv-media.mount\n")
+            if args[1] == "daemon-reload":
+                known = unit != "unknown"
+            elif args[0] == "systemctl" and not known:
+                return nas.Result(5, "", "Unit srv-media.mount not found.")
+            else:
+                both.mounts("nfs4", "nas:/media")
+            return nas.Result(0)
+
+    both.patch.setattr("arrcli.nascli.system_for", Host)
+    (both.folder / "fstab").write_text(f"nas:/media {both.media} nfs4 _netdev 0 0\n")
+    both.mounts()
+    both.one.job("mount")
+    start, reload = "systemctl start srv-media.mount", "systemctl daemon-reload"
+    assert asked.pop(0) == f"systemd-escape --path --suffix=mount {both.media}"
+    expected = {
+        "known": [start],
+        "after a reload": [start, reload, start],
+        "unknown": [start, reload, start, f"mount {both.media}"],
+    }
+    assert asked == expected[unit]
+    asked.clear()
+    both.one.job("mount")
+    assert asked == []  # it is there
 
 
 # --- messages ------------------------------------------------------------------------------------

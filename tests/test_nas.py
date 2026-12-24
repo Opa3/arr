@@ -101,6 +101,19 @@ def mount(tmp_path: Path) -> str:
     return str(tmp_path / "srv" / "media")
 
 
+def test_somebody_else_does_not_get_our_passwords(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: List[Dict[str, str]] = []
+
+    def run(_args: List[str], env: Dict[str, str], **_how: object) -> object:
+        seen.append(env)
+        return argparse.Namespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setenv("ARR_NAS_PASSWORD", "geheim")
+    monkeypatch.setattr("arrcli.nas.subprocess.run", run)
+    nas.System().run(["true"], user=1000, group=1000)
+    assert set(seen[0]) == {"PATH"}
+
+
 def ctx_for(tmp_path: Path, yes: bool = True, interactive: bool = False) -> Context:
     home = Home(tmp_path / "arr")
     return Context(home, Console(assume_yes=yes, interactive=interactive), Docker(home))

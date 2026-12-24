@@ -21,6 +21,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   - Auf Wunsch eine Nachricht aufs Handy (ntfy) oder an Discord: `sudo arr config set ARR_NOTIFY_URL`.
   - In der Oberfläche: Taste `z`.
 
+### Geändert
+
+- Datenbanken der Dienste werden beim Sichern strenger geprüft.
+
 ### Behoben
 
 - Ein Dienst, der einmal nicht starten konnte, weil sein Port belegt war, lief beim nächsten Start ohne

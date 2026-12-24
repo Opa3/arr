@@ -74,6 +74,8 @@ MORE = "Näheres: `journalctl -u arr-pair`"
 """Where the names of files are. They may say too much for a message."""
 TRIES = 3
 """So many of the last copies are tried if one is broken."""
+NOT_FOUND = 5
+"""What ``systemctl`` says about a unit it does not know."""
 
 DOWNLOADS = {
     "qbittorrent": "downloads/torrents",
@@ -640,12 +642,23 @@ def mount(job: Job) -> None:
     system = nascli.system_for()
     where = job.member.nas.get("mount", "")
     if where and not nas.is_mounted(system, where) and _in_fstab(system, job.member):
-        result = system.run(["mount", where], timeout=60)
+        result = _mount(system, where)
         if result.rc != 0:
             raise UserError(f"{where} lässt sich nicht einbinden: {result.text}")
         job.ctx.console.ok(f"{where} eingebunden.")
     if (not where or nas.is_mounted(system, where)) and not _docker_answers(job):
         _wake_docker()
+
+
+def _mount(system: nas.System, where: str) -> nas.Result:
+    """systemd does it. What we start ourselves is a part of the watcher, also the program behind a
+    mount like sshfs: whenever the watcher starts anew it would end, and the NAS would be gone."""
+    unit = system.run(["systemd-escape", "--path", "--suffix=mount", where]).stdout.strip()
+    result = system.run(["systemctl", "start", unit], timeout=100)
+    if result.rc == NOT_FOUND:  # the line came into /etc/fstab later
+        system.run(["systemctl", "daemon-reload"])
+        result = system.run(["systemctl", "start", unit], timeout=100)
+    return result if result.rc != NOT_FOUND else system.run(["mount", where], timeout=60)
 
 
 def _in_fstab(system: nas.System, member: Member) -> bool:

@@ -24,7 +24,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import unquote
 
 from arrcli.ui import UserError
@@ -406,8 +406,11 @@ class System:
         group: Optional[int] = None,
     ) -> Result:
         """Run a command; never raises. ``user`` and ``group`` (numbers) run it as someone else
-        (needs root)."""
-        extra = {"user": user, "group": group, "extra_groups": []} if user is not None else {}
+        (needs root). That one does not get our environment: there may be passwords in it."""
+        extra: Dict[str, Any] = {}
+        if user is not None:
+            extra = {"user": user, "group": group, "extra_groups": []}
+            env = env or {"PATH": os.environ.get("PATH", "")}
         try:
             done = subprocess.run(
                 list(args), capture_output=True, text=True, check=False, timeout=timeout,
