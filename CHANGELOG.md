@@ -6,6 +6,14 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Neu
 
+- **Jellyfin, Audiobookshelf und Seerr richten sich selbst ein**: `arr connect` (und damit jede neue
+  Installation) legt in Jellyfin und Audiobookshelf den Admin „admin“ mit einem zufälligen Passwort an
+  (`arr credentials` zeigt es), dazu die Bibliotheken für Filme, Serien, 4K, Hörbücher und E-Books, und
+  einen API-Schlüssel für die anderen Dienste. Seerr bekommt das Konto und die Bibliotheken von
+  Jellyfin. Mit einer Domain gehen die Namen der drei im selben Lauf auf. Wer einen Dienst schon
+  eingerichtet hat, behält Konto und Bibliotheken; `arr connect --dry-run` zeigt vorher, was geschähe.
+- Mit AudioARR gibt es im Medienordner einen Ordner `ebooks`; `arr connect` trägt ihn in AudioARR ein.
+  Eingeschaltet werden E-Books damit nicht.
 - **Auf einen neuen Server umziehen**: `sudo arr backup ORDNER --move` packt alles ein, `sudo arr restore
   DATEI` stellt es auf dem neuen Server wieder her, mit Einstellungen, Zugängen, API-Keys und laufenden
   Torrents. Ist dort noch kein `arr`: `get.sh … --restore DATEI` holt Docker, `arr` und die Sicherung in
@@ -25,6 +33,7 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ### Geändert
 
+- `arr install` nennt am Ende nur noch, was wirklich von Hand bleibt.
 - `arr backup` fragt nach dem Ordner, wenn keiner angegeben ist, und sagt, was deine eigenen Dienste
   außerhalb von `arr` ablegen und deshalb nicht in der Sicherung ist.
 

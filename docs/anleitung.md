@@ -130,9 +130,10 @@ Was dabei passiert:
    `PUID:PGID` steht (`/opt/arr/config` selbst bleibt bei root). Ordner, die es schon gibt, fasst es
    nicht an.
 3. Es lässt Docker Compose die erzeugte Datei prüfen und lädt die Images.
-4. Es startet alles und wartet, bis die Container laufen. Sind AudioARR oder Filmarr dabei,
-   **trägt es die API-Keys ein**: zuerst Admin-Zugang und API-Key für die beiden Apps (siehe
-   [verbinden.md](verbinden.md)), dann die Schlüssel von Radarr, Sonarr, Prowlarr … dort hinein.
+4. Es startet alles, wartet, bis die Dienste antworten, und richtet sie ein: Anmeldungen für die
+   Verwaltungswerkzeuge, **Konto und Bibliotheken in Jellyfin und Audiobookshelf**, Seerr mit dem
+   Konto von Jellyfin. Dann verbindet es die Dienste miteinander; sind AudioARR oder Filmarr dabei,
+   bekommen auch sie einen Admin-Zugang und alle API-Keys (siehe [verbinden.md](verbinden.md)).
 5. Am Ende stehen alle Adressen im Terminal, und was danach von Hand bleibt.
 
 Nur Dateien schreiben und noch nicht starten: `--no-start`. Nicht verbinden: `--no-connect`.
@@ -148,8 +149,8 @@ Alles liegt im Ordner von `arr` (Vorschlag `/opt/arr`, ändern mit `--home` oder
 | `.arr-secrets.json` | Admin-Passwörter und API-Keys, die `arr` selbst angelegt hat (`0600`) | nein, `arr credentials` zeigt sie |
 | `config/<dienst>/` | die Einstellungen der Dienste | über deren Weboberfläche |
 
-Die Medien liegen im Medienordner: `movies/`, `tv/`, `books/` und `downloads/torrents/`,
-`downloads/usenet/…`. In jedem Container ist er als `/data` eingehängt, in Radarr zum Beispiel
+Die Medien liegen im Medienordner: `movies/`, `tv/`, `books/`, mit AudioARR `ebooks/`, und
+`downloads/torrents/`, `downloads/usenet/…`. In jedem Container ist er als `/data` eingehängt, in Radarr zum Beispiel
 heißt der Stammordner also `/data/movies`.
 
 ### Die Medien liegen auf einem NAS
@@ -345,10 +346,10 @@ ausgeschaltet, bis du es dazunimmst. `arr connect` trägt dann ein, was sich ein
 [verbinden.md](verbinden.md)): den Stammordner `/data/movies-4k` (in Sonarr 4K `/data/tv-4k`), die
 Download-Clients mit einer eigenen Kategorie (`radarr4k`, `sonarr4k`, damit die Downloads der
 beiden nicht durcheinandergeraten), die Anwendung in Prowlarr und den Server in Seerr, dort als
-**4K-Server** mit einem Qualitätsprofil, dessen Name nach 4K aussieht. Von Hand bleibt:
+**4K-Server** mit einem Qualitätsprofil, dessen Name nach 4K aussieht. In Jellyfin legt es die
+Bibliotheken „Filme 4K“ und „Serien 4K“ an, wenn es dort auch das Konto angelegt hat. Von Hand bleibt:
 
-- In Radarr 4K und Sonarr 4K das **Qualitätsprofil** für 4K einstellen, und in Jellyfin den
-  Ordner als eigene Bibliothek anlegen.
+- In Radarr 4K und Sonarr 4K das **Qualitätsprofil** für 4K einstellen.
 - Prüfen, was `arr` in Seerr eingetragen hat (Profil und Ordner), bevor die ersten 4K-Anfragen
   kommen.
 
@@ -782,19 +783,20 @@ Kommt später ein Dienst für Leute dazu (`arr add requests`), wird er mit angeb
 
 ### Erst einrichten, dann öffnen
 
-**Jellyfin, Audiobookshelf und Seerr** machen den zum Admin, der sie zuerst öffnet. Zu Hause bist das
-du, unter einem öffentlichen Namen kann es jeder sein. Deshalb:
-
-1. Richte sie im eigenen Netz ein, unter der Adresse des Servers (`arr urls`, zum Beispiel
-   `http://192.168.1.10:8096`). Bei einem gemieteten Server geht das über einen SSH-Tunnel:
-   `ssh -L 8096:127.0.0.1:8096 du@server`, dann `http://localhost:8096`.
-2. Danach `arr connect`.
+**Jellyfin, Audiobookshelf und Seerr** machen den zum Admin, der sie zuerst öffnet. Unter einem
+öffentlichen Namen könnte das jeder sein. Deshalb kommt `arr connect` allen zuvor und legt den Admin
+an, bei einer neuen Installation von selbst (siehe
+[Die Konten](#die-konten-in-jellyfin-audiobookshelf-und-seerr)).
 
 **Caddy von `arr`** hält ihre Namen bis dahin geschlossen: Wer sie aufruft, sieht nur „noch nicht
-eingerichtet“. `arr connect` fragt die Dienste und öffnet die Namen von denen, die es sind. In
-**deinen eigenen Proxy** und in **Pangolin** trägst du sie erst danach ein; `arr proxy` nennt die,
-die noch nicht eingerichtet sind. AudioARR und Filmarr brauchen das nicht, sie verlangen bei der
-Einrichtung einen Code aus ihrem Log.
+eingerichtet“. `arr connect` öffnet sie im selben Lauf. In **deinen eigenen Proxy** und in
+**Pangolin** trägst du sie erst danach ein; `arr proxy` nennt die, die noch nicht eingerichtet sind.
+AudioARR und Filmarr brauchen das nicht, sie verlangen bei der Einrichtung einen Code aus ihrem Log.
+
+Willst du einen der drei lieber selbst einrichten, installiere mit `--no-connect` und öffne ihn im
+eigenen Netz unter der Adresse des Servers (`arr urls`, zum Beispiel `http://192.168.1.10:8096`). Bei
+einem gemieteten Server geht das über einen SSH-Tunnel: `ssh -L 8096:127.0.0.1:8096 du@server`, dann
+`http://localhost:8096`. Danach `arr connect`: es lässt dein Konto, wie es ist.
 
 ### Caddy von arr
 
@@ -973,10 +975,40 @@ Nicht probiert ist die Verbindung selbst, mit einem echten Pangolin ([Entwicklun
 
 ## 7. Nach der Installation: was von Hand bleibt
 
-`arr` richtet die Dienste ein und **verbindet sie**: `arr connect` trägt Download-Clients,
-Prowlarr, Bazarr, Seerr und FlareSolverr in Radarr, Sonarr und einander ein und, wenn sie dabei
-sind, alle in AudioARR und Filmarr (siehe [verbinden.md](verbinden.md)). Was in den Diensten selbst
-zu entscheiden ist (Benutzer, Indexer, Bibliotheken, Qualitätsprofile), macht es nicht für dich.
+`arr` richtet die Dienste ein und **verbindet sie**: `arr connect` legt die ersten Konten und die
+Bibliotheken an, trägt Download-Clients, Prowlarr, Bazarr, Seerr und FlareSolverr in Radarr, Sonarr
+und einander ein und, wenn sie dabei sind, alle in AudioARR und Filmarr (siehe
+[verbinden.md](verbinden.md)). Von Hand bleiben die Indexer, die Qualitätsprofile und die Benutzer für
+andere Leute.
+
+### Die Konten in Jellyfin, Audiobookshelf und Seerr
+
+Diese drei fragen beim ersten Öffnen nach einem Admin. `arr connect` nimmt dir das ab; bei der
+Installation passiert es von selbst:
+
+| Dienst | Konto | Bibliotheken |
+|---|---|---|
+| Jellyfin | „admin“ | „Filme“ (`/data/movies`), „Serien“ (`/data/tv`), mit den 4K-Paketen „Filme 4K“ und „Serien 4K“. Titel und Beschreibungen auf Deutsch, von TheMovieDb |
+| Audiobookshelf | „admin“ | „Hörbücher“ (`/data/books`), mit AudioARR auch „E-Books“ (`/data/ebooks`). Angaben zu den Büchern von Audible Deutschland |
+| Seerr | der „admin“ aus Jellyfin, mit demselben Passwort (bei der Anmeldung Jellyfin wählen) | alle aus Jellyfin |
+
+- **Die Passwörter** sind zufällig, jedes ein eigenes: `arr credentials` zeigt sie. Am Fernseher musst
+  du das von Jellyfin nicht tippen: dort „Quick Connect“ wählen und den Code im Browser eingeben (in
+  Jellyfin oben rechts im Benutzermenü).
+- **Ändern** kannst du Namen und Passwort jederzeit. `arr` und die anderen Dienste arbeiten mit
+  API-Schlüsseln (in Jellyfin und Audiobookshelf heißt er „arr“, den bitte nicht löschen); nur zeigt
+  `arr credentials` dann noch das alte Passwort.
+- **Für die Familie** legst du in Jellyfin (Dashboard → Benutzer) und Audiobookshelf (Einstellungen →
+  Benutzer) eigene Konten an. Wer eins in Jellyfin hat, kann sich damit auch in Seerr anmelden.
+- **Was du selbst eingerichtet hast, bleibt.** Hat der Dienst schon einen Admin, legt `arr` dort
+  keinen an und lässt deine Bibliotheken in Ruhe. Nur wenn noch gar keine da ist und `arr` einen
+  API-Schlüssel hat, legt es seine an.
+- **Eine Bibliothek, die du löschst**, kommt nicht von selbst wieder. Neu anlegen:
+  `arr connect jellyfin --force`. Nimmst du später ein Paket dazu (`arr add movies4k`), legt der
+  nächste `arr connect` die fehlende Bibliothek an und zeigt sie auch Seerr.
+- **E-Books** liest man in Audiobookshelf im Browser oder in der App. Ob sich Leute welche wünschen
+  dürfen, schaltest du in AudioARR ein (Einstellungen → Wunsch-Portal); den Ordner trägt `arr` dort
+  ein, sobald Audiobookshelf eine Bibliothek dafür hat.
 
 ### Die Anmeldungen der Verwaltungswerkzeuge
 
@@ -998,11 +1030,10 @@ Installation passiert das von selbst, `arr credentials` zeigt die Passwörter.
 In dieser Reihenfolge geht es am glattesten (die Schritte zu AudioARR und Filmarr sind nur für die,
 die sie installiert haben):
 
-1. **Audiobookshelf** (`:13378`): beim ersten Öffnen das Root-Konto anlegen, eine Bibliothek vom Typ
-   „Hörbücher“ mit dem Ordner `/data/books` erstellen, dann einen API-Schlüssel des Admin-Kontos holen
-   (Einstellungen → API-Schlüssel, in älteren Versionen das Token beim Benutzer). Danach:
-   `arr connect --abs-token`; es fragt nach dem Schlüssel (ein Skript übergibt ihn als
-   `ARR_ABS_TOKEN`) und trägt Adresse, Schlüssel und die Bibliothek in AudioARR ein.
+1. **Jellyfin** (`:8096`), **Audiobookshelf** (`:13378`), **Seerr** (`:5055`): fertig eingerichtet,
+   anmelden mit den Zugängen aus `arr credentials`. In Seerr prüfen, ob dir das Qualitätsprofil gefällt,
+   das `arr` für Anfragen eingetragen hat (Einstellungen → Dienste). Hast du einen davon
+   [selbst eingerichtet](#wenn-du-einen-dienst-selbst-eingerichtet-hast), fehlt noch ein Schritt.
 2. **Prowlarr** (`:9696`): **Indexer eintragen.** Das ist deine Sache. Radarr und Sonarr trägt
    `arr connect` als Apps ein (Prowlarr gibt die Indexer dann weiter); hast du FlareSolverr, bekommt
    jeder Indexer, der hinter Cloudflare sitzt, in Prowlarr den Tag `flaresolverr`.
@@ -1016,18 +1047,10 @@ die sie installiert haben):
 4. **Radarr, Sonarr**: die Stammordner `/data/movies` und `/data/tv` (4K: `/data/movies-4k`,
    `/data/tv-4k`) trägt `arr connect` ein, wenn noch keiner da ist. Das **Qualitätsprofil** stellst
    du selbst ein, siehe auch [Radarr und Sonarr für 4K](#radarr-und-sonarr-für-4k).
-5. **Jellyfin** (`:8096`): Einrichtungsassistent, Bibliotheken auf `/data/movies` und `/data/tv`.
-   Für Filmarr unter Dashboard → API-Schlüssel einen Schlüssel „Filmarr“ anlegen; `arr connect`
-   liest ihn aus Jellyfins Datenbank.
-6. **Seerr** (`:5055`): mit Jellyfin verbinden (Adresse `http://jellyfin:8096`); das ist der eine
-   Schritt, den `arr` nicht kann. Vorher lässt Seerr niemanden an seine Einstellungen; ein weiterer
-   `arr connect` trägt dann Radarr und Sonarr ein (4K als 4K-Server). Mit einer Domain öffnet er
-   auch die Namen von Jellyfin, Audiobookshelf und Seerr, sobald sie eingerichtet sind
-   ([Erst einrichten, dann öffnen](#erst-einrichten-dann-öffnen)).
-7. **qui, Homarr**: beim ersten Öffnen ein Konto anlegen und qBittorrent beziehungsweise die
+5. **qui, Homarr**: beim ersten Öffnen ein Konto anlegen und qBittorrent beziehungsweise die
    Dienste eintragen. Die Adressen dafür zeigt `arr connect --list` (und in der Oberfläche `c`),
    zum Beispiel `qbittorrent:8081` oder, im VPN, `gluetun:8081`.
-8. **Anmeldung** in AudioARR und Filmarr (zum Beispiel Keycloak) stellst du in deren Einstellungen
+6. **Anmeldung** in AudioARR und Filmarr (zum Beispiel Keycloak) stellst du in deren Einstellungen
    ein. Das ist nicht Sache von `arr`.
 
 Immer wenn ein Dienst einen neuen Schlüssel bekommen hat oder neu dazugekommen ist, `arr connect`
@@ -1036,6 +1059,20 @@ und ändert nichts, was schon eingetragen ist.
 
 Die neuen Funktionen von AudioARR und Filmarr (Gesamtübersicht, KI, Qualitätsregeln …) sind dort
 ab Werk aus. `arr` schaltet keine davon ein.
+
+### Wenn du einen Dienst selbst eingerichtet hast
+
+`arr` kennt dann das Passwort nicht und braucht von dir einen Schlüssel oder einen Klick:
+
+- **Jellyfin**: unter Dashboard → API-Schlüssel einen Schlüssel „Filmarr“ anlegen, danach
+  `arr connect`; es liest ihn aus Jellyfins Datenbank. Bibliotheken gehören auf `/data/movies` und
+  `/data/tv`.
+- **Seerr**: im Browser mit Jellyfin verbinden (Adresse `http://jellyfin:8096`; im VPN die, die
+  `arr connect --list` nennt), danach `arr connect seerr` für Radarr und Sonarr.
+- **Audiobookshelf** mit AudioARR: eine Bibliothek vom Typ „Hörbücher“ auf `/data/books`, dann unter
+  Einstellungen → API-Schlüssel einen des Admin-Kontos holen (in älteren Versionen das Token beim
+  Benutzer) und `arr connect --abs-token`; es fragt danach (ein Skript übergibt ihn als
+  `ARR_ABS_TOKEN`).
 
 ## 8. Eigene Dienste
 
@@ -1249,10 +1286,13 @@ YAMS und sichert vorher beides.
 | Verbindung eingetragen, aber der Test meldet „Hostname verification failed“ (SABnzbd) | SABnzbd kennt den Namen `sabnzbd` nicht. `arr connect` trägt ihn in `host_whitelist` ein; sonst von Hand: SABnzbd → Config → Special → `host_whitelist`. |
 | qBittorrent: „kein vorläufiges Passwort im Log“ | qBittorrent ist schon eingerichtet. Mit deinem Zugang: `arr connect --qbittorrent-user NAME --qbittorrent-password`, nach dem Passwort fragt es. |
 | Ein Dienst fehlt bei `arr connect` mit „kein ApiKey“ | der Dienst hat seine Datei noch nicht geschrieben (erster Start nicht fertig). Warten, dann `arr connect`. |
-| „Seerr: noch nicht eingerichtet“ | Seerr nimmt Einträge erst an, wenn es mit Jellyfin verbunden ist: `http://<Server-IP>:5055` öffnen, einrichten, dann `arr connect seerr`. |
-| Unter dem Namen steht „Dieser Dienst ist noch nicht eingerichtet“ | Jellyfin, Audiobookshelf oder Seerr hat noch keinen Admin, oder `arr` weiß es noch nicht: im eigenen Netz einrichten, dann `arr connect`. Siehe [Erst einrichten, dann öffnen](#erst-einrichten-dann-öffnen). |
+| „Seerr: noch nicht eingerichtet“ | Seerr nimmt Einträge erst an, wenn es mit Jellyfin verbunden ist. Hat `arr` das Konto in Jellyfin angelegt, macht es das selbst: `arr connect seerr`. Sonst `http://<Server-IP>:5055` öffnen, einrichten, dann `arr connect seerr`. |
+| Jellyfin „antwortet noch nicht“ | es startet noch (`arr status`); beim ersten Mal kann das auf einem kleinen Server dauern. Danach `arr connect`. |
+| „jemand anders richtet den Dienst gerade ein“ | in Jellyfin hat schon jemand einen Benutzer angelegt und den Assistenten nicht beendet. Dort zu Ende führen, dann `arr connect jellyfin`. Warst das nicht du: der Dienst war für andere erreichbar, bevor er eingerichtet war. Dann `arr stop jellyfin`, `config/jellyfin` leeren, `arr start`, `arr connect`. |
+| „Jellyfin nimmt das Passwort, das arr dort gesetzt hat, nicht mehr“ | du hast es geändert, bevor Seerr eingerichtet war. Seerr einmal von Hand mit Jellyfin verbinden (die Adresse steht in der Meldung), dann `arr connect seerr`. |
+| Unter dem Namen steht „Dieser Dienst ist noch nicht eingerichtet“ | Jellyfin, Audiobookshelf oder Seerr hat noch keinen Admin, oder `arr` weiß es noch nicht: `arr connect` macht beides. Siehe [Erst einrichten, dann öffnen](#erst-einrichten-dann-öffnen). |
 | `arr connect` soll nur zeigen, was es täte | `--dry-run`. Schon Eingetragenes überschreibt nur `--force`, und das nur in AudioARR und Filmarr; was es in den anderen Diensten dazu einträgt, steht in [verbinden.md](verbinden.md#sicherheit-und-wiederholbarkeit). |
-| `arr connect` meldet eine Verbindung als „offen“ (`!`) | der eine Dienst läuft noch nicht oder hat noch keinen API-Key (nie gestartet, Seerr nicht eingerichtet). `arr connect --list` sagt bei jeder, warum; wenn der Dienst soweit ist, `arr connect` noch einmal. |
+| `arr connect` meldet eine Verbindung als „offen“ (`!`) | der eine Dienst läuft noch nicht oder hat noch keinen API-Key (nie gestartet, startet gerade). `arr connect --list` sagt bei jeder, warum; wenn der Dienst soweit ist, `arr connect` noch einmal. |
 | `arr connect` meldet Prowlarr → Radarr als Fehler, obwohl Prowlarr im VPN läuft | Prowlarr bekommt für einen Dienst außerhalb des VPN die Adresse des Servers im Docker-Netz (`172.29.60.1:7878`). Sperrt sie eine Firewall auf dem Server (zum Beispiel `ufw`), nimm den Namen: `arr connect radarr --in prowlarr --url radarr=http://radarr:7878`. Das braucht gluetun ab 3.41 (`arr update`). |
 | Ich will wissen, welche Adresse ich von Hand eintragen muss | `arr connect --list` (in der Oberfläche `c`): für jeden Dienst `Name:Port`, im VPN `gluetun:Port`. |
 | compose.yaml sieht falsch aus | sie wird bei jedem Lauf neu geschrieben, Änderungen darin gehen verloren. Werte gehören in `.env`, eigene Container in `compose.custom.yaml`, danach `arr config regenerate`. |

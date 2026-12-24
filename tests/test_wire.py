@@ -7,8 +7,9 @@ import pytest
 
 from arrcli.connect import wire
 from arrcli.connect.keys import Found
+from arrcli.http import Http
 
-from fakes import FakeApp
+from fakes import FakeApp, RouteServer
 
 KEYS = {"radarr": "radarr-secret-1", "sonarr": "sonarr-secret-2", "prowlarr": "prowlarr-secret-3"}
 
@@ -332,6 +333,14 @@ def test_audiobookshelf_without_a_token_is_explained(
     options = _options(config_root, apps, installed=["audioarr", "audiobookshelf"])
     report = _run(options, Store(), apps)
     assert any("API-Schlüssel fehlt" in t for t in _levels(report, "skip"))
+
+
+def test_an_audioarr_without_ebooks_is_left_alone(config_root: Path) -> None:
+    """Before 0.16 it has no such settings: nothing to say, and no failure."""
+    options, report = wire.Options(config_root, ["audioarr"], logins=True), wire.Report()
+    with RouteServer({}) as old:
+        wire._ebook_folder(Http(old.url), options, report)
+    assert report.lines == []
 
 
 # --- addresses ---------------------------------------------------------------------------------

@@ -24,6 +24,7 @@ FILMARR_KINDS = ["seerr", "radarr", "sonarr", "jellyfin", "bazarr", "prowlarr", 
 """Connections of Filmarr that need only an address and an API key. qBittorrent follows
 separately: it needs a login."""
 AUDIOARR_KEYED = ["prowlarr", "sabnzbd"]
+EBOOK_FOLDER = "/data/ebooks"
 
 
 @dataclass
@@ -65,8 +66,15 @@ class Options:
     """Only links that enter something *into* these services (with ``names``: only those
     names, entered into these)."""
     logins: bool = False
-    """Set a login where a service lets everybody in (``logins.py``). Only for an installation by
-    arr: in a system that somebody else set up it is not arr's business."""
+    """Set a login where a service lets everybody in (``logins.py``) and go through the first setup
+    of those that want one (``setup.py``). Only for an installation by arr: in a system that
+    somebody else set up it is not arr's business."""
+    planned: List[str] = field(default_factory=list)
+    """Services whose first setup this dry run left out: they have no API key yet, but will."""
+    ebook_library: bool = False
+    """Audiobookshelf shows ``EBOOK_FOLDER``, as this run saw or made it."""
+    browser: Dict[str, str] = field(default_factory=dict)
+    """Where a browser finds a service, if it has a public name; else the port on the server."""
 
     def wants(self, source: str, target: str) -> bool:
         """Is the link "``source`` is entered into ``target``" chosen? ``source`` is empty for
@@ -210,6 +218,20 @@ def ensure_access(
     )
 
 
+def _no_key(report: Report, app: str, name: str, reason: str, options: Options) -> None:
+    """The line for a service whose key is missing: it comes with the first setup that this dry
+    run only announces, or something is in the way."""
+    label = f"{SERVICES[app].title} ← {SERVICES[name].title}"
+    link = (name, app, "Verbindung")
+    if name in options.planned:
+        report.add("skip", f"{label}: {AFTER_SETUP}", link, "todo")
+    else:
+        report.add("skip", f"{label}: {reason}", link, "blocked")
+
+
+AFTER_SETUP = "kommt nach der Ersteinrichtung (Trockenlauf)."
+
+
 # --- Filmarr -------------------------------------------------------------------------------
 
 
@@ -224,10 +246,7 @@ def wire_filmarr(http: Http, found: Dict[str, Found], options: Options, report: 
         if item is None or kind not in options.installed or not options.wants(kind, "filmarr"):
             continue
         if not item.ok:
-            report.add(
-                "skip", f"Filmarr ← {SERVICES[kind].title}: {item.problem}.",
-                (kind, "filmarr", "Verbindung"), "blocked",
-            )  # fmt: skip
+            _no_key(report, "filmarr", kind, f"{item.problem}.", options)
             continue
         plan.append(
             {"kind": kind, "base_url": service_url(kind, item, options), "api_key": item.api_key}
@@ -339,15 +358,16 @@ def wire_audioarr(http: Http, found: Dict[str, Found], options: Options, report:
                 "token_set", options, report,
             )  # fmt: skip
             _choose_library(http, options, report)
+            if options.ebook_library:
+                _ebook_folder(http, options, report)
         else:
-            report.add(
-                "skip",
-                "AudioARR ← Audiobookshelf: API-Schlüssel fehlt. In Audiobookshelf unter "
-                "Einstellungen → API-Schlüssel einen holen (ältere Versionen: das Token beim "
-                "Benutzer), dann `arr connect --abs-token`.",
-                ("audiobookshelf", "audioarr", "Verbindung"),
-                "blocked",
-            )
+            _no_key(
+                report, "audioarr", "audiobookshelf",
+                "API-Schlüssel fehlt. In Audiobookshelf unter Einstellungen → API-Schlüssel einen "
+                "holen (ältere Versionen: das Token beim Benutzer), dann `arr connect "
+                "--abs-token`.",
+                options,
+            )  # fmt: skip
 
 
 def _apply_section(
@@ -412,6 +432,26 @@ def _choose_library(http: Http, options: Options, report: Report) -> None:
             )
     except HttpError as error:
         report.add("fail", f"AudioARR ← Audiobookshelf (Bibliothek): {error.message}")
+
+
+def _ebook_folder(http: Http, options: Options, report: Report) -> None:
+    """The folder of the library that arr makes for e-books (``setup.LIBRARIES``). Whether people
+    may ask for e-books stays off: that is the person's choice."""
+    if options.dry_run:
+        return
+    try:
+        if (http.get("/api/v1/settings/ebooks") or {}).get("folder"):
+            return
+        http.patch("/api/v1/settings/ebooks", {"folder": EBOOK_FOLDER})
+    except HttpError as error:
+        if error.status not in (404, 405):  # AudioARR before 0.16 knows no e-books
+            report.add("fail", f"AudioARR (E-Book-Ordner): {error.message}")
+        return
+    report.add(
+        "ok",
+        f"AudioARR: E-Book-Ordner {EBOOK_FOLDER} eingetragen. Erlauben musst du E-Books selbst: "
+        "Einstellungen → Wunsch-Portal.",
+    )
 
 
 # --- the two apps know each other ----------------------------------------------------------

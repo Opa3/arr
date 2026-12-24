@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
 import pytest
 
@@ -74,6 +74,22 @@ def test_other_answers_do_not_keep_a_name_closed_for_good(
 
 def test_a_service_that_is_not_there_says_nothing() -> None:
     assert real_is_set_up("seerr", "http://127.0.0.1:9") is None
+
+
+@pytest.mark.parametrize(
+    "status, answer, expected",
+    [
+        (200, {"StartupWizardCompleted": False}, True),
+        (200, {"startupWizardCompleted": False}, False),  # the server that stands in for it
+        (503, "Jellyfin is starting up", False),
+        (401, "a proxy with a login", True),
+        (200, {"Version": "99"}, True),  # a later one that says it in another way
+    ],
+)
+def test_whether_a_service_is_there(status: int, answer: Any, expected: bool) -> None:
+    with RouteServer({("GET", "/System/Info/Public"): lambda _b: (status, answer, {})}) as server:
+        assert firstrun.answers("jellyfin", server.url) is expected
+    assert firstrun.answers("jellyfin", "http://127.0.0.1:9") is False
 
 
 # --- who has to wait ---------------------------------------------------------------------------

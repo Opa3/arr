@@ -13,7 +13,7 @@ src/arrcli/
   providers.py           VPN-Anbieter und ihre Zugangsdaten: die einzige Liste dafür
   proxy.py               Domain, Namen der Dienste, Caddyfile, Vorlagen für einen eigenen Proxy
   compose.py             erzeugt compose.yaml aus der Auswahl (schreibt, flickt nie)
-  firstrun.py            ob Jellyfin, Audiobookshelf und Seerr schon einen Admin haben
+  firstrun.py            ob Jellyfin, Audiobookshelf und Seerr antworten und schon einen Admin haben
   config.py              Ordner der Installation, arr.json, .env, .arr-secrets.json
   envfile.py             .env lesen und schreiben (Anführungszeichen, Rechte 0600)
   files.py               Ordner und Dateien, die root dort anlegt, wo andere schreiben dürfen
@@ -39,6 +39,7 @@ src/arrcli/
   connect/wire.py        in die Apps eintragen, die Apps verknüpfen; Optionen, Bericht, Adressen
   connect/links.py       die Verbindungen der Dienste untereinander (Tabelle und Handler)
   connect/logins.py      eine Anmeldung einrichten, wo ein Dienst jeden hineinlässt
+  connect/setup.py       Ersteinrichtung von Jellyfin, Audiobookshelf und Seerr: Konto, Bibliotheken
   connect/servarr.py     Radarr, Sonarr, Prowlarr: Einträge anlegen über das Schema des Dienstes
   connect/overview.py    `arr connect --list` und die Ansicht der Oberfläche: Stand und Adressen
   connect/managed.py     qBittorrent-Zugang; Hostliste, Ordner und Kategorien von SABnzbd
@@ -227,8 +228,33 @@ Eine Verbindung heißt „`source` wird in `target` eingetragen“ (`Link` in `c
 4. Radarr, Sonarr und Prowlarr legt man über ihr Schema an (`Servarr.template`, `fill`): nicht
    Felder raten, sondern die des Dienstes ausfüllen.
 5. Test in `tests/test_links.py` gegen die Attrappen in `tests/fakes.py` (`FakeServarr`,
-   `FakeBazarr`, `FakeSeerr`): angelegt, zweiter Lauf ändert nichts, Trockenlauf legt nichts an,
+   `FakeBazarr`, `FakeSeerr`, für die Ersteinrichtung `FakeJellyfin`, `FakeAudiobookshelf`): angelegt, zweiter Lauf ändert nichts, Trockenlauf legt nichts an,
    Dienst nicht erreichbar ist „blocked“.
+
+## Die Ersteinrichtung von Jellyfin, Audiobookshelf und Seerr
+
+`connect/setup.py` geht den Weg, den sonst der Einrichtungsassistent im Browser geht, über dieselbe
+HTTP-Schnittstelle; was wann geschieht, steht in `connect/links.py` (`account`, `libraries`,
+`seerr_setup`). Die Regeln:
+
+- Das Passwort steht mit `pending` in `.arr-secrets.json`, **bevor** der Dienst es bekommt. Bricht der
+  Lauf ab, macht der nächste damit weiter; `arr credentials` zeigt solche Einträge nicht.
+- Nur ein Dienst, der sich als nicht eingerichtet meldet, bekommt ein Konto. Passt das gemerkte
+  Passwort nicht (401), war jemand anders da, und `arr` hält sich heraus.
+- `libraries` in `.arr-secrets.json` sind die Ordner, für die `arr` schon eine Bibliothek angelegt hat:
+  eine, die dort steht und im Dienst fehlt, hat jemand gelöscht.
+- Im Trockenlauf stehen Dienste, deren Konto erst käme, in `Options.planned`: was auf ihren API-Key
+  wartet, ist dann „offen“, nicht „geht noch nicht“.
+
+Was an den echten Diensten auffiel (Jellyfin 12.4, Audiobookshelf 3.0, Seerr 3.5):
+
+- Jellyfin: `GET /Startup/User` legt den Benutzer erst an, den `POST /Startup/User` umbenennt; das
+  Passwort nimmt es nur einmal (danach 403). Der API-Key gilt als `Authorization: MediaBrowser
+  Token="…"`, nicht als `X-Emby-Token`. Während es startet, antwortet kurz ein Ersatzserver.
+- Eine Bibliothek ohne `TypeOptions` bekäme für Staffeln und Folgen keine Quelle und bliebe ohne Titel.
+- Audiobookshelf: `POST /init` geht genau einmal, danach 500.
+- Seerr: die Adresse von Jellyfin nimmt es nur bei der ersten Anmeldung (danach 500); die Bibliotheken
+  kommen über `POST /settings/jellyfin/library/sync` und sind erst einmal ausgeschaltet.
 
 ## Was gegen echte Dienste lief
 
@@ -240,6 +266,9 @@ Im Dezember 2026 einmal von Hand durchgespielt, vor 0.4.0: die echten Images in 
   4K-Instanzen: jeder API-Key gefunden, jede Verbindung eingetragen und vom Dienst selbst geprüft
 - AudioARR 0.16.0 und Filmarr 0.7.0, aus ihrem Quelltext gebaut (AudioARR ohne ffmpeg):
   Einrichtungscode, Admin-Zugang, API-Key und „Einrichtung prüfen“ in beiden Apps
+- die Ersteinrichtung von Jellyfin, Audiobookshelf und Seerr: neu, im VPN, mit Caddy davor, nach einem
+  abgebrochenen Lauf, während Jellyfin noch startet, mit später dazugenommenem 4K und in Diensten, die
+  jemand von Hand eingerichtet hatte; Jellyfin und Audiobookshelf fanden danach neue Dateien von selbst
 - die Anmeldungen, die `arr` einrichtet: ohne Passwort kommt niemand hinein, mit dem aus
   `arr credentials` schon
 - gluetun 3.41 mit einem eigenen OpenVPN-Server daneben: einzelne Dienste und alles im Tunnel, hinein
@@ -295,5 +324,4 @@ probiert:
 - die Oberfläche bei vielen Containern und in anderen Terminals (Mac-Terminal, Windows Terminal über
   SSH, PuTTY), und die Farben dort
 
-Nicht gebaut, bewusst: der Einrichtungsassistent von Jellyfin, Audiobookshelfs Root-Konto und
-Bibliothek, Indexer in Prowlarr, Keycloak.
+Nicht gebaut, bewusst: Indexer in Prowlarr, Benutzer für andere Leute, Keycloak.
