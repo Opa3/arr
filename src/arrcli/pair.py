@@ -242,6 +242,29 @@ def _encode(value: Any) -> Any:
     return value
 
 
+FEW = 5
+_hanging: List[Tuple[float, subprocess.Popen]] = []
+"""Helpers that wait for a NAS that is gone, and since when. Nothing can end them before it is back
+(or its folder is mounted anew)."""
+
+
+def _enough_hang() -> bool:
+    """The watcher looks at the NAS every few seconds, and an outage may last for days. So the more
+    helpers hang already, the longer until the next one."""
+    _hanging[:] = [(since, process) for since, process in _hanging if process.poll() is None]
+    return len(_hanging) >= FEW and clock() - _hanging[-1][0] < 60 * len(_hanging)
+
+
+def _leave_behind(process: subprocess.Popen) -> None:
+    with contextlib.suppress(OSError):
+        os.killpg(process.pid, signal.SIGKILL)
+    for pipe in (process.stdin, process.stdout, process.stderr):
+        with contextlib.suppress(OSError):
+            if pipe:
+                pipe.close()
+    _hanging.append((clock(), process))
+
+
 def helper(
     args: List[str],
     source: Any,
@@ -251,6 +274,8 @@ def helper(
 ) -> Tuple[Optional[int], bytes, str]:
     """Run ``pairbox.py`` as this user. The code is ``None`` if it took too long: whoever waits for
     a NAS that is gone cannot always be killed, so it is left behind."""
+    if _enough_hang():
+        return None, b"", ""
     program = Path(pairbox.__file__).read_text(encoding="utf-8")
     extra: Dict[str, Any] = {}
     if owner is not None:
@@ -265,8 +290,7 @@ def helper(
             source if isinstance(source, bytes) else None, timeout=timeout
         )
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(process.pid, signal.SIGKILL)
+        _leave_behind(process)
         return None, b"", ""
     return process.returncode, out or b"", (error or b"").decode("utf-8", "replace")
 

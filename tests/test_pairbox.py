@@ -6,11 +6,12 @@ from __future__ import annotations
 import errno
 import io
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from arrcli import pairbox
+from arrcli import pair, pairbox
 from arrcli.pair import LEASE, WISH, Box, BoxError, NoBox
 
 
@@ -86,6 +87,44 @@ def test_what_the_person_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr("arrcli.pair.helper", lambda *_: (pairbox.FULL, b"", "[Errno 28] No space"))
     with pytest.raises(BoxError, match="kein Platz mehr"):
         box.put("pack-000001-0", io.BytesIO(b"x"), 1)
+
+
+def test_a_nas_that_is_gone_for_a_day(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each look at it may leave a process behind that nothing can end."""
+    now, started = [1000.0], []
+
+    class Stuck:
+        pid, gone, stdin, stdout, stderr = 0, False, None, None, None
+
+        def __init__(self, *_args: object, **_how: object) -> None:
+            started.append(self)
+
+        def communicate(self, _data: bytes, timeout: float) -> None:
+            now[0] += timeout
+            raise subprocess.TimeoutExpired("pairbox", timeout)
+
+        def poll(self) -> object:
+            return 0 if self.gone else None
+
+    monkeypatch.setattr(pair, "_hanging", [])
+    monkeypatch.setattr(pair, "clock", lambda: now[0])
+    monkeypatch.setattr(pair.os, "killpg", lambda *_: None)
+    monkeypatch.setattr(pair.subprocess, "Popen", Stuck)
+    box = Box(tmp_path)
+
+    def look() -> None:
+        with pytest.raises(BoxError, match="antwortet nicht"):
+            box.exchange(list=True)
+        now[0] += 5
+
+    while now[0] < 24 * 3600:
+        look()
+    assert 20 < len(started) < 80
+    for one in started:
+        one.gone = True
+    before = len(started)
+    look()  # the NAS is back, and nobody waits
+    assert len(started) == before + 1
 
 
 def test_only_names_never_paths(folder: Path) -> None:
