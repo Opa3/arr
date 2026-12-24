@@ -4,6 +4,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+## [0.6.0] - 2026-12-24
+
+Zwei Server, einer springt ein. Neue Installationen starten mit AudioARR 0.18.0 und Filmarr 0.8.1.
+
 ### Neu
 
 - **Zwei Server, einer springt ein**: mit `arr pair` haben zwei Server dieselben Dienste und
