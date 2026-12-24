@@ -576,7 +576,25 @@ def test_no_copy_at_all(both: Lab) -> None:
         both.two.job("bring")
 
 
+def test_a_command_waits_for_the_copy(both: Lab) -> None:
+    home, held, late = Home(both.one.path), threading.Event(), threading.Event()
+
+    def copy() -> None:
+        with safeupdate.undisturbed(home):
+            held.set()
+            late.wait(20)
+
+    thread = threading.Thread(target=copy)
+    thread.start()
+    assert held.wait(20)
+    threading.Timer(0.3, late.set).start()
+    with safeupdate.undisturbed(home):
+        assert late.is_set()
+    thread.join(20)
+
+
 def test_no_copy_in_the_middle_of_an_update(both: Lab) -> None:
+    both.patch.setattr(safeupdate, "PAIR_COPY", 0.1)
     one = both.one.here()
     copy = threading.Thread(target=one.job, args=("copy",))
     before = one.local.load("copy.json")["name"]
