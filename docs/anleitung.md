@@ -1219,7 +1219,7 @@ neue Images und startet neu. `arr pull` lädt nur vor, ohne etwas zu ändern.
 ### AudioARR und Filmarr aktualisieren
 
 Die beiden haben feste Versionen in `.env`, damit ein Update nicht überrascht. Was neu ist, steht in
-ihrem Änderungsprotokoll. So kommt eine App auf die neueste Version, oder mit `--audioarr 0.16.0` auf
+ihrem Änderungsprotokoll. So kommt eine App auf die neueste Version, oder mit `--audioarr 0.17.0` auf
 eine bestimmte neuere:
 
 ```bash
@@ -1240,7 +1240,7 @@ Alle anderen Dienste laufen weiter. Die letzten drei Kopien bleiben liegen. Fäl
 aus, bringt `sudo arr updater run` die App wieder in Ordnung; ist der Knopf eingeschaltet, geschieht
 das nach dem Neustart von selbst.
 
-`arr update --audioarr 0.16.0 --filmarr 0.7.0` (ohne den Namen einer App) stellt die Versionen und lädt
+`arr update --audioarr 0.17.0 --filmarr 0.8.0` (ohne den Namen einer App) stellt die Versionen und lädt
 zugleich alle anderen Dienste neu. Diesen Rückweg hat es nicht, deshalb vorher `arr backup`.
 
 ### Per Knopf aus der App

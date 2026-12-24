@@ -1996,7 +1996,7 @@ def test_a_refused_image_says_what_helps(
 ) -> None:  # fmt: skip
     assert start_install(home, tmp_path) == 1
     err = capsys.readouterr().err
-    assert refused == ["ghcr.io/opa3/audioarr:0.16.0"]
+    assert refused == ["ghcr.io/opa3/audioarr:0.17.0"]
     assert "docker logout ghcr.io" in err and "docker login ghcr.io" in err
     assert not any(c[0] in ("pull", "up") for c in calls.compose)
 
