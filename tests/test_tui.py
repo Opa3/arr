@@ -230,7 +230,7 @@ def test_keys_move_the_selection_and_it_stays_on_the_same_service_when_sorted(
 
 def test_q_ends_and_other_keys_do_not(installed: Context) -> None:
     app, _ = make(installed)
-    assert app.handle("RESIZE") and app.handle("z") and app.handle("")
+    assert app.handle("RESIZE") and app.handle("y") and app.handle("")
     assert not app.handle("q")
 
 
@@ -263,14 +263,14 @@ def test_at_the_smallest_size_every_row_still_shows_its_numbers(installed: Conte
 
 
 def test_many_services_scroll_with_the_selection(installed: Context) -> None:
-    app, screen = make(installed, height=12)  # room for five rows of eight
+    app, screen = make(installed, height=13)  # room for five rows of eight
     app.draw()
     assert "▼ 3 weitere" in screen.text() and "qBittorrent" not in screen.text()
     app.handle("END")
     app.draw()
     assert "qBittorrent" in screen.text() and "weitere" not in screen.text()
     assert (
-        screen.style_of(next(y for y in range(12) if "qBittorrent" in screen.line(y)), 5) == "sel"
+        screen.style_of(next(y for y in range(13) if "qBittorrent" in screen.line(y)), 5) == "sel"
     )
 
 
@@ -1254,6 +1254,39 @@ def test_b_packs_and_brings_back(installed: Context, monkeypatch: pytest.MonkeyP
         "restore None dry=False home=None nas=None",
     ]
     assert screen.outside_runs == 3
+
+
+# --- two servers (key z) --------------------------------------------------------------------------
+
+
+def test_z_for_two_servers(installed: Context, monkeypatch: pytest.MonkeyPatch) -> None:
+    actions: List[str] = []
+    monkeypatch.setattr(tui.paircli, "cmd_pair", lambda ctx, a: actions.append(a.action))
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    app, screen = make(installed, ["ENTER", "ESC", "2", "2", "ESC"])
+    app.handle("z")  # one server so far
+    assert actions == ["setup"] and "übernimmt der andere" in screen.text()
+
+    status: Dict[str, Any] = {
+        "name": "nas1", "role": "active", "phase": "running", "trouble": "", "holder": "",
+        "copy": {}, "peer": {"name": "nas2", "age": 4, "fresh": True},
+    }  # fmt: skip
+    monkeypatch.setattr(tui.pair, "load_status", lambda: status)
+    (installed.home.path / tui.gate.FOLDER).mkdir()
+    app.draw()
+    assert "z Zwei Server" in screen.text()
+    assert screen.line(1) == " Zwei Server: hier aktiv, nas2 bereit, noch keine Kopie"
+    app.handle("z")
+    assert "Die Dienste dem anderen Server geben" in screen.text()
+    app.handle("z")
+    status.update(role="standby", holder="nas2")
+    app.handle("z")
+    assert "Die Dienste hierher holen" in screen.text()
+    assert actions == ["setup", "switch", "switch"] and screen.outside_runs == 3
+    status.clear()
+    app.draw()
+    assert "der Wächter läuft nicht" in screen.line(1) and screen.styles[1][5] == "bad"
+    app.handle("z")
 
 
 # --- the NAS (key n) ----------------------------------------------------------------------------

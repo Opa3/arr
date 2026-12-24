@@ -27,6 +27,8 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MISSING = 3
 """Exit code: the folder is not there. Nobody makes it but ``make``: an empty media folder means
 that the NAS is not mounted."""
+FULL = 4
+"""Exit code: no room, or this user has used up what they may have."""
 
 
 def main(args):
@@ -110,21 +112,29 @@ def write_all(files):
         try:
             replace(checked(name), data)
         except OSError as error:
-            if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+            if not no_room(error) or not os.path.exists(name):
                 raise
             overwrite(name, data)
 
 
+def no_room(error):
+    return isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
 def create(name, data):
-    """False if there is one already. The NAS decides who was first, and only one can be."""
+    """False if there is one already. The NAS decides who was first, and only one can be. What
+    counts is that the file is there: on a full NAS nothing may fit into it."""
     try:
         handle = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         return False
-    with os.fdopen(handle, "wb") as out:
-        out.write(data)
-        out.flush()
-        os.fsync(out.fileno())
+    try:
+        with os.fdopen(handle, "wb", 0) as out:
+            out.write(data)
+            os.fsync(out.fileno())
+    except OSError as error:
+        if not no_room(error):
+            raise
     return True
 
 
@@ -192,4 +202,4 @@ if __name__ == "__main__":
         sys.exit(main(sys.argv[1:]))
     except (OSError, ValueError) as error:
         sys.stderr.write(f"{error}\n")
-        sys.exit(1)
+        sys.exit(FULL if no_room(error) else 1)

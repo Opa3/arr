@@ -49,6 +49,7 @@ from arrcli.pairjobs import Job, when
 from arrcli.pairwatch import (
     ACTIVE,
     BRINGING,
+    FRESH,
     HANDING,
     LEAD_FILE,
     OFF,
@@ -265,7 +266,7 @@ def _first_lease(member: Member, box: pair.Box) -> None:
 
 def _show_code(c: Console, member: Member, state: State) -> None:
     c.head("Weiter auf dem zweiten Server")
-    c.say("  Docker muss dort laufen, arr darf noch nicht eingerichtet sein. Dann:")
+    c.say("  Dort darf arr noch nicht eingerichtet sein. Docker kommt mit, wenn es fehlt:")
     c.say(f"  {GET} | sudo bash -s -- --no-install")
     c.say(f"  sudo arr pair join {_join_options(member, state)}")
     c.say("")
@@ -329,7 +330,8 @@ def _join(ctx: Context, a: argparse.Namespace) -> int:
         owner=list(owner), nas=share,
     )  # fmt: skip
     box = pairjobs.box_of(member)
-    _check_the_lease(member, box, media)
+    lease = _lease(member, box, media)
+    _make_room(c, member, box, lease["server"])
     index = _first_copy(c, member, box)
     about = index.about
     if list(about["owner"]) != list(owner):
@@ -396,7 +398,7 @@ def _media(ctx: Context, a: argparse.Namespace, owner: Tuple[int, int]) -> Tuple
     return state.nas, plan.mount
 
 
-def _check_the_lease(member: Member, box: pair.Box, media: str) -> None:
+def _lease(member: Member, box: pair.Box, media: str) -> Dict[str, Any]:
     try:
         raw = box.exchange(read=[LEASE])["read"][LEASE]
     except NoBox:
@@ -406,8 +408,26 @@ def _check_the_lease(member: Member, box: pair.Box, media: str) -> None:
             f"In {media} liegt kein Paar. Ist es dieselbe Freigabe wie auf dem ersten Server, und "
             "lief dort schon `sudo arr pair setup`?"
         )
-    if member.seal.read(LEASE, raw) is None:
+    lease = member.seal.read(LEASE, raw)
+    if lease is None:
         raise UserError("Der Code gehört nicht zu dem Paar auf diesem NAS.")
+    return lease
+
+
+def _make_room(c: Console, member: Member, box: pair.Box, active: str) -> None:
+    """A pair has two. The active one would wait for ever for a second one that broke."""
+    old = [n for n in box.exchange(list=True)["list"] if n.startswith("server-")]
+    old = [n for n in old if n != pair.server_file(active)]
+    if not old:
+        return
+    found = box.exchange(read=old)["read"]
+    names = [(member.seal.read(n, found[n]) or {}).get("name", "?") for n in old]
+    c.warn(f"Das Paar hat schon einen zweiten Server: {', '.join(names)}")
+    c.say("  Gibt es ihn noch, dann dort zuerst: sudo arr pair leave. Ist er kaputt oder neu")
+    c.say("  aufgesetzt, kommt dieser hier an seine Stelle.")
+    if not c.confirm("Ersetzen?", default=False):
+        raise UserError("Abgebrochen, es ist nichts geändert.")
+    box.exchange(delete=old)
 
 
 def _first_copy(c: Console, member: Member, box: pair.Box) -> paircopy.Index:
@@ -480,9 +500,7 @@ def _wait(
     )
 
 
-def ago(seconds: Optional[float]) -> str:
-    if seconds is None:
-        return "noch nie"
+def ago(seconds: float) -> str:
     if seconds < 90:
         return f"vor {max(0, round(seconds))} s"
     if seconds < 5400:
@@ -502,24 +520,36 @@ def words(role: str, phase: str, newest: bool = False) -> str:
     return "wartet" if role == OFF else "bereit"
 
 
-def one_line(status: Dict[str, Any]) -> str:
-    """For the screen: who has the services, and is there somebody who could take over?"""
+def silence(status: Dict[str, Any]) -> str:
+    """Empty if the other server is there."""
+    peer = status["peer"]
+    if peer.get("fresh"):
+        return ""
+    if peer.get("age") is not None:
+        return f"meldet sich nicht (zuletzt {ago(peer['age'])})"
+    if status["up"] < FRESH:
+        return "noch nicht gesehen, der Wächter läuft hier erst kurz"
+    return "meldet sich nicht"
+
+
+def one_line(status: Dict[str, Any]) -> Tuple[str, str]:
+    """For the screen: who has the services, and is there somebody who could take over? And how that
+    is: ``dim`` (well), ``wait`` or ``bad``."""
     if not status:
-        return "Zwei Server: der Wächter läuft nicht (sudo systemctl status arr-pair)"
-    peer = status.get("peer") or {}
-    if status.get("trouble"):
-        return f"Zwei Server: {status['trouble']}"
-    if status["role"] == ACTIVE:
-        if status["phase"] != RUNNING:
-            return f"Zwei Server: {status['name']} {_PHASES[status['phase']]}"
-        made = (status.get("copy") or {}).get("made")
-        copy = f"Kopie {ago(time.time() - made)}" if made else "noch keine Kopie"
-        if not peer:
-            return f"Zwei Server: hier aktiv, der zweite fehlt noch, {copy}"
-        silent = peer.get("age") is not None and not peer.get("fresh")
-        other = f"{peer['name']} " + ("meldet sich nicht" if silent else "bereit")
-        return f"Zwei Server: hier aktiv, {other}, {copy}"
-    return f"Zwei Server: bereit, die Dienste laufen auf {status.get('holder') or '?'}"
+        return "der Wächter läuft nicht (sudo systemctl status arr-pair)", "bad"
+    if status["trouble"]:
+        return status["trouble"], "bad"
+    if status["role"] != ACTIVE:
+        return f"hier bereit, die Dienste laufen auf {status['holder'] or '?'}", "dim"
+    if status["phase"] != RUNNING:
+        return f"{status['name']} {_PHASES[status['phase']]}", "wait"
+    made = status["copy"].get("made")
+    copy = f"Kopie {ago(time.time() - made)}" if made else "noch keine Kopie"
+    if not status["peer"]:
+        return f"hier aktiv, der zweite fehlt noch, {copy}", "wait"
+    other = silence(status)
+    kind = "wait" if other else "dim"
+    return f"hier aktiv, {status['peer']['name']} {other or 'bereit'}, {copy}", kind
 
 
 def _status(ctx: Context, a: argparse.Namespace) -> int:
@@ -537,10 +567,7 @@ def _status(ctx: Context, a: argparse.Namespace) -> int:
     waits = "wartet auf das NAS" if status["trouble"] and status["role"] != ACTIVE else ""
     good = _show_member(c, status["name"] + " (dieser)", status["role"], status["phase"], waits)
     if peer:
-        seen = "" if peer.get("fresh") else f"meldet sich nicht (zuletzt {ago(peer.get('age'))})"
-        if peer.get("age") is None:
-            seen = "noch kein Lebenszeichen, der Wächter läuft hier erst kurz"
-        good = _show_member(c, peer["name"], *_peer_role(status), seen) and good
+        good = _show_member(c, peer["name"], *_peer_role(status), silence(status)) and good
         if peer.get("arr") != __version__:
             c.warn(f"Dort läuft arr {peer.get('arr')}, hier {__version__}: `arr self-update`.")
     elif status["role"] == ACTIVE:
@@ -615,25 +642,24 @@ def _switch(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     _need_root()
     member = Local(ctx.home).member()
-    status = pair.load_status()
+    status = _status_with_the_other(c)
     if not status:
         raise UserError(f"Der Wächter läuft nicht: sudo systemctl status {service.UNIT}")
-    if status.get("peer") and status["peer"].get("age") is None:  # it only just started
-        status = _wait(c, _peer_known, "Warte auf ein Lebenszeichen des anderen Servers", 90)
     peer = status.get("peer") or {}
     if status["trouble"]:
         raise UserError(f"Das geht gerade nicht. {status['trouble']}")
-    if not peer or not peer.get("fresh"):
-        name = peer.get("name", "Der andere Server")
+    if not peer:
+        raise UserError("Es gibt noch keinen zweiten Server. Was dort zu tun ist: arr pair code")
+    if not peer.get("fresh"):
         rest = "" if status["role"] == ACTIVE else " Dieser hier übernimmt dann von selbst."
-        raise UserError(f"{name} meldet sich nicht (zuletzt {ago(peer.get('age'))}).{rest}")
+        raise UserError(f"{peer['name']} {silence(status)}.{rest}")
     here = status["role"] == ACTIVE
     active = status if here else peer
     to_id, to_name = (peer["id"], peer["name"]) if here else (member.id, member.name)
     if active["role"] != ACTIVE or active["phase"] != RUNNING:
         raise UserError("Da ist gerade schon etwas im Gang: `arr pair status`")
     c.say(f"Die Dienste ziehen von {active['name']} nach {to_name}. Sie sind dabei ein bis zwei")
-    c.say("Minuten weg. Vorher macht der andere noch eine letzte Kopie, es geht nichts verloren.")
+    c.say(f"Minuten weg. Vorher macht {active['name']} eine letzte Kopie, es geht nichts verloren.")
     if not c.confirm("Jetzt wechseln?", default=True):
         c.say("Abgebrochen.")
         return 1
@@ -653,8 +679,17 @@ def _switch(ctx: Context, a: argparse.Namespace) -> int:
     return 0
 
 
-def _peer_known(status: Dict[str, Any]) -> bool:
-    return (status.get("peer") or {}).get("age") is not None
+def _status_with_the_other(c: Console) -> Dict[str, Any]:
+    """A watcher that has only just started does not know yet if the other server is there."""
+
+    def knows(status: Dict[str, Any]) -> bool:
+        seen = (status.get("peer") or {}).get("age") is not None
+        return not status or bool(seen or status["trouble"] or status["up"] >= FRESH)
+
+    status = pair.load_status()
+    if knows(status):
+        return status
+    return _wait(c, knows, "Warte auf ein Lebenszeichen des anderen Servers", FRESH + 30)
 
 
 def _follow(c: Console, done: Callable[[Dict[str, Any]], bool]) -> None:
@@ -687,7 +722,7 @@ def _leave(ctx: Context, a: argparse.Namespace) -> int:
     _need_root()
     local = Local(ctx.home)
     member = local.member()
-    status = pair.load_status()
+    status = _status_with_the_other(c)
     peer = status.get("peer") or {}
     if _has_the_services(member, status):
         if peer.get("fresh"):

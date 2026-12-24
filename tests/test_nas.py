@@ -434,7 +434,7 @@ def test_docker_compose_will_not_start_containers_without_the_nas(
     assert len(ran) == 2
     mountinfo.write_text(mountinfo.read_text() + "5 1 0:5 / /srv/m rw - nfs4 n:/m rw\n")
     docker.compose("up", "-d")
-    assert len(ran) == 3
+    assert ran[-1][-2:] == ["up", "-d"]
 
 
 # --- the assistant: setup ----------------------------------------------------------------------

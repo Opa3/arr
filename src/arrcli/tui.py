@@ -23,7 +23,21 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
-from arrcli import backupcli, install, monitor, nas, nascli, prepare, proxy, proxycli, vpn
+from arrcli import (
+    backupcli,
+    gate,
+    install,
+    monitor,
+    nas,
+    nascli,
+    pair,
+    paircli,
+    pairwatch,
+    prepare,
+    proxy,
+    proxycli,
+    vpn,
+)
 from arrcli import commands as cmd
 from arrcli.catalog import DEFAULT_TUNNEL, PACKAGES, SERVICES, service_titles
 from arrcli.context import Context
@@ -294,7 +308,7 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
 HINTS = [
     ("↑↓", "wählen"), ("Enter", "Menü"), ("s", "Start"), ("x", "Stopp"), ("r", "Neustart"),
     ("l", "Logs"), ("v", "VPN"), ("c", "Verbindungen"), ("p", "Pakete und 4K"), ("n", "NAS"),
-    ("d", "Domain und Proxy"), ("b", "Sichern"), ("a", "Alle"),
+    ("d", "Domain und Proxy"), ("b", "Sichern"), ("z", "Zwei Server"), ("a", "Alle"),
     ("o", "Sortieren"), ("q", "Ende"),
 ]  # fmt: skip
 
@@ -450,6 +464,9 @@ class App:
             screen.put(1, 1, error[: width - 2], "bad")
         elif not seen:
             screen.put(1, 1, "Lade …", "dim")
+        elif gate.paired(self.ctx.home.path):
+            text, style = paircli.one_line(pair.load_status())
+            screen.put(1, 1, f"Zwei Server: {text}"[: width - 2], style)
         hints = wrap_hints(HINTS, width, self.sym)
         bottom = height - len(hints) - 1  # the line for the message or the selected service
         area = max(1, bottom - 4)
@@ -705,6 +722,8 @@ class App:
             self.menu_proxy()
         elif key == "b":
             self.menu_backup()
+        elif key == "z":
+            self.menu_pair()
         elif self.selected:
             row = self.row()
             if key == "ENTER":
@@ -874,6 +893,31 @@ class App:
             return
         run = backupcli.cmd_restore if choice == "restore" else backupcli.cmd_backup
         self.shell_out(lambda: run(self.shell_ctx, backupcli.args(move=choice == "move")))
+        self.reload()
+        self.monitor.refresh_soon()
+
+    def menu_pair(self) -> None:
+        """Two servers, one takes over: ``arr pair`` in the plain terminal, where it can ask."""
+        if self.job and not self.job.done:
+            self.say(f"Es läuft noch: {self.job.label}", "bad")
+            return
+        items = [("setup", "Diesen Server zum ersten von zweien machen")]
+        note = "Fällt einer aus, übernimmt der andere. Die Medien liegen dafür auf einem NAS."
+        if gate.paired(self.ctx.home.path):
+            status = pair.load_status()
+            here = status.get("role") == pairwatch.ACTIVE
+            where = "dem anderen Server geben" if here else "hierher holen"
+            items = [
+                ("status", "Ansehen"),
+                ("switch", f"Die Dienste {where}"),
+                ("code", "Was auf dem zweiten Server zu tun ist, mit dem Kopplungscode"),
+                ("leave", "Auflösen"),
+            ]
+            note = paircli.one_line(status)[0]
+        choice = self.choose("Zwei Server", items, note)
+        if choice is None:
+            return
+        self.shell_out(lambda: paircli.cmd_pair(self.shell_ctx, paircli.args(action=choice)))
         self.reload()
         self.monitor.refresh_soon()
 

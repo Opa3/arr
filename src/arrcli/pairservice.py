@@ -26,11 +26,14 @@ from arrcli.pairwatch import Done, Watch
 from arrcli.ui import UserError
 
 UNIT = "arr-pair.service"
-LIMITS = {"stop": 150, "start": 1800, "copy": 3600, "final": 1200, "bring": 1800,
-          "practice": 3 * 3600, "mount": 240}  # fmt: skip
-"""A job that takes longer than this (seconds) hangs."""
+LIMITS = {"stop": 150, "start": 1800, "copy": 6 * 3600, "final": 1200, "bring": 1800,
+          "practice": 6 * 3600, "mount": 240}  # fmt: skip
+"""A job that takes longer than this (seconds) hangs. The first copy may bring many GB of pictures
+to a slow NAS, and it begins anew if it is cut off."""
 RESULT = "job.json"
 LOG = "job.log"
+OURS = ("NOTIFY_SOCKET", "WATCHDOG_PID", "WATCHDOG_USEC")
+"""With these systemd talks to the watcher, and to nobody it starts."""
 EVENTS = "events.json"
 """The last messages, for ``arr pair status``."""
 
@@ -50,10 +53,11 @@ class Jobs:
         """Killed ones and messages: nobody waits for them, but they are to be buried."""
 
     def _launch(self, *args: str, output: Any) -> subprocess.Popen[bytes]:
+        env = {name: value for name, value in os.environ.items() if name not in OURS}
         return subprocess.Popen(
             [sys.executable, str(updater.program()), "--home", str(self.home.path), "--yes",
              "pair", "job", *args],
-            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, env=env,
             start_new_session=True,
         )  # fmt: skip
 

@@ -32,12 +32,18 @@ class Shell:
         self.network = False
         self.refuse_network = ""
         self.answer = ""
+        self.containers = ""
+        """One line for each: service, how many networks, what ``network_mode`` it has."""
 
     def run(self, command: List[str], **kwargs: Any) -> Any:
         self.commands.append(command)
         code, out, err = 0, self.answer, ""
         if command[1] == "network":
             code = 0 if self.network else 1
+        elif command[1:3] == ["ps", "--quiet"]:
+            out = " ".join(line.split("|")[0] for line in self.containers.splitlines())
+        elif command[1] == "inspect":
+            out = self.containers
         elif "--no-start" in command:
             if self.refuse_network:
                 code, err = 1, self.refuse_network
@@ -91,7 +97,7 @@ def test_without_own_services_compose_makes_the_network_as_ever(
 ) -> None:
     docker = installed(tmp_path, ["movies"], own=compose.CUSTOM_TEMPLATE)
     docker.compose("up", "-d")
-    assert len(shell.commands) == 1
+    assert len(shell.compose_calls()) == 1
 
 
 @pytest.mark.parametrize("command", ["stop", "start", "restart", "ps", "down", "pull"])
@@ -144,7 +150,7 @@ def owners(folder: Path) -> set:
 def test_the_settings_follow_another_user(books: Docker, shell: Shell, tmp_path: Path) -> None:
     config = tmp_path / "config"
     books.compose("up", "-d")
-    assert shell.compose_calls()[-1].endswith("up -d") and len(shell.commands) == 1  # all is well
+    assert [c.split(" ", 2)[2] for c in shell.compose_calls()] == ["up -d"]  # all is well
     books.home.save_env(dict(books.home.env(), PUID="1001", PGID="1002"))
     foreign = config / "audiobookshelf" / "config" / "of-root"
     foreign.write_text("x")
@@ -168,7 +174,7 @@ def test_the_settings_follow_another_user(books: Docker, shell: Shell, tmp_path:
 
     shell.commands.clear()
     books.compose("up", "-d")
-    assert len(shell.commands) == 1  # once
+    assert len(shell.compose_calls()) == 1  # once
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root can give files away")
@@ -194,7 +200,27 @@ def test_a_nas_that_keeps_its_owners_is_left_alone(
     books.home.save_env(dict(books.home.env(), PUID="1001", PGID="1002"))
     monkeypatch.setattr(os, "fchown", refuse)
     books.compose("up", "-d")
-    assert len(shell.commands) == 1  # nothing stopped
+    assert len(shell.compose_calls()) == 1  # nothing stopped
+
+
+# --- a container that lost its network ------------------------------------------------------------
+
+
+def test_a_container_that_lost_its_network_is_made_anew(tmp_path: Path, shell: Shell) -> None:
+    """Its port was in use when it was to start. Docker starts it without a network ever after, and
+    the port may be free or not, it says that all is well."""
+    docker = installed(tmp_path, ["movies"], own="")
+    shell.containers = "\n".join([
+        "radarr|0|arr_network", "prowlarr|1|arr_network", "qbittorrent|0|container:0a1b",
+        "sonarr|0|arr_network",  # not one of arr any more
+    ])  # fmt: skip
+    docker.compose("up", "-d")
+    assert [c.split(" ", 2)[2] for c in shell.compose_calls()] == [
+        "up --no-start --no-deps --force-recreate radarr", "up -d",
+    ]  # fmt: skip
+    shell.commands.clear()
+    docker.compose("up", "-d", "prowlarr")  # nothing happens to the others
+    assert [c.split(" ", 2)[2] for c in shell.compose_calls()] == ["up -d prowlarr"]
 
 
 # --- who shares the network of gluetun ------------------------------------------------------------

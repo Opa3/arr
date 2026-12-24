@@ -12,7 +12,7 @@ import pytest
 from arrcli import gate, pair, pairwatch
 from arrcli.config import Home
 from arrcli.pair import HELD, LEASE, WISH, BoxError, Local, Member, NoBox, Seal
-from arrcli.pairwatch import ACTIVE, LIMIT, OFF, PATIENCE, STANDBY, Done, Watch
+from arrcli.pairwatch import ACTIVE, LIMIT, NO_DOCKER, OFF, PATIENCE, STANDBY, Done, Watch
 
 KEY = pair.code_of(b"k" * 32)
 SEAL = Seal(b"k" * 32)
@@ -35,8 +35,11 @@ class FakeBox:
     def __init__(self, world: World, nas: Nas) -> None:
         self.world, self.nas = world, nas
         self.reachable = True
+        self.trap: Optional[Exception] = None
 
     def exchange(self, timeout: float = 10, **ask: Any) -> Dict[str, Any]:
+        if self.trap:
+            raise self.trap
         if not self.reachable:
             self.world.now += timeout  # it hangs until time is up
             raise BoxError("Das NAS antwortet nicht.")
@@ -73,6 +76,7 @@ class FakeWork:
         self.until = 0.0
         self.jobs: List[str] = []
         self.told: List[str] = []
+        self.words: List[str] = []
         self.takes = {"stop": 20, "start": 15, "copy": 8, "bring": 10, "practice": 30, "final": 25,
                       "mount": 3}  # fmt: skip
         self.fails: Dict[str, str] = {}
@@ -112,6 +116,7 @@ class FakeWork:
 
     def tell(self, title: str, text: str) -> None:
         self.told.append(title)
+        self.words.append(text)
 
 
 class Server:
@@ -261,6 +266,43 @@ def test_nobody_is_told_twice_that_the_other_is_away(world: World) -> None:
     assert world.one.work.told[-1] == "nas2 ist wieder da"
 
 
+def test_another_one_comes_for_a_server_that_broke(world: World) -> None:
+    """Its disk is new, so it has another number. ``arr pair join`` cleared the old one away."""
+    one, two = world.one, world.two
+    two.crash()
+    world.run(800)
+    assert one.work.told == ["nas2 meldet sich nicht"] and world.nas.files is not None
+    del world.nas.files[pair.server_file(two.member.id)]
+    two.member = Member(id="abcdef12", name="nas3", key=KEY)
+    two.boot()
+    world.run(40)
+    assert one.watch.peer.record["name"] == "nas3" and one.watch.peer.fresh(world.now)
+    world.run(1000)
+    assert one.work.told == ["nas2 meldet sich nicht"]
+    one.crash()
+    world.until(lambda: two.up, 400)
+
+
+def test_the_other_server_left(world: World) -> None:
+    """``arr pair leave`` there: nobody has to be told that it is silent."""
+    world.two.crash()
+    assert world.nas.files is not None
+    del world.nas.files[pair.server_file(world.two.member.id)]
+    world.run(1000)
+    world.one.here()
+    assert world.one.up and not world.one.work.told and pair.load_status()["peer"] == {}
+
+
+def test_the_other_server_was_gone_before_this_watcher_came(world: World) -> None:
+    world.two.crash()
+    world.one.here()
+    world.one.restart_watcher()
+    world.run(pairwatch.SILENT - 30)
+    assert not world.one.work.told
+    world.run(60)
+    assert world.one.work.told == ["nas2 meldet sich nicht"]
+
+
 def test_a_quick_reboot_changes_nothing(world: World) -> None:
     world.one.crash()
     world.run(100)
@@ -303,6 +345,31 @@ def test_the_nas_is_gone_for_both(world: World) -> None:
     world.run(600)
     assert one.up and not two.up and not world.both
     assert one.work.told == ["Dienste auf nas1 angehalten", "Dienste auf nas1 laufen wieder"]
+    assert one.work.words[0].startswith("Das NAS antwortet nicht.")
+
+
+def test_the_nas_is_full(world: World) -> None:
+    """The marker can often be renewed all the same (``pairbox.overwrite``). If not, it is as if the
+    NAS were gone, and the message says what is wrong."""
+    for server in world.servers:
+        server.box.trap = BoxError("Auf dem NAS ist kein Platz mehr.")
+    world.run(LIMIT + 60)
+    assert not world.one.up and "kein Platz" in world.one.work.words[0]
+    for server in world.servers:
+        server.box.trap = None
+    world.until(lambda: world.one.up, 60)
+
+
+def test_a_mistake_of_arr_is_like_a_nas_that_is_gone(world: World) -> None:
+    one, two = world.one, world.two
+    one.box.trap = KeyError("beat")
+    world.until(lambda: not one.up, LIMIT + 60)
+    assert one.role == OFF and "KeyError" in one.watch.trouble
+    assert any("Traceback" in line for line in one.said)
+    world.until(lambda: two.up, 400)
+    one.box.trap = None
+    world.run(600)
+    assert one.role == STANDBY and not one.watch.trouble and not world.both
 
 
 def test_only_the_active_server_loses_the_nas(world: World) -> None:
@@ -427,20 +494,92 @@ def test_services_that_do_not_start_are_tried_again(world: World) -> None:
     one, two = world.one, world.two
     two.work.fails["start"] = "Port 80 ist belegt"
     one.crash()
-    world.run(PATIENCE + 300)
-    assert two.role == ACTIVE and two.watch.problem == "Port 80 ist belegt"
-    assert two.work.told == ["nas2 kann nicht übernehmen"]
+    world.until(lambda: two.watch.problem == "Port 80 ist belegt", PATIENCE + 100)
     del two.work.fails["start"]
-    world.until(lambda: two.up, 60)
+    world.until(lambda: two.watch.phase == "running", 60)
+    assert two.watch.problem == "" and two.work.told == ["nas2 hat übernommen"]
+
+
+def test_one_service_does_not_start_at_all(world: World) -> None:
+    """The others run: they are copied, and nobody else takes over."""
+    one, two = world.one, world.two
+    two.work.fails["start"] = "Port 80 ist belegt"
+    one.crash()
+    world.run(PATIENCE + 200)
+    assert two.role == ACTIVE and two.watch.phase == "running"
+    assert two.work.jobs.count("start") == 3 and two.work.jobs[-1] == "copy"
+    assert two.work.told == ["Auf nas2 läuft nicht alles"]
+
+
+def no_docker(server: Server) -> None:
+    """Its docker is gone, and with it the services."""
+    server.up = False
+    server.work.fails.update(copy=NO_DOCKER, start=NO_DOCKER)
+
+
+def test_a_server_without_docker_hands_over(world: World) -> None:
+    one, two = world.one, world.two
+    no_docker(one)
+    world.until(lambda: two.up, pairwatch.COPY + pairwatch.GIVE_UP + 200)
     world.run(60)
-    assert two.watch.problem == ""
+    assert one.work.jobs.count("final") == 1 and one.role == STANDBY
+    assert two.work.told == ["nas2 hat übernommen"]
+    assert "Docker auf nas1 antwortet nicht" in two.work.words[-1]
+    world.run(1000)
+    assert two.up and not world.both
+
+
+def test_a_server_without_docker_keeps_the_lead_if_there_is_nobody_else(world: World) -> None:
+    one, two = world.one, world.two
+    two.crash()
+    no_docker(one)
+    world.run(2000)
+    assert one.role == ACTIVE and "final" not in one.work.jobs
+    assert one.work.told[0] == "Docker auf nas1 antwortet nicht"
+    one.work.fails.clear()
+    one.up = True
+    world.run(100)
+    assert one.watch.problem == "" and one.work.told[-1] == "Docker auf nas1 antwortet wieder"
+
+
+def test_docker_is_back_in_time(world: World) -> None:
+    one = world.one
+    no_docker(one)
+    world.until(lambda: one.watch.docker_gone is not None, pairwatch.COPY + 50)
+    world.run(pairwatch.GIVE_UP / 2)
+    one.work.fails.clear()
+    world.run(pairwatch.GIVE_UP * 2)
+    assert one.role == ACTIVE and one.watch.docker_gone is None and "final" not in one.work.jobs
+
+
+def test_docker_is_known_to_be_gone_on_the_other_one(world: World) -> None:
+    one, two = world.one, world.two
+    two.work.fails["practice"] = NO_DOCKER
+    two.watch.next_practice = 0
+    world.run(400)
+    no_docker(one)
+    world.run(2000)
+    assert one.role == ACTIVE and "final" not in one.work.jobs
+
+
+def test_docker_is_gone_on_both(world: World) -> None:
+    """Each tries in turn, and nobody gets a message every time."""
+    for server in world.servers:
+        no_docker(server)
+    world.run(2 * 3600)
+    assert world.two.work.jobs.count("bring") > 3
+    assert world.two.work.told == ["Docker auf nas2 antwortet nicht"]
+    world.one.work.fails.clear()
+    world.until(lambda: world.one.up, 1000)
+    world.run(1000)
+    assert world.one.up and not world.both
 
 
 def test_the_server_is_shut_down(world: World) -> None:
     one = world.one
     one.here()
     one.watch.leave()
-    assert not gate.is_open() and one.work.running == "stop"
+    assert not gate.is_open() and one.work.running == "stop" and one.role == OFF
 
 
 def test_stopping_is_tried_until_it_works(world: World) -> None:
@@ -477,6 +616,7 @@ def test_a_frozen_server_nobody_noticed(world: World) -> None:
     world.one.asleep_until = world.now + LIMIT + 60
     world.run(LIMIT + 62)
     assert world.one.work.running == "stop" and world.one.role == OFF
+    assert "stand eine Weile still" in world.one.work.words[-1]
     world.run(60)
     assert world.one.up
 

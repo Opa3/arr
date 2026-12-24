@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import re
 import shutil
 import subprocess
 import time
@@ -44,11 +45,12 @@ from arrcli import (
     updater,
 )
 from arrcli import commands as cmd
-from arrcli.catalog import NEWT
+from arrcli.catalog import GLUETUN, NEWT
 from arrcli.config import State, owner_of
 from arrcli.context import Context
 from arrcli.pair import Box, Local, Member
 from arrcli.paircopy import Index, Report, Shelf
+from arrcli.pairwatch import NO_DOCKER
 from arrcli.ui import UserError
 
 COPY_FILE = "copy.json"
@@ -136,8 +138,9 @@ def _shims() -> bool:
 def _wake_docker() -> None:
     """Docker waits for the NAS when the server starts (``arr nas``) and may have given up."""
     if shutil.which("systemctl") and Path("/run/systemd/system").is_dir():
-        subprocess.run(["systemctl", "start", "docker"], capture_output=True, check=False,
-                       timeout=150)  # fmt: skip
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            subprocess.run(["systemctl", "start", "docker"], capture_output=True, check=False,
+                           timeout=150)  # fmt: skip
 
 
 def _docker_answers(job: Job) -> bool:
@@ -146,6 +149,13 @@ def _docker_answers(job: Job) -> bool:
     except UserError:
         return False
     return True
+
+
+def _need_docker(job: Job) -> None:
+    if not _docker_answers(job):
+        _wake_docker()
+        if not _docker_answers(job):
+            raise UserError(NO_DOCKER)
 
 
 def stop(job: Job) -> None:
@@ -160,7 +170,11 @@ def wanted(job: Job, state: State) -> List[str]:
     """The services that are to run here: not the ones the person stopped, and Newt only with a
     login of its own (with that of the other server, both would be the same site)."""
     resting = set(Shelf(job.local).index().about.get("resting", []))
-    names = [n for n in [*state.services(), *job.ctx.home.custom_services()] if n not in resting]
+    own = job.ctx.home.custom_services()
+    if own:  # one with a ``profile`` that is not switched on only runs when the person starts it
+        known = job.ctx.docker.compose("config", "--services", capture=True).split()
+        own = [name for name in own if name in known]
+    names = [name for name in [*state.services(), *own] if name not in resting]
     if NEWT in names and not has_newt(job.member):
         names.remove(NEWT)
         job.note(
@@ -176,8 +190,7 @@ def has_newt(member: Member) -> bool:
 
 def start(job: Job, taken: str = "") -> None:
     _remember_own(job)
-    if not _docker_answers(job):
-        _wake_docker()
+    _need_docker(job)
     job.local.save(DIRTY_FILE, {"since": time.time()})
     state = job.ctx.home.load_state()
     names = wanted(job, state)
@@ -185,12 +198,41 @@ def start(job: Job, taken: str = "") -> None:
         return
     if taken:  # an update since the last practice: the old image cannot read the new database
         bring_images(job, Shelf(job.local).index())
-    job.ctx.docker.compose("up", "-d", "--remove-orphans", *names)
-    late = install.wait_for_containers(job.ctx, [n for n in names if n in state.services()])
-    if late:
-        job.note(f"Noch nicht gestartet: {', '.join(late)}.")
-    if taken:
-        _say_what_is_missing(job, state)
+    try:
+        _up(job, names)
+        late = install.wait_for_containers(job.ctx, [n for n in names if n in state.services()])
+        if late:
+            job.note(f"Noch nicht gestartet: {', '.join(late)}.")
+    finally:
+        if taken:
+            _say_what_is_missing(job, state)
+
+
+def _up(job: Job, names: List[str]) -> None:
+    """All at once. If one of them does not start, compose may leave out others, too. At night
+    nobody sees to that, so then each one is tried by itself: only what is broken stays off."""
+    docker = job.ctx.docker
+    try:
+        docker.compose("up", "-d", "--remove-orphans", *names)
+        return
+    except UserError as error:
+        job.ctx.console.warn(str(error))
+    failed: Dict[str, List[str]] = {}
+    for name in sorted(names, key=lambda name: name != GLUETUN):  # others live in its network
+        try:
+            docker.compose("up", "-d", "--no-deps", name, capture=True)
+        except UserError as error:
+            failed.setdefault(_reason(error), []).append(name)
+    if failed:
+        _need_docker(job)
+        why = [f"{', '.join(who)}: {what}" for what, who in failed.items()]
+        raise UserError(f"Das startet nicht: {'; '.join(why)}")
+
+
+def _reason(error: UserError) -> str:
+    """The end of what docker says. The rest is about its inner life."""
+    line = str(error).splitlines()[-1]
+    return re.sub(r"^(Error response from daemon: )?(.*\([0-9a-f]{64}\): )?", "", line)
 
 
 def _say_what_is_missing(job: Job, state: State) -> None:
@@ -202,12 +244,12 @@ def _say_what_is_missing(job: Job, state: State) -> None:
         with contextlib.suppress(UserError):
             found = job.box.recent(index.made - 60, subs) if subs else []
     job.local.save(RECENT_FILE, {"at": time.time(), "made": index.made, "found": found[:50]})
-    if found:
-        names = [path.rsplit("/", 1)[-1] for path in found]
-        more = f" und {len(names) - 3} weitere" if len(names) > 3 else ""
+    if found:  # no titles: this may travel through somebody else's server to the phone
+        came = "kam 1 Download" if len(found) == 1 else f"kamen {len(found)} Downloads"
         job.note(
-            f"Seit der letzten Kopie ({when(index.made)}) kam dazu: {', '.join(names[:3])}{more}. "
-            "Was Radarr oder Sonarr davon nicht kennen, holt dort „Manueller Import“."
+            f"Seit der letzten Kopie ({when(index.made)}) {came} dazu, die Liste zeigt "
+            "`sudo arr pair status`. Was Radarr oder Sonarr davon nicht kennen, holt dort "
+            "„Manueller Import“."
         )
 
 
@@ -241,6 +283,8 @@ def _about(job: Job, state: State) -> Dict[str, Any]:
     """What the other server has to know besides the files. (The services must still run.)"""
     docker = job.ctx.docker
     before = Shelf(job.local).index().about
+    if not _docker_answers(job):  # ``final``: this server hands over because of that
+        return before
     live = monitor.parse_ps(docker.ps_text())
     exited = exited_ones(live)
     return {
@@ -265,9 +309,11 @@ def copy(job: Job, settled: bool = False) -> None:
 def _copy(job: Job, settled: bool) -> None:
     _remember_own(job)
     state = job.ctx.home.load_state()
+    if not settled:
+        _need_docker(job)
     about = _about(job, state)
     if settled:
-        job.ctx.docker.halt()
+        stop(job)
     term = int(job.local.load("lead.json").get("term", 0))
     index = Index(server=job.member.name, settled=settled, about=about)
     report = paircopy.write(_places(job), job.local, job.box, job.member.seal, term, index)
@@ -280,7 +326,10 @@ def _copy(job: Job, settled: bool) -> None:
 
 def _look_at_services(job: Job, state: State) -> None:
     live = monitor.parse_ps(job.ctx.docker.ps_text())
-    ill = [n for n in state.services() if n in live and live[n].state not in ("running", "exited")]
+    ill = [
+        name for name in wanted(job, state)
+        if name not in live or live[name].state not in ("running", "exited")
+    ]  # fmt: skip
     if ill:
         job.note(f"Läuft nicht: {', '.join(ill)} (`arr logs {ill[0]}`).")
 
@@ -398,6 +447,7 @@ def _the_button(job: Job, state: State) -> None:
 def practice(job: Job) -> None:
     with safeupdate.alone(job.ctx.home, wait=True):  # an update from when this one had the lead
         index = bring(job)
+    _need_docker(job)
     bring_images(job, index)
     state = job.ctx.home.load_state()
     if NEWT in state.services() and not has_newt(job.member):

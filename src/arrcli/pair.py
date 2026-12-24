@@ -227,6 +227,8 @@ class Box:
             raise BoxError(f"Das NAS antwortet nicht ({self.folder}).")
         if code == pairbox.MISSING:
             raise NoBox(f"{self.folder} ist nicht da. Ist das NAS eingebunden?")
+        if code == pairbox.FULL:
+            raise BoxError("Auf dem NAS ist kein Platz mehr.")
         if code != 0:
             raise BoxError(f"{self.folder}: {error.strip() or f'Code {code}'}")
         return out

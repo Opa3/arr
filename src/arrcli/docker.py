@@ -121,6 +121,8 @@ class Docker:
         if args and args[0] in self.CREATING:
             self._make_network()
             self._settle_owners(args[1:], capture)
+        if args and args[0] == "up":
+            self._renew_cut_off(args[1:])
         cmd = self.base() + list(args)
         if self.sink is not None and not capture:
             return self._stream(cmd, args, check)
@@ -193,6 +195,31 @@ class Docker:
         for name in moving:
             for folder in wrong[name]:
                 files.hand_over(folder, owner)
+
+    def _renew_cut_off(self, args: Tuple[str, ...]) -> None:
+        """A container that could not start once, because its port was in use for example, has lost
+        its network for good. The next time Docker (seen with 29.1) starts it without any, and says
+        that all is well. So such a one (of the ones ``args`` names, else all) is made anew."""
+        named = [a for a in args if not a.startswith("-")]
+        known = [*self.home.load_state().services(), *self.home.custom_services()]
+        label = '{{index .Config.Labels "com.docker.compose.service"}}'
+        form = label + "|{{len .NetworkSettings.Networks}}|{{.HostConfig.NetworkMode}}"
+        try:
+            found = self.project_containers()
+            text = self._read(["docker", "inspect", "--format", form, *found]) if found else ""
+        except UserError:
+            return  # the command that comes now will say it, too
+        lost = []
+        for line in text.splitlines():
+            name, networks, mode = (line.split("|") + ["", ""])[:3]
+            # In the network of another container (gluetun) it never has one of its own.
+            if networks == "0" and not mode.startswith("container:") and name in (named or known):
+                lost.append(name)
+        if lost:
+            again = ["up", "--no-start", "--no-deps", "--force-recreate", *lost]
+            subprocess.run(
+                [*self.base(), *again], capture_output=True, check=False, cwd=str(self.home.path)
+            )
 
     @staticmethod
     def _network_exists() -> bool:

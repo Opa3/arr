@@ -61,7 +61,7 @@ def wanted(path: str) -> bool:
         return True
     name = parts[-1]
     if top == HOME:
-        ours = (gate.FOLDER, gate.OVERRIDE, backup.STAGE, "updater")
+        ours = (gate.FOLDER, gate.OVERRIDE, backup.STAGE, "updater", "backrest")
         if len(parts) == 1 and (name in ours or name.startswith(backup.KEPT)):
             return False
         return not backup.ARCHIVE.match(name)

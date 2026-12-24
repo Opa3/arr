@@ -23,7 +23,7 @@ from arrcli.config import Home
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.pair import LEASE, WISH, Box, Local, Member, Seal
-from arrcli.pairwatch import ACTIVE, BRINGING, OFF, RUNNING, STANDBY, Done
+from arrcli.pairwatch import ACTIVE, BRINGING, NO_DOCKER, OFF, RUNNING, STANDBY, Done
 from arrcli.ui import Console, UserError
 from test_cli import Calls, calls  # noqa: F401  (a fixture)
 
@@ -43,6 +43,10 @@ class Server:
         self.images = {RADARR: "radarr@sha256:1"}
         self.brought: List[str] = []
         self.devices: List[Any] = []
+        self.broken: Dict[str, str] = {}
+        """Services that do not start, and what docker says."""
+        self.docker = True
+        """It answers."""
         self.systemd = lab.folder / name / "systemd"
 
     def here(self) -> Server:
@@ -95,7 +99,8 @@ class Server:
         member = self.member
         copy = self.local.load("copy.json")
         pair.save_status({
-            "at": pair.clock(), "name": member.name, "id": member.id, "term": 1, "role": STANDBY,
+            "at": pair.clock(), "up": 600, "name": member.name, "id": member.id, "term": 1,
+            "role": STANDBY,
             "phase": "", "job": "", "why": "", "trouble": "", "problem": "", "newest": "",
             "quiet": 0, "holder": "", "copy": copy, "peer": {}, **values,
         })  # fmt: skip
@@ -190,8 +195,14 @@ def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
             gate.require_open(self.home.path)
             if gate.paired(self.home.path):
                 assert self._write_override()
-            lab.now.states.update(dict.fromkeys(named or self.home.load_state().services(),
-                                                "running"))  # fmt: skip
+            named = named or self.home.load_state().services()
+            for name in named:
+                if name in lab.now.broken:
+                    raise UserError(f"docker compose: Code 1.\n{lab.now.broken[name]}")
+            lab.now.states.update(dict.fromkeys(named, "running"))
+        elif args == ("config", "--services"):
+            own = self.home.custom_services()
+            return "\n".join([*self.home.load_state().services(), *own[:1]])
         elif args[0] == "stop":
             lab.now.states.update(dict.fromkeys(named or lab.now.states, "exited"))
         elif args[0] == "down":
@@ -205,12 +216,17 @@ def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
         lab.now.images[name] = address
         lab.now.brought.append(address)
 
+    def containers(self: Docker, running: bool = False) -> List[str]:
+        if not lab.now.docker:
+            raise UserError("Cannot connect to the Docker daemon")
+        return []
+
     for name, fake in (
         ("compose", compose), ("halt", halt), ("bring_image", bring_image),
+        ("project_containers", containers),
         ("ps_text", lambda _: "".join(f"{n}|{s}||{n}\n" for n, s in lab.now.states.items())),
         ("running", lambda _: sorted(lab.now.running)),
         ("running_services", lambda _: sorted(lab.now.running)),
-        ("project_containers", lambda _, running=False: []),
         ("images", lambda _: dict(lab.now.images)),
         ("digest_of", lambda _, name: lab.now.images.get(name)),
         ("devices", lambda _: lab.now.devices),
@@ -414,6 +430,19 @@ def test_join_can_be_done_again(first: Lab) -> None:
     assert first.two.images == first.one.images
 
 
+def test_a_second_server_that_broke_is_replaced(first: Lab, capsys: Capture[str]) -> None:
+    file = pair.server_file("0123abcd")
+    old = first.shared / file
+    old.write_bytes(first.one.member.seal.sign(file, {"name": "nas9"}))
+    first.patch.setattr(Console, "confirm", lambda self, text, default=True: False)
+    assert join(first) == 1
+    assert "schon einen zweiten Server: nas9" in capsys.readouterr().out
+    assert old.exists() and not first.two.path.exists()
+    first.patch.setattr(Console, "confirm", lambda self, text, default=True: True)
+    assert join(first) == 0
+    assert not old.exists()
+
+
 def test_two_servers_with_the_same_name(first: Lab, capsys: Capture[str]) -> None:
     assert join(first, "--name", "nas1") == 1
     assert "heißt schon der andere" in capsys.readouterr().err
@@ -575,6 +604,47 @@ def test_everything_off_is_no_wish(both: Lab) -> None:
     assert "radarr" in two.running
 
 
+def test_one_service_that_does_not_start(both: Lab) -> None:
+    """Compose gives up on all of them then. In the night that would be a takeover for nothing."""
+    two = both.two
+    two.broken["radarr"] = (
+        "Error response from daemon: failed to set up container networking: driver failed "
+        f"programming external connectivity on endpoint radarr ({'0a' * 32}): failed to bind host "
+        "port 0.0.0.0:7878/tcp: address already in use"
+    )
+    with pytest.raises(UserError, match=r"nicht: radarr: failed to bind .*:7878/tcp: address"):
+        both.fail_over(both.one, two)
+    assert two.running == set(both.one.states) - {"radarr"}
+    assert two.local.load("recent.json")["at"]
+    assert "Läuft nicht: radarr" in two.job("copy")
+
+
+def test_an_own_service_behind_a_profile_stays_off(both: Lab) -> None:
+    text = "services:\n  always:\n    image: a\n  sometimes:\n    profiles: [x]\n"
+    (both.one.path / "compose.custom.yaml").write_text(text)
+    both.change_over(both.one, both.two)
+    assert "always" in both.two.running and "sometimes" not in both.two.running
+
+
+def test_a_server_whose_docker_is_gone(both: Lab, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It can still hand over what it has."""
+    one = both.one
+    monkeypatch.setattr(pairjobs, "_wake_docker", lambda: None)
+    monkeypatch.setattr(pairjobs, "_shims", lambda: False)
+    one.docker = False
+    for job in ("copy", "start"):
+        with pytest.raises(UserError, match=NO_DOCKER):
+            one.job(job)
+    both.two.docker = False
+    with pytest.raises(UserError, match=NO_DOCKER):
+        both.two.job("practice")
+    both.two.docker = True
+    one.config("radarr/config.xml").write_text("<ApiKey>new</ApiKey>")
+    assert both.change_over(one, both.two) == ""
+    assert both.two.config("radarr/config.xml").read_text() == "<ApiKey>new</ApiKey>"
+    assert "radarr" in both.two.running
+
+
 def test_downloads_after_the_last_copy(both: Lab, capsys: Capture[str]) -> None:
     one, two = both.one, both.two
     folder = both.media / "downloads/torrents/movies"
@@ -590,7 +660,8 @@ def test_downloads_after_the_last_copy(both: Lab, capsys: Capture[str]) -> None:
     for name in ("Film.B", "Film.C", "Film.D"):
         (folder / name).mkdir()
     said = both.fail_over(two, one)
-    assert "Film.A, Film.B, Film.C und 1 weitere" in said and "Manueller Import" in said
+    assert "kamen 4 Downloads dazu" in said and "Manueller Import" in said
+    assert "Film" not in said  # it may go to the phone, through somebody else's server
     one.status(role=ACTIVE, phase=RUNNING)
     capsys.readouterr()
     one.arr("pair", "status")
@@ -701,6 +772,10 @@ def test_status_when_something_is_wrong(both: Lab, capsys: Capture[str]) -> None
     one.status(role=ACTIVE, phase=RUNNING, peer=two.seen(age=4000, fresh=False))
     assert one.arr("pair", "status") == 1
     assert "meldet sich nicht (zuletzt vor 67 min)" in capsys.readouterr().out
+    for up, says in ((30, "der Wächter läuft hier erst kurz"), (300, "nas2 meldet sich nicht")):
+        one.status(role=ACTIVE, phase=RUNNING, peer=two.seen(age=None, fresh=False), up=up)
+        assert one.arr("pair", "status") == 1
+        assert says in " ".join(capsys.readouterr().out.split())
     one.status(role=ACTIVE, phase=RUNNING, peer=two.seen(problem="Port 80 ist belegt."))
     assert one.arr("pair", "status") == 1
     assert "Port 80 ist belegt." in capsys.readouterr().out
@@ -726,22 +801,23 @@ def test_status_shows_the_last_messages(both: Lab, capsys: Capture[str]) -> None
 
 
 @pytest.mark.parametrize(
-    ("status", "line"),
+    ("status", "line", "kind"),
     [
-        ({}, "der Wächter läuft nicht"),
-        ({"role": ACTIVE, "phase": RUNNING, "copy": {}, "peer": {}}, "der zweite fehlt noch"),
-        ({"role": ACTIVE, "phase": RUNNING, "peer": {"name": "nas2", "age": 3, "fresh": True}},
-         "hier aktiv, nas2 bereit, noch keine Kopie"),
-        ({"role": ACTIVE, "phase": RUNNING, "peer": {"name": "nas2", "age": 900, "fresh": False}},
-         "nas2 meldet sich nicht"),
-        ({"role": ACTIVE, "phase": BRINGING, "name": "nas1"}, "nas1 übernimmt"),
-        ({"role": STANDBY, "holder": "nas2"}, "bereit, die Dienste laufen auf nas2"),
-        ({"role": OFF, "trouble": "Das NAS ist weg."}, "Das NAS ist weg."),
+        ({"peer": {}}, "der zweite fehlt noch", "wait"),
+        ({}, "hier aktiv, nas2 bereit, noch keine Kopie", "dim"),
+        ({"peer": {"name": "nas2", "age": 900, "fresh": False}}, "nas2 meldet sich nicht", "wait"),
+        ({"phase": BRINGING}, "nas1 übernimmt", "wait"),
+        ({"role": STANDBY, "holder": "nas2"}, "bereit, die Dienste laufen auf nas2", "dim"),
+        ({"role": OFF, "trouble": "Das NAS ist weg."}, "Das NAS ist weg.", "bad"),
     ],
-    ids=["nobody", "alone", "good", "silent", "busy", "waits", "trouble"],
+    ids=["alone", "good", "silent", "busy", "waits", "trouble"],
 )  # fmt: skip
-def test_one_line_for_the_screen(status: Dict[str, Any], line: str) -> None:
-    assert line in paircli.one_line(status)
+def test_one_line_for_the_screen(status: Dict[str, Any], line: str, kind: str) -> None:
+    good = {"name": "nas1", "role": ACTIVE, "phase": RUNNING, "trouble": "", "copy": {},
+            "holder": "", "peer": {"name": "nas2", "age": 3, "fresh": True}}  # fmt: skip
+    text, style = paircli.one_line({**good, **status})
+    assert line in text and style == kind
+    assert paircli.one_line({}) == (paircli.one_line({})[0], "bad")  # no watcher
 
 
 def test_alone_there_is_only_an_explanation(installed: Lab, capsys: Capture[str]) -> None:
@@ -791,6 +867,32 @@ def test_switch_only_if_the_other_one_is_there(ready: Lab, capsys: Capture[str])
     assert one.arr("pair", "switch") == 1
     assert "schon etwas im Gang" in capsys.readouterr().err
     assert not (ready.shared / WISH).exists()
+
+
+@pytest.mark.parametrize("command", ["switch", "leave"])
+def test_a_watcher_that_has_only_just_started(
+    ready: Lab, capsys: Capture[str], command: str
+) -> None:
+    """It has not seen the other server yet. That does not mean that there is none."""
+    one, two = ready.one, ready.two
+    later = [{"up": 3}, {"up": 9, "peer": two.seen(age=None, fresh=False)}, {"peer": two.seen()}]
+    load = pair.load_status
+
+    def status() -> Dict[str, Any]:
+        one.status(role=ACTIVE, phase=RUNNING, **later.pop(0))
+        return load()
+
+    ready.patch.setattr(pair, "load_status", status)
+    ready.patch.setattr(paircli, "_follow", lambda c, done: None)
+    assert one.arr("pair", command) == (0 if command == "switch" else 1)
+    assert not later
+    assert command == "switch" or "Erst auf nas2" in capsys.readouterr().err
+
+
+def test_switch_without_a_second_server(first: Lab, capsys: Capture[str]) -> None:
+    first.one.status(role=ACTIVE, phase=RUNNING)
+    assert first.one.arr("pair", "switch") == 1
+    assert "noch keinen zweiten Server" in capsys.readouterr().err
 
 
 def test_switch_does_not_wait_for_ever(ready: Lab, capsys: Capture[str]) -> None:
@@ -898,6 +1000,7 @@ def hands(both: Lab, tmp_path: Path) -> pairservice.Jobs:
         "import json, os, sys, time\n"
         "name = sys.argv[sys.argv.index('job') + 1]\n"
         "run = os.environ['ARR_PAIR_RUN']\n"
+        "assert 'NOTIFY_SOCKET' not in os.environ\n"
         "print('says', name, flush=True)\n"
         "if name == 'bring': time.sleep(60)\n"
         "if name == 'copy': sys.exit('so geht das nicht')\n"
@@ -917,7 +1020,10 @@ def ended(jobs: pairservice.Jobs) -> Done:
     return done
 
 
-def test_a_job_is_a_process(hands: pairservice.Jobs, capsys: Capture[str]) -> None:
+def test_a_job_is_a_process(
+    hands: pairservice.Jobs, capsys: Capture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOTIFY_SOCKET", "/run/systemd/notify")  # for the watcher alone
     hands.start("stop")
     assert hands.running == "stop"
     assert ended(hands) == Done("stop", True, "fertig") and hands.running == ""

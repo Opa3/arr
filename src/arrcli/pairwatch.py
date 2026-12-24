@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import re
 import time
+import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, NamedTuple, Optional, Protocol
 
@@ -48,6 +49,10 @@ FRESH = 120
 SILENT = 600
 MOUNT = 60
 """How often the NAS is mounted again while it is away."""
+GIVE_UP = 240
+"""A server whose Docker does not answer for this long hands over."""
+NO_DOCKER = "Docker antwortet nicht."
+"""What a job says then (``pairjobs.py``)."""
 
 ACTIVE, STANDBY, OFF = "active", "standby", "off"
 """``OFF``: this server does not know yet if it may, or has just lost the NAS."""
@@ -85,10 +90,11 @@ class Work(Protocol):
 class Peer:
     """What is known of the other server."""
 
-    def __init__(self) -> None:
-        self.file = ""
+    def __init__(self, file: str, since: float) -> None:
+        self.file = file
         self.raw: Optional[bytes] = None
         self.record: Dict[str, Any] = {}
+        self.since = since
         self.seen: Optional[float] = None
         """When it last wrote something new."""
 
@@ -103,6 +109,9 @@ class Peer:
 
     def fresh(self, now: float) -> bool:
         return self.seen is not None and now - self.seen < FRESH
+
+    def silent(self, now: float) -> bool:
+        return now - (self.since if self.seen is None else self.seen) > SILENT
 
 
 class Watch:
@@ -119,7 +128,7 @@ class Watch:
         self.member, self.local, self.box, self.work = member, local, box, work
         self.address, self.clock, self.say = address, clock, say
         self.seal = member.seal
-        now = clock()
+        now = self.began = clock()
         self.role = OFF
         self.phase = ""
         self.term = int(local.load(LEAD_FILE).get("term", 0))
@@ -145,11 +154,14 @@ class Watch:
         self.failures = 0
         self.not_before = now
         """Not before this the lead is taken (after a takeover that did not work)."""
+        self.docker_gone: Optional[float] = None
+        """Since when."""
         self.give_to = ""
         """The services are stopped and copied, and this server gets the lead."""
+        self.give_why = ""
         self.newest = ""
         self.names: Dict[str, int] = {}
-        self.peer = Peer()
+        self.peer = Peer("", now)
         self.trouble = ""
         """What the NAS or the lead is about."""
         self.problem = ""
@@ -180,7 +192,7 @@ class Watch:
     def leave(self) -> None:
         """The watcher is being ended (the server shuts down, or somebody stopped it): without it
         nobody signs, so the services may not go on."""
-        self._stop()
+        self._let_go(OFF)
 
     def _stop(self) -> None:
         """From now on nothing may start, and what runs is stopped."""
@@ -210,19 +222,23 @@ class Watch:
                 self._sign(now)
             else:
                 self._look(now)
-        except BoxError as error:
+        except Exception as error:
+            text = str(error)
+            if not isinstance(error, BoxError):
+                # A mistake of arr is no better than a NAS that is gone: this server could not sign.
+                self.say(traceback.format_exc())
+                text = f"Fehler im Wächter ({error.__class__.__name__}: {error})."
             if self.role != ACTIVE and not self.trouble:
                 self.next_mount = now  # an active one has it mounted, and waits for it
-            if self.trouble != str(error):
-                self.say(str(error))
-            self.trouble = str(error)
+            if self.trouble != text:
+                self.say(text)
+            self.trouble = text
             self.watched_since = None  # what was not seen cannot count as silence
             self.next_beat = self.clock() + RETRY
             return
         self.trouble = ""
-        self.next_beat = now + (BEAT if self.role == ACTIVE else LOOK)
-        if self.phase in (BRINGING, HANDING):
-            self.next_beat = now + LOOK
+        calm = self.phase not in (BRINGING, HANDING) and self.peer.fresh(self.clock())
+        self.next_beat = now + (BEAT if self.role == ACTIVE and calm else LOOK)
 
     def _me(self) -> bytes:
         """The file that tells the other server how this one is."""
@@ -246,25 +262,25 @@ class Watch:
         others = [n for n in others if n != pair.server_file(self.member.id)]
         if self.peer.file in others:
             self.peer.take(answer["read"][self.peer.file], self.seal, now)
-        elif others:  # a first one, or a new one in its place
-            self.peer = Peer()
-            self.peer.file = others[0]
-            self.next_beat = now
+        elif self.peer.file or others:  # the first one, a new one in its place, or it left
+            self.peer = Peer(others[0] if others else "", now)
+            self.told.pop("peer", None)
         indexes = paircopy.newest(self.names)
         self.newest = indexes[0] if indexes else ""
         return answer
 
     # --- having the lead --------------------------------------------------------------------
 
-    def _lease(self, term: int, state: str = HELD, to: str = "") -> bytes:
+    def _lease(self, term: int) -> bytes:
         return self.seal.sign(LEASE, {
-            "term": term, "server": self.member.id, "name": self.member.name, "state": state,
-            "to": to, "beat": self.beat_number,
+            "term": term, "server": self.member.id, "name": self.member.name,
+            "state": RELEASED if self.give_to else HELD, "to": self.give_to,
+            "why": self.give_why if self.give_to else "", "beat": self.beat_number,
         })  # fmt: skip
 
     def _sign(self, now: float) -> None:
         for _ in range(2):
-            new = self._lease(self.term, RELEASED if self.give_to else HELD, self.give_to)
+            new = self._lease(self.term)
             swap = {"name": LEASE, "expect": self.lease_raw, "data": new}
             answer = self._ask(swap=swap)
             if answer["swapped"]:
@@ -304,22 +320,22 @@ class Watch:
         self._let_go(OFF)
         self.next_beat = self.clock()
         self.told["fence"] = True
+        name = self.member.name
+        why = self.trouble or f"{name} selbst stand eine Weile still."
         self.work.tell(
-            f"Dienste auf {self.member.name} angehalten",
-            "Das NAS war nicht zu erreichen. Sobald es wieder da ist, geht es von selbst weiter.",
+            f"Dienste auf {name} angehalten",
+            f"{why} Ist das vorbei, laufen sie von selbst weiter.",
         )
 
     def _let_go(self, role: str) -> None:
         self._stop()
-        self.role, self.phase, self.give_to = role, "", ""
-        self.watched = self.watched_since = None
-        self.failures = 0
+        self._not_active(role)
 
     def _read_wish(self, raw: bytes) -> None:
         wish = self.seal.read(WISH, raw)
         if wish and wish.get("term") == self.term and wish.get("to") != self.member.id:
             if self.peer.fresh(self.clock()):
-                self._hand_over()
+                self._hand_over("Gewechselt per Befehl")
             else:  # it may have started just now: look once or twice more
                 self.waited += 1
                 if self.waited < 4:
@@ -328,19 +344,23 @@ class Watch:
         self.waited = 0
         self.box.exchange(delete=[WISH])
 
-    def _hand_over(self) -> None:
+    def _hand_over(self, why: str) -> None:
         self.say(f"Wechsel zu {self.peer.record['name']}: Dienste anhalten, letzte Kopie machen.")
-        self.phase = HANDING
+        self.phase, self.give_why = HANDING, why
         gate.close_gate()
         self.work.kill()
         self.work.start("final")
 
     def _given(self) -> None:
         self.say("Der andere Server ist dran.")
-        self.role, self.phase, self.give_to = STANDBY, "", ""
-        self.watched = self.watched_since = None
+        self._not_active(STANDBY)
         with contextlib.suppress(BoxError):
             self.box.exchange(delete=[WISH])
+
+    def _not_active(self, role: str) -> None:
+        self.role, self.phase, self.give_to = role, "", ""
+        self.watched = self.watched_since = self.docker_gone = None
+        self.failures = 0
 
     # --- not having the lead ----------------------------------------------------------------
 
@@ -375,7 +395,7 @@ class Watch:
             if mine and lease["state"] == HELD:
                 return ""
             if lease["state"] == RELEASED and lease["to"] == self.member.id:
-                return "Gewechselt per Befehl"
+                return str(lease["why"])
         if now - self.watched_since >= PATIENCE:
             return f"{lease['name']} hat sich {PATIENCE // 60} Minuten nicht gemeldet"
         return None
@@ -438,23 +458,19 @@ class Watch:
             if self.must_stop:
                 self.next_try = now + RETRY
             return
-        if done.name in ("bring", "start") and self.role == ACTIVE:
+        if self.role == ACTIVE:
+            self._without_docker(done, now)
+        if done.name in ("bring", "start") and self.role == ACTIVE and self.phase != HANDING:
             if done.ok:
-                self.failures = 0
                 if done.name == "bring":
-                    self.phase = STARTING
+                    self.phase, self.failures = STARTING, 0
                 else:
                     self._runs(now, done.text)
                 return
             self.failures += 1
             self.next_try = now + 30
-            if self.failures == 3 and done.name == "bring":
-                self.say("Übernehmen geht nicht. Dieser Server gibt wieder ab.")
-                self.not_before = now + 2 * SILENT
-                self.give_to = str(self.peer.record.get("id", "")) or "nobody"
-                self.next_beat = now
             if self.failures == 3:
-                self.work.tell(f"{self.member.name} kann nicht übernehmen", done.text)
+                self._three_times(done, now)
         elif done.name == "final" and self.phase == HANDING:
             if done.ok:
                 self.give_to = str(self.peer.record["id"])
@@ -466,6 +482,53 @@ class Watch:
             self.next_practice = now + COPY
         elif done.name == "copy" and not done.ok:
             self.next_copy = now + 60
+
+    def _three_times(self, done: Done, now: float) -> None:
+        """What did not work three times will not work now."""
+        name = self.member.name
+        if done.name == "bring":
+            self.say("Übernehmen geht nicht. Dieser Server gibt wieder ab.")
+            self.work.tell(f"{name} kann nicht übernehmen", done.text)
+            self.not_before = now + 2 * SILENT
+            self.give_to = str(self.peer.record.get("id", "")) or "nobody"
+            self.give_why = f"{name} konnte nicht übernehmen"
+            self.next_beat = now
+        elif done.text == NO_DOCKER:
+            self._tell_of_docker()
+        else:  # everything that can run does (``pairjobs.start``)
+            why = f"{self.why}. " if self.why else ""
+            self.work.tell(f"Auf {name} läuft nicht alles", why + done.text)
+            self.why = ""
+            self._runs(now, "")
+
+    def _without_docker(self, done: Done, now: float) -> None:
+        """This server lives, but its services do not. The other one can do better."""
+        name = self.member.name
+        if done.text != NO_DOCKER:
+            self.docker_gone = None
+            if self.phase == RUNNING and self.told.pop("docker", False):
+                self.work.tell(f"Docker auf {name} antwortet wieder", "Die Kopien gehen weiter.")
+        elif self.docker_gone is None:
+            self.docker_gone = now
+        elif now - self.docker_gone >= GIVE_UP and self.phase != HANDING:
+            if self._peer_can(now):
+                self._hand_over(f"Docker auf {name} antwortet nicht")
+            else:
+                self._tell_of_docker()
+
+    def _tell_of_docker(self) -> None:
+        """Once: if it is so on both servers, the lead goes to and fro."""
+        if not self.told.get("docker"):
+            self.told["docker"] = True
+            self.work.tell(
+                f"Docker auf {self.member.name} antwortet nicht",
+                "Dort startet nichts, und es gibt keine neuen Kopien. Nachsehen: "
+                "sudo systemctl status docker",
+            )
+
+    def _peer_can(self, now: float) -> bool:
+        """Is the other server there, and does Docker answer to it?"""
+        return self.peer.fresh(now) and self.peer.record.get("problem") != NO_DOCKER
 
     def _note(self, done: Done) -> None:
         """Remember what went wrong until the same work goes well."""
@@ -479,15 +542,16 @@ class Watch:
             self.told.pop("problem", None)
 
     def _runs(self, now: float, text: str) -> None:
-        self.phase = RUNNING
+        self.phase, self.failures = RUNNING, 0
+        stood = [self.told.pop(what, False) for what in ("fence", "docker")]
         self.next_copy = self.next_beat = now  # the other server may know at once
         if self.why:
             self.work.tell(
                 f"{self.member.name} hat übernommen",
-                f"{self.why}. Alles läuft jetzt auf {self.member.name}. {text}".strip(),
+                f"{self.why}. Die Dienste laufen jetzt auf {self.member.name}. {text}".strip(),
             )
-        elif self.told.pop("fence", False):
-            self.work.tell(f"Dienste auf {self.member.name} laufen wieder", "Das NAS ist da.")
+        elif any(stood):
+            self.work.tell(f"Dienste auf {self.member.name} laufen wieder", "Alles wie vorher.")
         self.why = ""
 
     # --- the other server -------------------------------------------------------------------
@@ -500,9 +564,8 @@ class Watch:
             self.work.tell(f"arr auf {self.member.name}: es klemmt", self.problem)
         if self.role != ACTIVE or not self.peer.record or self.trouble:
             return
-        name = self.peer.record["name"]
-        silent = self.peer.seen is None or now - self.peer.seen > SILENT
-        if silent and not self.told.get("peer") and self.peer.seen is not None:
+        name, silent = self.peer.record["name"], self.peer.silent(now)
+        if silent and not self.told.get("peer"):
             self.told["peer"] = True
             self.work.tell(f"{name} meldet sich nicht", f"Fällt jetzt auch {self.member.name} aus, "
                            "übernimmt niemand.")  # fmt: skip
@@ -516,7 +579,8 @@ class Watch:
         peer = self.peer
         age = None if peer.seen is None else now - peer.seen
         pair.save_status({
-            "at": now, "name": self.member.name, "id": self.member.id, "term": self.term,
+            "at": now, "up": now - self.began,
+            "name": self.member.name, "id": self.member.id, "term": self.term,
             "role": self.role, "phase": self.phase, "job": self.work.running, "why": self.why,
             "trouble": self.trouble, "problem": self.problem, "newest": self.newest,
             "quiet": now - self.watched_since if self.watched_since is not None else None,
