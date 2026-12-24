@@ -365,5 +365,8 @@ def test_a_file_that_only_says_it_is_huge(tmp_path: Path) -> None:
     file = tmp_path / "x.db"
     file.write_bytes(b"x")
     os.truncate(file, 10 * 1000**4)
-    with pytest.raises(UserError, match="gibt sich als 10000 GB groß aus"):
-        backup.measure([(tmp_path, "arr")])
+    try:
+        with pytest.raises(UserError, match="gibt sich als 10000 GB groß aus"):
+            backup.measure([(tmp_path, "arr")])
+    finally:
+        file.unlink()  # `docker build --target check` would pack all of it into its layer
