@@ -192,6 +192,27 @@ def mount_options(plan: Plan, credentials: Path, puid: int, pgid: int) -> List[s
     return options
 
 
+def own_options(options: str) -> str:
+    """What the person added themselves (``vers=2.1``) in the options of arr's fstab line."""
+    arr = {"guest", "forceuid", "forcegid", *SMB_MODES, *BASE_OPTIONS}
+    named = {"credentials", "uid", "gid"}
+    parts = [part for part in options.split(",") if part]
+    return ",".join(p for p in parts if p not in arr and p.split("=", 1)[0] not in named)
+
+
+def login_text(plan: Plan) -> str:
+    """The content of ``nas.credentials``."""
+    text = f"username={plan.user}\npassword={plan.password}\n"
+    return text + (f"domain={plan.domain}\n" if plan.domain else "")
+
+
+def read_login(text: str) -> Dict[str, str]:
+    """``username``, ``password`` and ``domain`` out of ``nas.credentials``."""
+    return {
+        key: value for key, eq, value in (line.partition("=") for line in text.splitlines()) if eq
+    }
+
+
 # --- /etc/fstab --------------------------------------------------------------------------------
 
 

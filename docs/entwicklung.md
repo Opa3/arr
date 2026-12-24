@@ -26,6 +26,8 @@ src/arrcli/
   nascli.py              `arr nas` und die Fragen des Assistenten (auch aus `arr install`)
   newt.py                Pangolin-Newt: was es erreichen darf (reine Funktionen), Warnungen, Fragen
   newtcli.py             `arr newt`: ansehen, freigeben, zurücknehmen
+  backup.py              eine Sicherung schreiben, lesen, auspacken und an ihren Platz tauschen
+  backupcli.py           `arr backup`, `arr restore`: Fragen, Docker, was auf einem neuen Server anders ist
   custom.py              `arr custom`: eigene Dienste in compose.custom.yaml
   tui.py                 die Oberfläche (`arr` ohne Befehl): curses, Menüs, Logs, Pakete
   progress.py            Paket-Änderung im Hintergrund: Fortschritt, Log, Fragen an die Oberfläche
@@ -275,7 +277,12 @@ Im Dezember 2026 einmal von Hand durchgespielt, vor 0.4.0: die echten Images in 
 - Caddy ohne TLS: die Namen öffnen, wenn ein Dienst eingerichtet ist (`caddy reload` im laufenden
   Container)
 - Pakete dazunehmen und entfernen, `arr update` auf eine andere Version der Apps, ein anderer
-  Benutzer (`PUID`, `PGID`), `arr backup`, Auspacken und `arr config apply`
+  Benutzer (`PUID`, `PGID`)
+- der Umzug auf einen zweiten Server (ein zweiter Docker-Dienst in einem eigenen Netz, mit eigener
+  Adresse): `arr backup --move`, `install.sh --restore` in andere Ordner, danach dieselben Anmeldungen,
+  API-Keys, Verbindungen und Torrents; auf dem alten Server bleibt nach einem Neustart von Docker alles
+  gestoppt. Dazu `arr restore` auf demselben Server, mit einer Sicherung von 0.4.0, über kaputte Dateien
+  hinweg, und zurück zum alten Stand, wenn ein Port belegt ist
 - der Umstieg einer Installation von 0.3.0: `arr self-update`, `arr update`, `arr connect`
 - die Oberfläche in `tmux`, und `get.sh` gegen das echte GitHub
 - Watchtower, Autoheal, Dockhand und Newt (mit `cap_drop: ALL`) starten und laufen
@@ -301,7 +308,7 @@ probiert:
   Meldungen, auf die `explain_mount_error` zielt (aus den Handbüchern und Beispielen, nicht an
   Geräten geprüft), die Auflistung der Freigaben mit `showmount` und `smbclient`, Hardlinks und
   Besitzer über SMB mit `forceuid`, die Reihenfolge beim Hochfahren mit `docker.service` und
-  `RequiresMountsFor=`, ein LXC-Container
+  `RequiresMountsFor=`, ein LXC-Container; ebenso, dass `arr restore` es auf dem neuen Server einbindet
 - die Installation von Docker auf echten Systemen: das Skript von get.docker.com ist bekannt,
   aber von `install.sh` nur im Trockenlauf geprüft; die Pakete für Arch (`docker`,
   `docker-compose`) und openSUSE (`docker`, `docker-compose`) stammen aus den Paketlisten der

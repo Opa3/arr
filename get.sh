@@ -7,6 +7,7 @@
 # `arr` command and starts `arr install`. Everything after `bash -s --` goes to install.sh:
 #
 #   curl -fsSL .../get.sh | sudo bash -s -- --packages audiobooks,movies -y
+#   curl -fsSL .../get.sh | sudo bash -s -- --restore arr-backup-….tar.gz
 #
 # arr is public: no account and no token is needed. Only for a private copy of your own (ARR_REPO),
 # give a token with read access as GITHUB_TOKEN (or ARR_GITHUB_TOKEN) in the environment. It is

@@ -229,6 +229,42 @@ class Docker:
         except ValueError:
             return {}
 
+    def mounts(self, names: List[str]) -> List[Tuple[str, str]]:
+        """What these services mount: ``("bind", "/srv/x")`` and ``("volume", "arr_data")``."""
+        config = self._config()
+        services, volumes = config.get("services") or {}, config.get("volumes") or {}
+        found: List[Tuple[str, str]] = []
+        for name in names:
+            for mount in (services.get(name) or {}).get("volumes") or []:
+                kind, source = mount.get("type", ""), mount.get("source", "")
+                if kind == "volume" and source:
+                    source = (volumes.get(source) or {}).get("name") or source
+                if kind in ("bind", "volume") and source and (kind, source) not in found:
+                    found.append((kind, source))
+        return found
+
+    def gateways(self) -> List[str]:
+        """The addresses this server has in docker's networks (empty if docker does not say)."""
+        try:
+            names = self._read(["docker", "network", "ls", "--quiet"]).split()
+            form = "{{range .IPAM.Config}}{{.Gateway}} {{end}}"
+            command = ["docker", "network", "inspect", "--format", form, *names]
+            return self._read(command).split() if names else []
+        except UserError:
+            return []
+
+    def down(self) -> None:
+        """Remove the containers and the network. If the files of arr are broken, compose still
+        finds them by the name of the project (from a folder without a compose file)."""
+        try:
+            self.compose("down")
+        except UserError:
+            done = subprocess.run(
+                ["docker", "compose", "--project-name", PROJECT, "down"], check=False, cwd="/"
+            )
+            if done.returncode != 0:
+                raise
+
     def validate(self) -> Optional[str]:
         """``docker compose config`` on the generated files: None if fine, else the error."""
         cmd = self.base() + ["config", "--quiet"]

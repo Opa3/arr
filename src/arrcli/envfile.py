@@ -43,10 +43,16 @@ def read(path: Path) -> Dict[str, str]:
 
 def read_raw(path: Path) -> Dict[str, str]:
     """The text behind each ``KEY=``, as it is in the file."""
+    return parse_raw(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def parse(text: str) -> Dict[str, str]:
+    return {key: unquote(raw) for key, raw in parse_raw(text).items()}
+
+
+def parse_raw(text: str) -> Dict[str, str]:
     values: Dict[str, str] = {}
-    if not path.exists():
-        return values
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
