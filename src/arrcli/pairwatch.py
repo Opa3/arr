@@ -534,7 +534,7 @@ class Watch:
             return
         self.work.kill()
         self._remember(term=term, wishes=[])
-        self.lease_raw, self.signed, self.sure = new, now, False
+        self.lease, self.lease_raw, self.signed, self.sure = None, new, now, False
         self.role, self.phase = ACTIVE, BRINGING if self.lead.behind else STARTING
         self.why, self.failures, self.next_try = self.lead.why, 0, now
         self.say(f"Dieser Server übernimmt. {self.why}." if self.why

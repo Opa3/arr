@@ -282,6 +282,21 @@ def test_the_active_server_dies(world: World) -> None:
     assert not world.both
 
 
+def test_who_has_the_services_is_no_old_news(world: World) -> None:
+    """The one that took over loses the NAS: it does not say that the other one has them."""
+    one, two = world.one, world.two
+    one.crash()
+    world.until(lambda: two.up, 400)
+    one.boot()
+    world.run(60)
+    assert pair.load_status()["holder"] == ""
+    two.box.reachable = False
+    world.run(110)
+    two.here()
+    status = pair.load_status()
+    assert (status["role"], status["holder"]) == (OFF, "")
+
+
 def test_what_a_takeover_tells(world: World) -> None:
     two = world.two
     two.work.notes = {"bring": "Es fehlt die neueste Kopie.", "start": "Es kam 1 Download dazu."}
