@@ -467,10 +467,10 @@ class Docker:
             values[key] = value
         return values
 
-    def project_containers(self, running: bool = False) -> List[str]:
+    def project_containers(self, running: bool = False, form: str = "{{.ID}}") -> List[str]:
         """The ids of the containers of arr, also when its files are broken."""
         return self._read(
-            ["docker", "ps", "--quiet", *([] if running else ["--all"]),
+            ["docker", "ps", "--format", form, *([] if running else ["--all"]),
              "--filter", f"label=com.docker.compose.project={PROJECT}"]
         ).split()  # fmt: skip
 
@@ -484,9 +484,9 @@ class Docker:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 subprocess.run(["docker", *command, *found], capture_output=True, check=False,
                                timeout=seconds + 20)  # fmt: skip
-        left = self.project_containers(running=True)
+        left = self.project_containers(running=True, form="{{.Names}}")
         if left:
-            raise UserError(f"{len(left)} Container lassen sich nicht anhalten.")
+            raise UserError(f"Lässt sich nicht anhalten: {', '.join(sorted(left))}.")
 
     def images(self) -> Dict[str, str]:
         """The images the containers of arr really run: ``name: name@sha256:…``. Empty text for one

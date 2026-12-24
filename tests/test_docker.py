@@ -41,7 +41,7 @@ class Shell:
         code, out, err = 0, self.answer, ""
         if command[1] == "network":
             code = 0 if self.network else 1
-        elif command[1:3] == ["ps", "--quiet"]:
+        elif command[1:3] == ["ps", "--format"]:
             out = " ".join(line.split("|")[0] for line in self.containers.splitlines())
         elif command[1] == "inspect":
             out = self.containers
@@ -293,6 +293,32 @@ def test_down_works_with_broken_files_too(tmp_path: Path, monkeypatch: pytest.Mo
     codes["--project-name"] = 1
     with pytest.raises(UserError):
         docker.down()
+
+
+def test_what_does_not_stop_is_killed_and_then_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service that waits for a NAS that is gone may survive both."""
+    docker, asked = installed(tmp_path, ["movies"]), []
+    ends = {"stop": {"radarr", "jellyfin"}, "kill": {"jellyfin"}}
+    running = {"radarr", "jellyfin", "qbittorrent"}
+
+    def run(command: List[str], **kwargs: Any) -> Any:
+        asked.append(command[1])
+        if command[1] == "ps":
+            assert "--all" not in command
+            return subprocess.CompletedProcess(command, 0, "\n".join(running), "")
+        assert set(command[-len(running) :]) == running
+        running.intersection_update(set(running) - ends.get(command[1], set()))
+        return subprocess.CompletedProcess(command, 1, "", "")
+
+    monkeypatch.setattr("arrcli.docker.subprocess.run", run)
+    with pytest.raises(UserError, match=r"^Lässt sich nicht anhalten: qbittorrent\.$"):
+        docker.halt()
+    assert asked == ["ps", "stop", "ps", "kill", "ps"]
+    running.clear()
+    docker.halt()
+    assert asked[5:] == ["ps"]
 
 
 def test_every_own_service_of_a_pair_is_behind_the_gate(
