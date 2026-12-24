@@ -4,6 +4,32 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+### Neu
+
+- **Zwei Server, einer springt ein**: mit `arr pair` haben zwei Server dieselben Dienste und
+  Einstellungen, die Medien liegen auf einem NAS. Die Dienste laufen immer nur auf einem. Fällt er aus,
+  übernimmt der andere von selbst, nach etwa vier Minuten. Alles dazu: [Zwei Server](docs/zwei-server.md).
+  - `sudo arr pair setup` auf dem Server, der alles hat, `sudo arr pair join` auf dem zweiten. Danach
+    kommen Änderungen und Images von selbst mit.
+  - `sudo arr pair switch` wechselt auf Wunsch, zum Beispiel vor einem Update des Servers. Dabei geht
+    nichts verloren; bei einem Ausfall höchstens, was in den letzten fünf Minuten geschah.
+  - Die Einstellungen kommen alle fünf Minuten verschlüsselt aufs NAS, nur was sich geändert hat, ohne
+    die Dienste anzuhalten.
+  - Damit die Dienste nicht auf beiden laufen, hält ein Server seine an, sobald er das NAS nicht mehr
+    erreicht, und Docker startet dort nichts mehr von selbst, auch nicht nach einem Stromausfall.
+  - Mit Pangolin merkt von außen niemand etwas: jede Ressource bekommt ein zweites Ziel.
+  - Auf Wunsch eine Nachricht aufs Handy (ntfy) oder an Discord: `sudo arr config set ARR_NOTIFY_URL`.
+  - In der Oberfläche: Taste `z`.
+
+### Geändert
+
+- Datenbanken der Dienste werden beim Sichern strenger geprüft.
+
+### Behoben
+
+- Ein Dienst, der einmal nicht starten konnte, weil sein Port belegt war, lief beim nächsten Start ohne
+  Netz, und Docker meldete trotzdem Erfolg. `arr` legt so einen Container jetzt neu an.
+
 ## [0.5.0] - 2026-12-24
 
 Neue Installationen starten mit AudioARR 0.17.0 und Filmarr 0.8.0.

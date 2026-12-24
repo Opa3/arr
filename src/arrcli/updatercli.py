@@ -10,7 +10,7 @@ import argparse
 import os
 from typing import Dict, List, Tuple
 
-from arrcli import install, prepare, safeupdate, systemd, updater
+from arrcli import gate, install, prepare, safeupdate, systemd, updater
 from arrcli.catalog import SERVICES, service_titles, updatable
 from arrcli.config import State
 from arrcli.connect.apps import App
@@ -162,4 +162,6 @@ def run(ctx: Context) -> int:
 
 
 def cmd_updater(ctx: Context, a: argparse.Namespace) -> int:
+    if a.action != "status":
+        gate.require_open(ctx.home.path)  # of two servers only the one that runs the apps
     return {"on": switch_on, "off": switch_off, "status": status, "run": run}[a.action](ctx)

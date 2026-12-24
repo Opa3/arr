@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import IO, Any, Dict, Iterator, List, NamedTuple
+from typing import IO, Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 from arrcli import backup, files, gate
 from arrcli.ui import UserError
@@ -37,14 +37,30 @@ _LOADED_AGAIN = {"recyclarr/resources"}
 
 _SQLITE = b"SQLite format 3\0"
 _COPY = """
-import contextlib, sqlite3, sys, urllib.parse
-source, target = sys.argv[1:]
+import contextlib, os, sqlite3, stat, sys, urllib.parse
+
+def as_meant(which):
+    files = {}
+    for name in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):
+            info = os.stat(f"/proc/self/fd/{name}")
+            if stat.S_ISREG(info.st_mode):
+                files[f"{info.st_dev}:{info.st_ino}"] = os.readlink(f"/proc/self/fd/{name}")
+    base = files.pop(which, None)
+    return base and all(name in (base + "-wal", base + "-shm") for name in files.values())
+
+source, target, which = sys.argv[1:]
 address = f"file:{urllib.parse.quote(source)}?mode=ro"
 with contextlib.closing(sqlite3.connect(address, uri=True, timeout=30)) as old:
+    old.execute("select count(*) from sqlite_master").fetchone()
+    if not as_meant(which):
+        sys.exit("inzwischen liegt dort eine andere")
     with contextlib.closing(sqlite3.connect(target)) as new:
         old.backup(new)
 """
-"""SQLite's own way to copy a database while a service writes to it."""
+"""SQLite's own way to copy a database while a service writes to it. It takes a path, and the folder
+belongs to the service, which could put a link there to what is not its own. So once all is open,
+this looks: is it the file that was meant, with nothing but its own ``-wal`` and ``-shm``?"""
 
 
 # --- what belongs to it --------------------------------------------------------------------------
@@ -80,8 +96,25 @@ class Found(NamedTuple):
     name: str
 
 
-def walk(places: Dict[str, Path]) -> Iterator[Found]:
-    """Everything that is wanted, folders before what is in them."""
+Notes = List[Tuple[str, str]]
+"""Files (``path`` as in a copy) and what is wrong with them."""
+
+
+def walk(places: Dict[str, Path], strange: Optional[Notes] = None) -> Iterator[Found]:
+    """Everything that is wanted, folders before what is in them. What no service makes by itself
+    (``backup.check_depth``, ``check_hollow``) is an error, or with ``strange`` it is left out and
+    named in there: one service must not keep the settings of all others out of a copy."""
+
+    def fine(path: str, check: Callable[..., None], *args: Any) -> bool:
+        try:
+            check(*args)
+        except UserError as error:
+            if strange is None:
+                raise
+            strange.append((path, str(error)))
+            return False
+        return True
+
     for top, root in places.items():
         others = {os.path.abspath(p) for p in places.values() if p != root}
         try:
@@ -91,7 +124,9 @@ def walk(places: Dict[str, Path]) -> Iterator[Found]:
         try:
             for where, folders, names, here in os.fwalk(".", dir_fd=opened_root):
                 inner = "" if where == "." else where[2:] + "/"
-                backup.check_depth(inner.rstrip("/"), root)
+                if not fine(f"{top}/{inner}", backup.check_depth, inner.rstrip("/"), root):
+                    folders[:] = []
+                    continue
                 yield Found(f"{top}/{inner}".rstrip("/"), os.fstat(here), here, ".")
                 for name in sorted([*folders, *names]):
                     path = f"{top}/{inner}{name}"
@@ -108,8 +143,8 @@ def walk(places: Dict[str, Path]) -> Iterator[Found]:
                         continue
                     if name in folders:  # a link to a folder
                         folders.remove(name)
-                    if wanted(path):
-                        backup.check_hollow(info, root / inner / name)
+                    where_it_is = root / inner / name
+                    if wanted(path) and fine(path, backup.check_hollow, info, where_it_is):
                         yield Found(path, info, here, name)
         finally:
             os.close(opened_root)
@@ -153,15 +188,17 @@ def opened(found: Found, places: Dict[str, Path]) -> Iterator[IO[bytes]]:
             source.seek(0)
             yield source
             return
-    top, _, rest = found.path.partition("/")
-    with _database(places[top] / rest, found.info) as copy:
-        yield copy
+        info = os.fstat(source.fileno())
+        top, _, rest = found.path.partition("/")
+        with _database(places[top] / rest, info) as copy:
+            yield copy
 
 
 @contextlib.contextmanager
 def _database(source: Path, info: os.stat_result) -> Iterator[IO[bytes]]:
-    """A copy of a database in use. It is made as the user the database belongs to: SQLite may
-    leave files next to it, and what root makes there the service could not write any more."""
+    """A copy of a database in use, the very file ``info`` is about. It is made as the user the
+    database belongs to: SQLite may leave files next to it, and what root makes there the service
+    could not write any more."""
     owner: Dict[str, Any] = {}
     if os.geteuid() == 0:
         owner = {"user": info.st_uid, "group": info.st_gid, "extra_groups": []}
@@ -170,9 +207,10 @@ def _database(source: Path, info: os.stat_result) -> Iterator[IO[bytes]]:
     try:
         if owner:
             os.chown(folder, info.st_uid, info.st_gid)
-        problem = _run_sqlite(source, folder / "db", owner)
+        which = f"{info.st_dev}:{info.st_ino}"
+        problem = _run_sqlite(source, folder / "db", which, owner)
         if owner and "unable to open" in problem:  # a folder above lets only root through
-            problem = _run_sqlite(source, folder / "db", {})
+            problem = _run_sqlite(source, folder / "db", which, {})
         if problem:
             raise UserError(f"die Datenbank ließ sich nicht kopieren ({problem})")
         handle = os.open(folder / "db", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -182,9 +220,9 @@ def _database(source: Path, info: os.stat_result) -> Iterator[IO[bytes]]:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def _run_sqlite(source: Path, target: Path, owner: Dict[str, Any]) -> str:
+def _run_sqlite(source: Path, target: Path, which: str, owner: Dict[str, Any]) -> str:
     """Empty, or what went wrong."""
-    command = [sys.executable, "-I", "-c", _COPY, str(source), str(target)]
+    command = [sys.executable, "-I", "-c", _COPY, str(source), str(target), which]
     try:
         done = subprocess.run(
             command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,

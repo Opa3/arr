@@ -35,6 +35,8 @@ def isolated_home_pointer(
     monkeypatch.setattr(systemd.Watch, "available", staticmethod(lambda: False))
     monkeypatch.setenv("ARR_HOME_FILE", str(tmp_path_factory.mktemp("pointer") / "home"))
     monkeypatch.delenv("ARR_HOME", raising=False)
+    # Nor what a pair of servers keeps in /run.
+    monkeypatch.setenv("ARR_PAIR_RUN", str(tmp_path_factory.mktemp("run")))
 
 
 @pytest.fixture

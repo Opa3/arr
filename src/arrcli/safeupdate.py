@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
-from arrcli import envfile, files, nas
+from arrcli import envfile, files, gate, nas
 from arrcli.catalog import SERVICES, updatable
 from arrcli.config import Home, config_folders
 from arrcli.context import Context
@@ -46,6 +46,8 @@ KEEP = 3
 """Copies of the settings kept per app."""
 SPARE = 200 * 1000**2
 """Bytes that have to stay free besides the copy."""
+PAIR_COPY = 20
+"""Seconds a command waits for the copy that goes to the other server of a pair."""
 
 STEP_WORDS = {
     "check": "auf GitHub nachsehen",
@@ -218,17 +220,29 @@ def backups(home: Home, name: str) -> List[Path]:
 
 @contextlib.contextmanager
 def alone(home: Home, wait: bool) -> Iterator[None]:
-    """One update at a time. ``wait`` False: a ``UserError`` if another one runs."""
+    """One update at a time. ``wait`` False: a ``UserError`` if another one runs. On a pair of
+    servers it may also be the copy for the other one, and that is done soon."""
     try:
         ensure_folder(folder(home), 0o700)
         handle = open(folder(home) / "lock", "a", encoding="utf-8")  # noqa: SIM115
     except PermissionError:
         raise UserError(f"{folder(home)} gehört root: denselben Befehl mit sudo.") from None
+    pair = gate.paired(home.path)
+    deadline = time.monotonic() + (PAIR_COPY if pair else 0)
     with handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-        except BlockingIOError:
-            raise UserError("Gerade läuft schon ein Update. Stand: arr updater") from None
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+                break
+            except BlockingIOError:
+                if time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    continue
+                other = " oder die Kopie für den zweiten Server" if pair else ""
+                more = " und arr pair status" if pair else ""
+                raise UserError(
+                    f"Gerade läuft schon ein Update{other}. Stand: arr updater{more}"
+                ) from None
         yield
 
 

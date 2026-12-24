@@ -23,6 +23,7 @@ from arrcli import (
     backrest,
     backup,
     foreign,
+    gate,
     install,
     nascli,
     prepare,
@@ -156,6 +157,7 @@ def cmd_backup(ctx: Context, a: argparse.Namespace) -> int:
     file = target / f"arr-backup-{datetime.now():%Y-%m-%d-%H%M%S}.tar.gz"
     parts = backup.sources(home)
     if a.move:
+        gate.require_single(home.path, "ein Umzug")
         c.warn("Für den Umzug bleiben die Dienste auf diesem Server danach gestoppt.")
         if not c.confirm("Weiter?", default=True):
             c.say("Abgebrochen.")
@@ -276,6 +278,8 @@ class Target:
     """There is an installation, and the backup takes its place."""
     share: Dict[str, str] = field(default_factory=dict)
     """The NAS that is mounted already (only if ``replaces``)."""
+    own: Dict[str, str] = field(default_factory=dict)
+    """What this server of a pair has for itself in ``.env``. The backup may be from the other."""
     plan: Optional[Plan] = None
     """The NAS that has to be mounted."""
 
@@ -289,6 +293,8 @@ def cmd_restore(ctx: Context, a: argparse.Namespace) -> int:
     given = a.file or (c.ask("Die Sicherung (Datei oder Ordner)") if c.interactive else "")
     if not given:
         raise UserError("Welche Sicherung? arr restore DATEI oder ORDNER")
+    if not a.dry_run:
+        gate.require_open(ctx.home.path)
     path = Path(given).expanduser().resolve()
     if path.is_file():
         checksum = (a.sha256 or "").strip().lower()
@@ -424,6 +430,8 @@ def _target(ctx: Context, a: argparse.Namespace, saved: Backup) -> Target:
     if not now.get("MEDIA_ROOT"):
         given = bool(a.media_dir)
         _check_place(Path(target.media), "die Medien", "--media-dir", given, empty=False)
+    if gate.paired(home.path):
+        target.own = {key: now[key] for key in gate.OWN if key in now}
     return target
 
 
@@ -720,6 +728,7 @@ def _adapt(target: Target, saved: Backup) -> None:
         state.nas = dict(saved.state.nas)  # ``apply_for_install`` has put it there
     else:
         state.nas = dict(target.share)
+    env.update(target.own)
     env.update(
         CONFIG_ROOT=str(target.config),
         MEDIA_ROOT=target.media,

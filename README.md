@@ -86,6 +86,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   (`.env`), Geheimnisse nie in der Befehlszeile
 - `arr newt status | allow | deny`: was Newt (Pangolin) erreichen darf; vorgegeben nur die Dienste für
   Leute, in einem eigenen Docker-Netz
+- `arr pair setup | join | status | switch | code | leave`: [zwei Server](docs/zwei-server.md) mit
+  denselben Diensten und einem gemeinsamen NAS; fällt einer aus, übernimmt der andere von selbst
 - `arr updater status | on | off`: AudioARR und Filmarr aus der App heraus aktualisieren, mit
   Sicherung und Rückweg, ohne ihnen Docker-Zugang zu geben; `arr update audioarr` macht dasselbe
   von Hand
@@ -99,6 +101,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   MyAnonamouse, Domain und Reverse Proxy, Einstellungen und
   Geheimnisse, eigene Dienste, was nach der Installation von Hand bleibt, aktualisieren, sichern, auf einen
   neuen Server umziehen, Fehlersuche
+- [Zwei Server](docs/zwei-server.md): einer springt ein, wenn der andere ausfällt; einrichten, wechseln,
+  Pangolin mit zwei Zielen, was dabei verloren gehen kann
 - [Dienste verbinden](docs/verbinden.md): `arr connect` trägt die Dienste ineinander ein (Radarr,
   Sonarr, Prowlarr, Download-Clients, Bazarr, Seerr, FlareSolverr, Unpackerr, Recyclarr) und in
   AudioARR und Filmarr;
@@ -112,7 +116,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 
 Automatisch getestet gegen Nachbauten der Apps und mit `docker compose config` für jede
 Paket-Kombination (Python 3.9 bis 3.13). Dazu einmal von Hand mit den echten Diensten in Docker
-durchgespielt: Installation, Verbindungen, VPN, Sicherung, Umzug auf einen zweiten Server, Update.
+durchgespielt: Installation, Verbindungen, VPN, Sicherung, Umzug auf einen zweiten Server, Update, zwei
+Server, von denen einer ausfällt.
 **Noch nicht probiert** sind ein echter Download bis in die Bibliothek, ein echter VPN-Anbieter, ein
 echtes NAS und ein echtes Zertifikat; die ganze Liste steht in [Entwicklung](docs/entwicklung.md).
 Nicht enthalten: Indexer in Prowlarr, die trägst du selbst ein.

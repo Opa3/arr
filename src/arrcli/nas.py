@@ -24,7 +24,7 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import unquote
 
 from arrcli.ui import UserError
@@ -305,6 +305,8 @@ class Mount:
     fstype: str
     source: str
     options: str = ""
+    device: str = ""
+    """``major:minor``. The same share mounted anew has another one."""
 
     @property
     def network(self) -> bool:
@@ -334,7 +336,8 @@ def parse_mountinfo(text: str) -> List[Mount]:
         fields, rest = head.split(), tail.split()
         if not separator or len(fields) < 6 or len(rest) < 2:
             continue
-        mounts.append(Mount(fstab_unescape(fields[4]), rest[0], fstab_unescape(rest[1]), fields[5]))
+        point, source = fstab_unescape(fields[4]), fstab_unescape(rest[1])
+        mounts.append(Mount(point, rest[0], source, fields[5], fields[2]))
     return mounts
 
 
@@ -403,8 +406,11 @@ class System:
         group: Optional[int] = None,
     ) -> Result:
         """Run a command; never raises. ``user`` and ``group`` (numbers) run it as someone else
-        (needs root)."""
-        extra = {"user": user, "group": group, "extra_groups": []} if user is not None else {}
+        (needs root). That one does not get our environment: there may be passwords in it."""
+        extra: Dict[str, Any] = {}
+        if user is not None:
+            extra = {"user": user, "group": group, "extra_groups": []}
+            env = env or {"PATH": os.environ.get("PATH", "")}
         try:
             done = subprocess.run(
                 list(args), capture_output=True, text=True, check=False, timeout=timeout,

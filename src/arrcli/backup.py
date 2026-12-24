@@ -34,7 +34,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import IO, Any, Callable, Dict, Iterator, List, Optional, Pattern, Tuple, Union
 
-from arrcli import envfile, files
+from arrcli import envfile, files, gate
 from arrcli.config import DEFAULT_HOME, STATE_VERSION, Home, State, state_from
 from arrcli.ui import UserError
 
@@ -110,12 +110,12 @@ class Backup:
 
 
 def _wanted(info: tarfile.TarInfo) -> Optional[tarfile.TarInfo]:
-    """No caches, no older backups (nor the one being written) and nothing an ``arr restore`` left
-    in the folder of arr."""
+    """No caches, no older backups (nor the one being written), nothing an ``arr restore`` left in
+    the folder of arr, and not who this server is in a pair: another one must not be the same."""
     name = info.name.rsplit("/", 1)[-1]
     if ARCHIVE.match(name) or name == STAGE or name.startswith(KEPT):
         return None
-    if info.name == _COPY_FOR_BACKREST:
+    if info.name in (_COPY_FOR_BACKREST, f"{HOME}/{gate.FOLDER}", f"{HOME}/{gate.OVERRIDE}"):
         return None
     skip = _UPDATE_COPIES.match(info.name) or _CACHES.search(info.name)
     return None if skip else info
@@ -556,7 +556,8 @@ def _dress(path: Path, info: tarfile.TarInfo) -> bool:
 
 def is_ours(name: str) -> bool:
     """In a folder that gets a new content: what does not count as something that was there."""
-    return name in (STAGE, "lost+found") or name.startswith(KEPT) or bool(ARCHIVE.match(name))
+    mine = (STAGE, gate.FOLDER, "lost+found")
+    return name in mine or name.startswith(KEPT) or bool(ARCHIVE.match(name))
 
 
 class Exchange:

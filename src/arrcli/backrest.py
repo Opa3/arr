@@ -135,12 +135,22 @@ def _mark(where: Path, number: str) -> Path:
     return where / f".arr-disk-{number}"
 
 
+def drive(home: Home) -> str:
+    """The number of the drive with the backups; empty if arr knows none yet."""
+    return _disk(home)[0]
+
+
+def is_here(env: Dict[str, str], number: str) -> bool:
+    """Is ``BACKUP_ROOT`` the drive with this number?"""
+    return _mark(root(env), number).is_dir()
+
+
 def disk_missing(home: Home, env: Dict[str, str]) -> bool:
     """A drive that is not mounted leaves an empty folder, and the backups would go in there: so
     arr has put a mark on it. A folder and not a file: that can be made on a NAS too, which does
     not let root write (``prepare.create_folders``)."""
     number, where = _disk(home)
-    return bool(number) and where == env["BACKUP_ROOT"] and not _mark(root(env), number).is_dir()
+    return bool(number) and where == env["BACKUP_ROOT"] and not is_here(env, number)
 
 
 def forget_disk(home: Home) -> None:

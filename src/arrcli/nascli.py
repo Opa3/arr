@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import install, nas, prepare
+from arrcli import gate, install, nas, prepare
 from arrcli.config import State
 from arrcli.context import Context
 from arrcli.nas import EXTERN, NFS, SMB, Plan, System
@@ -587,6 +587,7 @@ def _configured(ctx: Context, system: System) -> bool:
 
 def _setup(ctx: Context, system: System, a: argparse.Namespace) -> int:
     c = ctx.console
+    gate.require_single(ctx.home.path, "ein anderer Medienordner")
     installed = ctx.home.installed()
     state = ctx.home.load_state() if installed else State()
     env = ctx.home.env() if installed else {}
@@ -749,6 +750,7 @@ def _mount_again(ctx: Context, system: System) -> int:
 
 def _remove(ctx: Context, system: System) -> int:
     c = ctx.console
+    gate.require_single(ctx.home.path, "das NAS zu entfernen")
     state, _env, mount = _target(ctx, system)
     text = _read_fstab(system)
     block = nas.fstab_block_of(text)

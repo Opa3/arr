@@ -147,8 +147,6 @@ def run(ctx: Context) -> List[Job]:
 # --- systemd -------------------------------------------------------------------------------------
 
 program = systemd.program
-writable_by_others = systemd.writable_by_others
-_quoted = systemd.quoted
 _NOTE = "arr updater on; `arr updater off` removes it"
 
 

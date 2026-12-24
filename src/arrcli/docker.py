@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -10,7 +11,7 @@ import subprocess
 from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Protocol, Tuple
 
-from arrcli import files, nas
+from arrcli import files, gate, nas
 from arrcli.catalog import NEWT, SERVICES, SOCKET_PROXY
 from arrcli.compose import NETWORK, PROJECT
 from arrcli.config import Home, config_folders, owner_of
@@ -36,6 +37,8 @@ class Docker:
         self.sink = sink
         """Where the output of ``compose`` goes instead of the terminal: the screen of ``arr``
         reads it to show how far a command is."""
+        self._read_before: Tuple[List[bytes], Dict[str, List[Tuple[str, str]]]] = ([], {})
+        """The files of compose, and what ``_binds`` found in them."""
 
     def with_sink(self, sink: Sink) -> Docker:
         """The same docker, but its ``compose`` output goes to ``sink``."""
@@ -80,11 +83,53 @@ class Docker:
             "-f", str(self.home.compose_file),
         ]  # fmt: skip
 
+    def _with_own(self) -> List[str]:
+        own = self.home.custom_file
+        return self._base() + (["-f", str(own)] if own.exists() else [])
+
     def base(self) -> List[str]:
-        cmd = self._base()
-        if self.home.custom_file.exists():
-            cmd += ["-f", str(self.home.custom_file)]
+        cmd = self._with_own()
+        if gate.paired(self.home.path) and self._write_override():
+            cmd += ["-f", str(self.home.path / gate.OVERRIDE)]
         return cmd
+
+    def _write_override(self, starting: bool = False) -> bool:
+        """The file that puts every service behind the gate of a pair, the person's own ones too.
+        False if it is out of date and this user may not write it: they can look then, but not
+        start anything (``compose``)."""
+        file = self.home.path / gate.OVERRIDE
+        try:
+            services = self._binds()
+        except UserError:
+            if starting:  # one that is not in there would start again by itself
+                raise
+            return file.exists()
+        if starting and os.geteuid() == 0:
+            sources = {source for mounts in services.values() for source, _ in mounts}
+            gate.hide(self.home.env().get("MEDIA_ROOT", ""), sorted(sources))
+        text = gate.override(services)
+        with contextlib.suppress(OSError):
+            if file.read_text(encoding="utf-8") == text:
+                return True
+        try:
+            files.replace(file, text.encode("utf-8"))
+        except OSError:
+            return False
+        return True
+
+    def _binds(self) -> Dict[str, List[Tuple[str, str]]]:
+        """Every service in the files, also one with a ``profile``, and what it mounts of this
+        server: ``("/mnt/nas", "/data")``. ``UserError`` if compose cannot say it."""
+        names = (self.home.compose_file, self.home.custom_file, self.home.env_file)
+        text = [name.read_bytes() if name.exists() else b"" for name in names]
+        if text != self._read_before[0]:
+            ask = ["--profile", "*", "config", "--format", "json"]
+            try:
+                config = dict(json.loads(self._read([*self._with_own(), *ask])))
+            except ValueError:
+                raise UserError("Docker Compose sagt nicht, was in den Dateien steht.") from None
+            self._read_before = (text, _binds_of(config))
+        return self._read_before[1]
 
     STARTING = ("up", "start", "restart", "create", "run")
     """The compose commands that make containers run: not while the NAS is missing."""
@@ -95,10 +140,15 @@ class Docker:
         """Run ``docker compose …``. With ``capture`` the output is returned, else it is shown
         (or, with a ``sink``, handed to it line by line)."""
         if args and args[0] in self.STARTING:
+            gate.require_open(self.home.path)
             nas.require_mounted(nas.System(), self.home.load_state().nas)
+            if gate.paired(self.home.path) and not self._write_override(starting=True):
+                raise UserError("Bei zwei Servern darf das nur root: sudo arr …")
         if args and args[0] in self.CREATING:
             self._make_network()
             self._settle_owners(args[1:], capture)
+        if args and args[0] == "up":
+            self._renew_cut_off(args[1:])
         cmd = self.base() + list(args)
         if self.sink is not None and not capture:
             return self._stream(cmd, args, check)
@@ -177,6 +227,31 @@ class Docker:
             for folder in wrong[name]:
                 files.hand_over(folder, owner, SERVICES[name].was_root)
 
+    def _renew_cut_off(self, args: Tuple[str, ...]) -> None:
+        """A container that could not start once, because its port was in use for example, has lost
+        its network for good. The next time Docker (seen with 29.1) starts it without any, and says
+        that all is well. So such a one (of the ones ``args`` names, else all) is made anew."""
+        named = [a for a in args if not a.startswith("-")]
+        known = [*self.home.load_state().services(), *self.home.custom_services()]
+        label = '{{index .Config.Labels "com.docker.compose.service"}}'
+        form = label + "|{{len .NetworkSettings.Networks}}|{{.HostConfig.NetworkMode}}"
+        try:
+            found = self.project_containers()
+            text = self._read(["docker", "inspect", "--format", form, *found]) if found else ""
+        except UserError:
+            return  # the command that comes now will say it, too
+        lost = []
+        for line in text.splitlines():
+            name, networks, mode = (line.split("|") + ["", ""])[:3]
+            # In the network of another container (gluetun) it never has one of its own.
+            if networks == "0" and not mode.startswith("container:") and name in (named or known):
+                lost.append(name)
+        if lost:
+            again = ["up", "--no-start", "--no-deps", "--force-recreate", *lost]
+            subprocess.run(
+                [*self.base(), *again], capture_output=True, check=False, cwd=str(self.home.path)
+            )
+
     @staticmethod
     def _network_exists() -> bool:
         result = subprocess.run(
@@ -238,7 +313,7 @@ class Docker:
         """What compose makes of the file of arr alone, and of it together with
         ``compose.custom.yaml``. ``UserError`` if it cannot read them."""
         both = []
-        for command in (self._base(), self.base()):
+        for command in (self._base(), self._with_own()):
             out = self._read([*command, "config", "--format", "json"])
             try:
                 both.append(dict(json.loads(out)))
@@ -260,6 +335,17 @@ class Docker:
                     found.append((kind, source))
         return found
 
+    def devices(self) -> List[Tuple[str, str]]:
+        """The devices of this server that services want: ``("jellyfin", "/dev/dri")``."""
+        found = []
+        for name, service in (self._config().get("services") or {}).items():
+            for device in service.get("devices") or []:
+                source = device.get("source", "") if isinstance(device, dict) else str(device)
+                path = source.split(":", 1)[0]
+                if path.startswith("/"):
+                    found.append((name, path))
+        return found
+
     def gateways(self) -> List[str]:
         """The addresses this server has in docker's networks (empty if docker does not say)."""
         try:
@@ -269,6 +355,20 @@ class Docker:
             return self._read(command).split() if names else []
         except UserError:
             return []
+
+    def other_networks(self) -> List[Tuple[str, str]]:
+        """The networks of this server that do not belong to arr: ``("other_default",
+        "172.18.0.0/16")``. Empty if docker does not say."""
+        form = '{{.Name}}|{{index .Labels "com.docker.compose.project"}}|{{range .IPAM.Config}}'
+        try:
+            names = self._read(["docker", "network", "ls", "--quiet"]).split()
+            command = ["docker", "network", "inspect", "--format", form + "{{.Subnet}} {{end}}"]
+            lines = self._read([*command, *names]).splitlines() if names else []
+        except UserError:
+            return []
+        found = [line.split("|") for line in lines if line.count("|") == 2]
+        return [(name, net) for name, project, nets in found if project != PROJECT
+                for net in nets.split()]  # fmt: skip
 
     def down(self) -> None:
         """Remove the containers and the network. If the files of arr are broken, compose still
@@ -375,6 +475,80 @@ class Docker:
             values[key] = value
         return values
 
+    def project_containers(self, running: bool = False, form: str = "{{.ID}}") -> List[str]:
+        """The ids of the containers of arr, also when its files are broken."""
+        return self._read(
+            ["docker", "ps", "--format", form, *([] if running else ["--all"]),
+             "--filter", f"label=com.docker.compose.project={PROJECT}"]
+        ).split()  # fmt: skip
+
+    def halt(self, seconds: int = 20) -> None:
+        """Stop everything of arr, whatever its files say, and do not leave before it is so: what
+        does not stop in time is killed."""
+        for command in (["stop", "-t", str(seconds)], ["kill"]):
+            found = self.project_containers(running=True)
+            if not found:
+                return
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run(["docker", *command, *found], capture_output=True, check=False,
+                               timeout=seconds + 20)  # fmt: skip
+        left = self.project_containers(running=True, form="{{.Names}}")
+        if left:
+            raise UserError(f"Lässt sich nicht anhalten: {', '.join(sorted(left))}.")
+
+    def images(self) -> Dict[str, str]:
+        """The images the containers of arr really run: ``name: name@sha256:…``. Empty text for one
+        that was built here, it has no such address."""
+        containers = self.project_containers()
+        if not containers:
+            return {}
+        form = "{{.Config.Image}} {{.Image}}"
+        out = self._read(["docker", "inspect", "--format", form, *containers])
+        used = dict(line.split() for line in out.splitlines() if len(line.split()) == 2)
+        return {name: self.digest_of(image) for name, image in used.items()}
+
+    def digest_of(self, image: str) -> Optional[str]:
+        """The address of exactly this image in a registry: ``""`` if it has none, ``None`` if there
+        is no such image here."""
+        result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        if result.returncode != 0:
+            return None
+        found = json.loads(result.stdout or "null") or []
+        return str(found[0]) if found else ""
+
+    def bring_image(self, name: str, address: str) -> None:
+        """The image ``name`` as another server has it: exactly the one behind ``address``."""
+        for command in (["pull", "--quiet", address or name], ["tag", address, name]):
+            if not address and command[0] == "tag":
+                return
+            done = subprocess.run(["docker", *command], capture_output=True, text=True, check=False)
+            if done.returncode != 0:
+                lines = (done.stderr or "").strip().splitlines()
+                raise UserError(f"Image {name}: {lines[-1] if lines else 'ging nicht'}")
+
+    def drop_image(self, image: str) -> bool:
+        """Remove an image: ``name:tag``, or the ``name@sha256:…`` of one that lost its name to a
+        newer one. ``False`` if a container still has it."""
+        digest = image.partition("@")[2]
+        for what in filter(None, (image, digest)):  # it depends on how Docker keeps its images
+            shown = subprocess.run(
+                ["docker", "image", "inspect", "--format", "{{json .RepoTags}}", what],
+                capture_output=True, text=True, check=False,
+            )  # fmt: skip
+            if shown.returncode != 0:
+                continue
+            if digest and [
+                tag for tag in json.loads(shown.stdout or "null") or [] if "@" not in tag
+            ]:
+                return True  # somebody wants it under another name
+            command = ["docker", "image", "rm", what]
+            done = subprocess.run(command, capture_output=True, text=True, check=False)
+            return done.returncode == 0
+        return True  # it is gone already
+
     def exec(self, container: str, *command: str) -> str:
         result = subprocess.run(
             ["docker", "exec", container, *command],
@@ -415,3 +589,21 @@ class Docker:
         return result.returncode != 0 and any(
             word in text for word in ("unauthorized", "denied", "authentication")
         )
+
+
+def _binds_of(config: Dict[str, Any]) -> Dict[str, List[Tuple[str, str]]]:
+    """From what ``compose config`` says (it writes ``$$`` for a ``$``). A volume can be a folder of
+    this server, too (``driver_opts`` with ``o: bind``)."""
+    volumes = config.get("volumes") or {}
+    found: Dict[str, List[Tuple[str, str]]] = {}
+    for name, service in (config.get("services") or {}).items():
+        found[name] = []
+        for mount in service.get("volumes") or []:
+            kind, source = mount.get("type", ""), mount.get("source", "")
+            if kind == "volume":
+                how = (volumes.get(source) or {}).get("driver_opts") or {}
+                source = how.get("device", "") if "bind" in how.get("o", "").split(",") else ""
+            if kind in ("bind", "volume") and source:
+                target = mount.get("target", "")
+                found[name].append((source.replace("$$", "$"), target.replace("$$", "$")))
+    return found

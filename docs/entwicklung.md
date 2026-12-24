@@ -34,7 +34,15 @@ src/arrcli/
   backup.py              eine Sicherung schreiben, lesen, auspacken und an ihren Platz tauschen
   backupcli.py           `arr backup`, `arr restore`: Fragen, Docker, was auf einem neuen Server anders ist
   foreign.py             was eine Sicherung außer arr mitbringt: eigene Dienste mit mehr Rechten, Links
-  gate.py                Namen der Dateien, die nur zu diesem Server gehören
+  gate.py                zwei Server: die Sperre vor den Containern, und was nur zu diesem Server gehört
+  pair.py                zwei Server: ihr gemeinsamer Ordner auf dem NAS, Schlüssel und Unterschrift
+  pairbox.py             die Zugriffe darauf, als eigenes kleines Programm mit Zeitgrenze
+  pairwatch.py           der Wächter: entscheidet, wer dran ist (fasst selbst nichts an)
+  pairservice.py         der Wächter als Dienst von systemd
+  pairjobs.py            was er tun lässt: anhalten, starten, kopieren, einspielen
+  paircopy.py            die Kopie der Einstellungen: in Stücken, verschlüsselt, nur Änderungen
+  paircli.py             `arr pair`
+  notify.py              Nachrichten an ntfy oder Discord
   snapshot.py            was zu einer Kopie der Einstellungen gehört; Datenbanken im Betrieb lesen
   mirror.py              einen Ordner auf dem Stand der Einstellungen halten (nur was sich änderte)
   backrest.py            Backrest: erste Einstellung, Platte, Auftrag und Antwort als Dateien
@@ -205,6 +213,52 @@ an; `_SCHEMA` ist die Fassung, die `arr` schreibt. Der Schlüssel des Repository
 Die Platte erkennt `arr` an einem leeren Ordner `.arr-disk-<Nummer>` darauf. Fangen die Sicherungen neu an
 (anderer `BACKUP_ROOT`, neue Platte), nimmt `arr` in `config.json` die `guid` des alten Repositorys heraus:
 nur dann legt Backrest ein neues an, sonst schlüge jede Sicherung fehl (`backrest._new_place`).
+
+## Zwei Server
+
+Was `arr pair` tut und was es verspricht, steht in [Zwei Server](zwei-server.md). Auf beiden Servern läuft
+derselbe Wächter (`arr-pair.service`); sie reden nur über den Ordner `.arr-pair` auf dem NAS. Regeln:
+
+- **Nie auf beiden, im Zweifel auf keinem.** Wer so lange nicht unterschreiben kann (`LIMIT`), dass der
+  andere gleich übernimmt (`PATIENCE`), hält an, ohne zu fragen. Wer an diesen Zeiten dreht, lässt Platz fürs
+  Anhalten dazwischen. Jeder misst mit seiner eigenen Uhr (`pair.clock`), die Uhrzeiten der beiden werden nie
+  verglichen.
+- **Wer übernimmt, entscheidet das NAS**: `claim-<Nummer>` lässt sich nur einmal anlegen (`O_EXCL`).
+- **Nur der Wächter öffnet die Sperre.** `Docker.compose` hängt bei einem Paar `compose.pair.yaml` an: jeder
+  Dienst, auch jeder eigene, bekommt den Ordner `/run/arr-pair/active` mit `create_host_path: false`. Docker
+  weigert sich, einen Container zu starten, dessen Ordner fehlt, auch bei `restart: unless-stopped`.
+- **Der Wächter wartet auf nichts.** Was dauern kann, ist ein Auftrag in einem eigenen Prozess
+  (`arr pair job …`, `pairjobs.py`), den er jederzeit beenden darf und der danach noch einmal laufen kann.
+  Auch jeder Griff aufs NAS ist ein Prozess, als `PUID:PGID` und mit Zeitgrenze (`pairbox.py`).
+- **Was jeder Server für sich hat**, steht an zwei Stellen: `gate.OWN` (Werte in der `.env`) und
+  `snapshot.wanted` (Dateien im Ordner von `arr`). Alles andere kommt mit der Kopie, auch was ein neuer
+  Befehl dort ablegt.
+- **Eine Zeit lang haben beide verschiedene Versionen von `arr`**, denn `arr self-update` läuft erst auf dem einen.
+  In die Dateien auf dem NAS kommt also nur etwas dazu, und wer sie liest, kommt ohne das Neue aus.
+- **Ein neuer Befehl, der etwas ändert oder startet**, ruft zuerst `gate.require_open`. Was einem Paar den
+  Boden wegzieht (anderes NAS, anderer Benutzer), ruft `gate.require_single`.
+- **Was auf dem NAS liegt, kann jeder ändern, der auf die Freigabe darf.** Darum ist alles unterschrieben
+  (`pair.Seal`), nichts zählt vor der Unterschrift, auch kein Name einer Datei, und nichts wird ohne Grenze
+  gelesen. Ob jemand etwas Altes zurückgelegt hat, sagt keine Unterschrift. Also gilt nur, was neuer ist als das,
+  was schon da war (Nummer der Führung, Lebenszeichen, Kopie), und die eigene Unterschrift erst, wenn sie beim
+  nächsten Mal noch dasteht (`Watch.sure`). Wer jedem Server im richtigen Moment etwas anderes zeigt, bringt
+  trotzdem beide zum Laufen. Dagegen hülfe nur, den anderen direkt zu fragen, und das gibt es nicht.
+- **Kein Dienst sieht diesen Ordner.** `gate.override` legt in jedem Container, der den Medienordner oder einen
+  darüber einhängt, die leere Sperre über `.arr-pair`. Wer was einhängt, sagt `docker compose config`. Fehlt der
+  Ordner beim Start, legt Docker ihn an, und zwar auf dem Server selbst, wenn das NAS gerade nicht eingebunden
+  ist: darum glaubt `pair.Box` ihm nur, solange das NAS vor und nach dem Zugriff eingebunden ist.
+- **Ordner der Dienste sind fremder Boden**: was dort als root oder als `PUID` auf dem Server selbst arbeitet, folgt
+  keinem Link, geht von Ordner zu Ordner (`paircopy.Tree`) und sieht nach, ob noch dieselbe Datei gemeint ist
+  (`snapshot._COPY`). Und Namen von Dateien gehören ins Journal, nicht in eine Nachricht (`pairjobs.MORE`).
+- **Startet der Wächter nicht mehr**, hält systemd die Dienste an, mit einer Zeile Shell ohne `arr` und ohne Python
+  (`pairservice._last_resort`). Sie richtet sich nach dem Alter von `/run/arr-pair/watch.json`: das ist immer die
+  Zeit der letzten Unterschrift.
+
+`test_pairwatch.py` spielt beide Wächter gegen ein erfundenes NAS mit einer eigenen Uhr durch, auch
+Stunden voller Pech (`test_whatever_happens_never_both`): wer an `pairwatch.py` arbeitet, lässt das einmal mit
+ein paar hundert Startwerten laufen. `test_pair.py` spielt die Befehle und Aufträge mit zwei Ordnern und
+einem erfundenen Docker, `test_pair_strangers.py` jemanden, der auf die Freigabe oder in den Ordner eines
+Dienstes schreiben darf (einiges davon nur als root). `ARR_PAIR_RUN` verlegt `/run/arr-pair`.
 
 ## Einen VPN-Anbieter dazunehmen
 
@@ -422,6 +476,29 @@ Bazarr, Jellyfin und qBittorrent und mit den Rechten aus dem Katalog (`cap_drop:
 - Recyclarr legt mit den Dateien von `arr` die Profile an; neben Filmarrs Profil „Filmarr“ ändert keiner
   der beiden, was der andere eingetragen hat (Filmarr aus seinem Quelltext)
 
+Zwei Server (`arr pair`) danach, nach 0.4.0 und in den wichtigsten Punkten noch einmal nach 0.5.0: zwei
+Server und ein NAS als drei Container mit systemd 255, jeder mit eigener Adresse und eigenem Docker 29.1
+(einer mit der neuen Ablage für Images, einer mit der alten), die Medien über SSHFS, eine eigene Registry,
+und 16 Dienste mit den echten Images, darunter Jellyfin, Seerr, Audiobookshelf, qBittorrent, SABnzbd,
+Backrest, Dockhand und der Socket-Proxy (AudioARR und Filmarr aus ihrem Quelltext):
+
+- `setup` und `join`: der zweite Server lädt genau dieselben Images
+- `switch`, hin und zurück: je nach Dienst 25 bis 50 Sekunden Pause, beim ersten Mal etwas mehr, weil die
+  Container dort erst entstehen. Danach sind Anmeldungen, Hör- und Filmpositionen, Benutzer, Torrents (ohne
+  neue Prüfung), API-Keys und alle Verbindungen da
+- ein harter Ausfall: nach 3 Minuten und 23 Sekunden sind alle Dienste auf dem anderen gestartet. Es fehlt,
+  was nach der letzten Kopie kam, und Backrest sichert im selben Repository weiter
+- das NAS weg, für beide und nur für den aktiven, auch mitten im Betrieb ausgehängt (`umount -l`); alles
+  stromlos und danach ein Start ohne Netz; ein sauberer Neustart; ein belegter Port; Docker neu gestartet,
+  ganz weg und hängend (`kill -STOP`), auch wenn dazu das NAS fehlt
+- ein Wächter, der nicht mehr startet: nach 95 Sekunden hat systemd die Dienste angehalten, nach 3 Minuten
+  und 41 Sekunden laufen alle auf dem anderen
+- ein Update von AudioARR, Filmarr und Radarr und ein anderes `ARR_SUBNET`: beides kommt mit
+- ein neuer zweiter Server anstelle eines kaputten, `leave` auf beiden, die Nachricht (an einen Nachbau von
+  ntfy)
+- 60 000 kleine Dateien in den Einstellungen: eine Kopie, in der sich nichts geändert hat, kostet 5 Sekunden
+  Rechenzeit und bringt 6,5 MB aufs NAS (das Verzeichnis der Dateien)
+
 ## Was noch nicht gegen echte Dienste lief
 
 Gebaut nach Dokumentation und Quellen und mit Nachbauten getestet, aber nicht an der echten Sache
@@ -444,6 +521,9 @@ probiert:
   Geräten geprüft), die Auflistung der Freigaben mit `showmount` und `smbclient`, Hardlinks und
   Besitzer über SMB mit `forceuid`, die Reihenfolge beim Hochfahren mit `docker.service` und
   `RequiresMountsFor=`, ein LXC-Container; ebenso, dass `arr restore` es auf dem neuen Server einbindet
+- zwei Server mit einem echten NAS über NFS oder SMB (auch dort muss sich `claim-…` nur einmal anlegen
+  lassen), mit zwei echten Rechnern, denen jemand den Strom nimmt, und mit einem echten Pangolin mit zwei
+  Zielen: seine Seite stammt aus der Anleitung, die Pfade für die Health Checks antworten
 - die Installation von Docker auf echten Systemen: das Skript von get.docker.com ist bekannt,
   aber von `install.sh` nur im Trockenlauf geprüft; die Pakete für Arch (`docker`,
   `docker-compose`) und openSUSE (`docker`, `docker-compose`) stammen aus den Paketlisten der
