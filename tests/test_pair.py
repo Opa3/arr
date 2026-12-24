@@ -44,7 +44,17 @@ from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.pair import LEASE, WISH, Box, Local, Member, Seal
 from arrcli.paircopy import Index, Shelf
-from arrcli.pairwatch import ACTIVE, BRINGING, NO_DOCKER, OFF, RUNNING, STANDBY, Done, begin
+from arrcli.pairwatch import (
+    ACTIVE,
+    BRINGING,
+    HANDING,
+    NO_DOCKER,
+    OFF,
+    RUNNING,
+    STANDBY,
+    Done,
+    begin,
+)
 from arrcli.ui import Console, UserError
 from test_cli import Calls, calls  # noqa: F401  (a fixture)
 
@@ -1244,6 +1254,17 @@ def test_switch(ready: Lab, where: str) -> None:
     assert server.arr("pair", "switch") == 0
     assert asked[0].pop("id")  # each wish counts once
     assert asked == [{"to": ready.two.member.id, "term": 1}]
+
+
+def test_what_a_switch_shows(ready: Lab, capsys: Capture[str]) -> None:
+    """Who takes over still knows the last words of the other one."""
+    peer = ready.one.seen(role=ACTIVE, phase=HANDING)
+    ready.two.status(role=ACTIVE, phase=BRINGING, peer=peer)
+    capsys.readouterr()
+    done = iter([False, True])
+    paircli._follow(Console(True), lambda _status: next(done))
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in lines[1:]] == ["nas1", "nas2"]
 
 
 def test_switch_only_if_the_other_one_is_there(ready: Lab, capsys: Capture[str]) -> None:

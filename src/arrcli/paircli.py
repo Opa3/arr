@@ -727,7 +727,7 @@ def _follow(c: Console, done: Callable[[Dict[str, Any]], bool]) -> None:
 
     def look(status: Dict[str, Any]) -> bool:
         nonlocal still
-        for one in (status, status.get("peer") or {}):
+        for one in (status.get("peer") or {}, status):  # what the other one said is older
             if one.get("role") == ACTIVE and one.get("phase") != RUNNING:
                 text = f"  {one['name']} {_PHASES[one['phase']]}"
                 if text not in said:

@@ -233,6 +233,8 @@ derselbe Wächter (`arr-pair.service`); sie reden nur über den Ordner `.arr-pai
 - **Was jeder Server für sich hat**, steht an zwei Stellen: `gate.OWN` (Werte in der `.env`) und
   `snapshot.wanted` (Dateien im Ordner von `arr`). Alles andere kommt mit der Kopie, auch was ein neuer
   Befehl dort ablegt.
+- **Eine Zeit lang haben beide verschiedene Versionen von `arr`**, denn `arr self-update` läuft erst auf dem einen.
+  In die Dateien auf dem NAS kommt also nur etwas dazu, und wer sie liest, kommt ohne das Neue aus.
 - **Ein neuer Befehl, der etwas ändert oder startet**, ruft zuerst `gate.require_open`. Was einem Paar den
   Boden wegzieht (anderes NAS, anderer Benutzer), ruft `gate.require_single`.
 - **Was auf dem NAS liegt, kann jeder ändern, der auf die Freigabe darf.** Darum ist alles unterschrieben
