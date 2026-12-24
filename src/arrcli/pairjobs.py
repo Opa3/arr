@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import ipaddress
 import re
 import shutil
 import subprocess
@@ -45,7 +46,7 @@ from arrcli import (
     updater,
 )
 from arrcli import commands as cmd
-from arrcli.catalog import GLUETUN, NEWT
+from arrcli.catalog import GLUETUN, NEWT, SOCKET_PROXY
 from arrcli.config import State, owner_of
 from arrcli.context import Context
 from arrcli.pair import Box, Local, Member
@@ -218,7 +219,8 @@ def _up(job: Job, names: List[str]) -> None:
     except UserError as error:
         job.ctx.console.warn(str(error))
     failed: Dict[str, List[str]] = {}
-    for name in sorted(names, key=lambda name: name != GLUETUN):  # others live in its network
+    first = (GLUETUN, SOCKET_PROXY)  # others live in the network of the one or ask the other
+    for name in sorted(names, key=lambda name: name not in first):
         try:
             docker.compose("up", "-d", "--no-deps", name, capture=True)
         except UserError as error:
@@ -483,9 +485,28 @@ def look_at_server(job: Job, state: State) -> None:
             f"Auf diesem Server benutzt schon etwas anderes: Port {', '.join(map(str, busy))}. "
             "Bei einer Übernahme startet der Dienst dann nicht."
         )
+    _look_at_networks(job, state)
     for service, device in job.ctx.docker.devices():
         if not Path(device).exists():
             job.note(f"{service} braucht {device}, das gibt es auf diesem Server nicht.")
+
+
+def _look_at_networks(job: Job, state: State) -> None:
+    """Does Docker have another network here with addresses of arr's? Then it cannot make those of
+    arr, and without them nothing at all starts."""
+    services, env = state.services(), job.ctx.home.env()
+    ours = {"ARR_SUBNET": True, "ARR_NEWT_SUBNET": NEWT in services,
+            "ARR_SOCKET_SUBNET": SOCKET_PROXY in services}  # fmt: skip
+    others = job.ctx.docker.other_networks()
+    for key in [key for key, used in ours.items() if used and env.get(key)]:
+        net = ipaddress.ip_network(env[key], strict=False)
+        for name, text in others:
+            if net.overlaps(ipaddress.ip_network(text, strict=False)):
+                job.note(
+                    f"Die Adressen {net} hat auf diesem Server schon das Docker-Netz „{name}“. Bei "
+                    "einer Übernahme startet hier dann nichts. Andere wählen, auf dem Server mit "
+                    f"den Diensten: `sudo arr config set {key} …`, dann `sudo arr config apply`."
+                )
 
 
 # --- the NAS -----------------------------------------------------------------------------------

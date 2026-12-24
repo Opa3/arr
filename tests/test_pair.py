@@ -43,6 +43,8 @@ class Server:
         self.images = {RADARR: "radarr@sha256:1"}
         self.brought: List[str] = []
         self.devices: List[Any] = []
+        self.networks: List[Any] = []
+        """Those of others."""
         self.broken: Dict[str, str] = {}
         """Services that do not start, and what docker says."""
         self.docker = True
@@ -113,8 +115,8 @@ class Server:
 
 
 class Lab:
-    def __init__(self, folder: Path, patch: pytest.MonkeyPatch) -> None:
-        self.folder, self.patch = folder, patch
+    def __init__(self, folder: Path, patch: pytest.MonkeyPatch, calls: Calls) -> None:
+        self.folder, self.patch, self.calls = folder, patch, calls
         self.media = folder / "media"
         self.media.mkdir()
         self.one, self.two = Server(self, "nas1"), Server(self, "nas2")
@@ -159,7 +161,7 @@ class Lab:
 
 @pytest.fixture
 def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
-    lab = Lab(tmp_path, monkeypatch)
+    lab = Lab(tmp_path, monkeypatch, calls)
     for name, value in (
         ("ARR_MOUNTINFO", tmp_path / "mountinfo"), ("ARR_FSTAB", tmp_path / "fstab"),
         ("ARR_NAS_DIR", tmp_path / "etc"), ("TMPDIR", tmp_path),
@@ -230,6 +232,7 @@ def lab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, calls: Calls) -> Lab:
         ("images", lambda _: dict(lab.now.images)),
         ("digest_of", lambda _, name: lab.now.images.get(name)),
         ("devices", lambda _: lab.now.devices),
+        ("other_networks", lambda _: lab.now.networks),
         ("container_state", lambda _, name: (lab.now.states.get(name, "missing"), "")),
     ):  # fmt: skip
         monkeypatch.setattr(Docker, name, fake)
@@ -700,8 +703,42 @@ def test_an_image_that_was_built_on_the_other_server(both: Lab) -> None:
 def test_what_would_be_in_the_way(both: Lab) -> None:
     both.two.devices = [("jellyfin", "/dev/dri/not-here")]
     both.patch.setattr("arrcli.commands._ports_in_use", lambda ports: [7878])
+    both.two.networks = [("books_default", "172.18.0.0/16"), ("fd", "fd00::/64")]
     said = both.two.job("practice")
     assert "Port 7878" in said and "jellyfin braucht /dev/dri/not-here" in said
+    assert "Docker-Netz" not in said
+    both.two.networks.append(("shop_default", "172.29.0.0/16"))
+    said = both.two.job("practice")
+    for net, key in ("172.29.60.0/24", "ARR_SUBNET"), ("172.29.61.0/24", "ARR_NEWT_SUBNET"):
+        assert f"{net} hat auf diesem Server schon das Docker-Netz „shop_default“" in said
+        assert f"arr config set {key} " in said
+    assert "ARR_SOCKET_SUBNET" not in said  # nobody here works with Docker
+
+
+def test_who_works_with_docker_does_it_on_the_other_server(both: Lab, capsys: Capture[str]) -> None:
+    one, two = both.one, both.two
+    home = Home(one.here().path)
+    state = home.load_state()
+    state.packages.append("dockhand")
+    home.save_state(state)
+    assert one.arr("config", "apply") == 0
+    assert one.arr("docker", "full", "dockhand") == 0
+    one.job("copy")
+    two.job("practice")
+    capsys.readouterr()
+    assert two.arr("docker", "limited", "dockhand") == 1  # not while it waits
+    assert "gerade nicht dran" in capsys.readouterr().err
+    assert Home(two.path).load_state().docker_full == ["dockhand"]
+    assert two.arr("docker", "status") == 0
+    two.broken = {"radarr": "port is already allocated"}  # then each one starts by itself
+    calls = both.calls.compose
+    calls.clear()
+    with pytest.raises(UserError, match="radarr"):
+        both.fail_over(one, two)
+    order = [args[-1] for args in calls if args[:3] == ("up", "-d", "--no-deps")]
+    assert order.index("socket-proxy") < order.index("dockhand")
+    assert {"socket-proxy", "dockhand"} <= two.running
+    assert "  socket-proxy:\n" in (two.path / gate.OVERRIDE).read_text()
 
 
 # --- what arr refuses ---------------------------------------------------------------------------

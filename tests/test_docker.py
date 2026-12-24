@@ -307,6 +307,24 @@ def test_the_addresses_in_docker_networks(tmp_path: Path, monkeypatch: pytest.Mo
     assert docker.gateways() == []
 
 
+def test_the_networks_of_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    docker = installed(tmp_path, ["movies"])
+    lines = ["bridge||172.17.0.0/16 ", "arr_network|arr|172.29.60.0/24 ", "host||",
+             "books_default|books|172.18.0.0/16 fd00::/64 "]  # fmt: skip
+    answers = {"ls": "aaa\nbbb\n", "inspect": "\n".join(lines) + "\n"}
+    monkeypatch.setattr(Docker, "_read", staticmethod(lambda command: answers[command[2]]))
+    assert docker.other_networks() == [
+        ("bridge", "172.17.0.0/16"), ("books_default", "172.18.0.0/16"),
+        ("books_default", "fd00::/64"),
+    ]  # fmt: skip
+
+    def silent(command: List[str]) -> str:
+        raise UserError("Docker antwortet nicht")
+
+    monkeypatch.setattr(Docker, "_read", staticmethod(silent))
+    assert docker.other_networks() == []
+
+
 @pytest.mark.skipif(os.geteuid() != 0, reason="only root can give files away")
 def test_what_caddy_wrote_as_root_follows_it_to_its_new_user(shell: Shell, tmp_path: Path) -> None:
     """Up to 0.4 Caddy ran as root: its folders belong to the user, its certificates to root."""

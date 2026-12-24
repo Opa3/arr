@@ -318,6 +318,20 @@ class Docker:
         except UserError:
             return []
 
+    def other_networks(self) -> List[Tuple[str, str]]:
+        """The networks of this server that do not belong to arr: ``("other_default",
+        "172.18.0.0/16")``. Empty if docker does not say."""
+        form = '{{.Name}}|{{index .Labels "com.docker.compose.project"}}|{{range .IPAM.Config}}'
+        try:
+            names = self._read(["docker", "network", "ls", "--quiet"]).split()
+            command = ["docker", "network", "inspect", "--format", form + "{{.Subnet}} {{end}}"]
+            lines = self._read([*command, *names]).splitlines() if names else []
+        except UserError:
+            return []
+        found = [line.split("|") for line in lines if line.count("|") == 2]
+        return [(name, net) for name, project, nets in found if project != PROJECT
+                for net in nets.split()]  # fmt: skip
+
     def down(self) -> None:
         """Remove the containers and the network. If the files of arr are broken, compose still
         finds them by the name of the project (from a folder without a compose file)."""
