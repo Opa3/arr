@@ -291,7 +291,7 @@ def login(net: Net, link: Link) -> None:
     is gone, a person took it out: arr only says so (``force`` sets it again)."""
     name, store = link.target, net.store
     item = net.item(name)
-    if not item.ok:
+    if not item.ok and name not in logins.KEYLESS:
         return net.blocked(link, name)
     if store is None:
         return None

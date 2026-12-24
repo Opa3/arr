@@ -88,11 +88,14 @@ def ensure_folders(home: Home, state: State, env: Dict[str, str]) -> List[str]:
     for name, text in (("copy.sh", COPY), ("check.sh", CHECK)):
         files.replace(status(home) / name, text.encode("utf-8"))
     files.replace(folder(home) / "passwd", _passwd(owner).encode("utf-8"))
-    missing = disk_missing(home, env)
-    found = [NOT_THE_DISK.format(env["BACKUP_ROOT"])] if missing else _choose_repo(home, env)
-    if not missing:
+    if disk_missing(home, env):
+        found = [NOT_THE_DISK.format(env["BACKUP_ROOT"])]
+        _seed(home, env)
+    else:
+        found = _choose_repo(home, env)
+        _seed(home, env)
+        found += _new_place(home, env)
         found += _ensure_disk(home, env)
-    _seed(home, env)
     return found + _switch_on(home)
 
 
@@ -221,6 +224,39 @@ def _seed(home: Home, env: Dict[str, str]) -> None:
     text = json.dumps(config(mine), indent=2) + "\n"
     owner = owner_of(env) if os.geteuid() == 0 else None
     files.replace(file, text.encode("utf-8"), 0o600, owner)
+
+
+def _new_place(home: Home, env: Dict[str, str]) -> List[str]:
+    """Look whether the backups start anew here: another folder, another drive, another server.
+    Backrest makes a repository only for an entry that has no ``guid`` yet (that of the repository
+    it knows), and would fail every night. Backups that are here already have to be its own."""
+    _number, before = _disk(home)
+    where = root(env) / repo(home)
+    if is_repo(where):
+        if before in ("", env["BACKUP_ROOT"]):
+            return []
+        return [
+            f"In {where} liegen schon Sicherungen, dort geht es weiter. Sind sie nicht von dieser "
+            "Installation, kann Backrest sie nicht öffnen: dann BACKUP_ROOT auf einen anderen "
+            "Ordner setzen."
+        ]
+    file = proxy.config_root(home, env) / BACKREST / "config.json"
+    try:
+        settings = json.loads(files.read(file, 4 * 1024 * 1024) or b"{}")
+        known = [r for r in settings["repos"] if r["uri"] == f"/backups/{repo(home)}"]
+        if not any([entry.pop("guid", None) for entry in known]):
+            return []
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return [f"Die Einstellungen von Backrest ({file}) ließen sich nicht lesen: {error!r}"]
+    text = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
+    owner = owner_of(env) if os.geteuid() == 0 else None
+    files.replace(file, text.encode("utf-8"), 0o600, owner)
+    if before != env["BACKUP_ROOT"]:
+        return []  # it is started again for the new folder
+    return [
+        f"In {root(env)} sind keine Sicherungen mehr. Backrest fängt dort neu an: "
+        f"`sudo arr restart {BACKREST}`"
+    ]
 
 
 def _names() -> List[str]:

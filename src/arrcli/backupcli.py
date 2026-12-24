@@ -287,7 +287,7 @@ def cmd_restore(ctx: Context, a: argparse.Namespace) -> int:
         raise UserError(f"In {path} liegen Sicherungen mehrerer Server, eine nennen: {names}")
     _check_docker(ctx)
     with restic.brought_back(ctx, repos[0], _key(ctx, repos[0]), a.snapshot or "") as folder:
-        return _restore(ctx, a, backup.find(folder))
+        return _restore(ctx, a, backup.find(folder), repos[0])
 
 
 def _key(ctx: Context, repo: Path) -> str:
@@ -319,11 +319,12 @@ def _check_docker(ctx: Context) -> None:
         raise UserError("Docker ist nicht bereit (siehe oben).")
 
 
-def _restore(ctx: Context, a: argparse.Namespace, file: Path) -> int:
+def _restore(ctx: Context, a: argparse.Namespace, file: Path, source: Optional[Path] = None) -> int:
+    """``source``: where the person knows the backup from, if ``file`` is only a copy."""
     c = ctx.console
     saved = backup.read(file)
     target = _target(ctx, a, saved)
-    _show(ctx, saved, target)
+    _show(ctx, saved, target, source or file)
     if a.dry_run:
         c.say("")
         c.say("Trockenlauf: nichts wurde geändert.")
@@ -421,13 +422,13 @@ def _owner(a: argparse.Namespace, env: Dict[str, str]) -> Tuple[int, int]:
     return owner_of(env)
 
 
-def _show(ctx: Context, saved: Backup, target: Target) -> None:
+def _show(ctx: Context, saved: Backup, target: Target, source: Path) -> None:
     c, manifest = ctx.console, saved.manifest
     c.head("Das wird wiederhergestellt")
     made = [manifest.created[:16].replace("T", " "), f"arr {manifest.arr}" if manifest.arr else ""]
     size = size_text(manifest.size) if manifest.size else ""
     about = ", ".join(part for part in [*made, size] if part)
-    c.say(f"  Sicherung:     {saved.file}" + (f"  ({about})" if about else ""))
+    c.say(f"  Sicherung:     {source}" + (f"  ({about})" if about else ""))
     c.say(f"  Dienste:       {service_titles(saved.state.services())}")
     c.say(f"  arr:           {target.home.path}")
     if not backup.inside(target.config, target.home.path):

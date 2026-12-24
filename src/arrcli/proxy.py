@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from arrcli import files, firstrun, newt
-from arrcli.catalog import CADDY, SERVICES
+from arrcli.catalog import CADDY, SERVICES, SOCKET_PROXY
 from arrcli.config import DEFAULT_SUBNET, Home, State
 from arrcli.context import Context
 from arrcli.ui import UserError
@@ -206,29 +206,53 @@ def trusted(state: State, env: Dict[str, str]) -> str:
     return ",".join(dict.fromkeys(server if a == LOOPBACK else a for a in known))
 
 
-def _subnet_for_newt(arr: ipaddress.IPv4Network) -> str:
-    """The network after the one of arr (``172.29.61.0/24``), the one before if that would leave
-    the private addresses."""
+def _subnet_after(arr: ipaddress.IPv4Network, place: int) -> ipaddress.IPv4Network:
+    """The network ``place`` steps after the one of arr (``172.29.61.0/24``), as many before it if
+    that would leave the private addresses."""
     size = max(24, arr.prefixlen)
-    after = ipaddress.IPv4Network((int(arr.broadcast_address) + 1, size), strict=False)
-    if after.is_private:
-        return str(after)
-    return str(ipaddress.IPv4Network((int(arr.network_address) - 1, size), strict=False))
+    step = 2 ** (32 - size)
+    after = int(arr.broadcast_address) + 1 + (place - 1) * step
+    if after <= 0xFFFFFFFF and ipaddress.IPv4Network((after, size), strict=False).is_private:
+        return ipaddress.IPv4Network((after, size), strict=False)
+    return ipaddress.IPv4Network((int(arr.network_address) - place * step, size), strict=False)
+
+
+def _own_subnet(
+    env: Dict[str, str], name: str, taken: List[ipaddress.IPv4Network]
+) -> ipaddress.IPv4Network:
+    """The network under ``name`` in ``.env``; a new one if there is none or it overlaps one of the
+    others."""
+    if env.get(name):
+        network = check_subnet(env[name], name)
+        if not any(network.overlaps(other) for other in taken):
+            return network
+    place = 1 if name == "ARR_NEWT_SUBNET" else 2
+    while True:
+        network = _subnet_after(taken[0], place)
+        if not any(network.overlaps(other) for other in taken):
+            env[name] = str(network)
+            return network
+        place += 1
 
 
 def sync_addresses(state: State, env: Dict[str, str]) -> None:
-    """Work out the addresses in ``.env`` that follow from the choice. Caddy and Newt get the last
-    address of their network (Docker hands them out from the front), so it stays theirs."""
+    """Work out the addresses in ``.env`` that follow from the choice. Caddy, Newt and the socket
+    proxy get the last address of their network (Docker hands them out from the front), so it stays
+    theirs."""
     arr = check_subnet(env.get("ARR_SUBNET") or DEFAULT_SUBNET)
-    found = {"ARR_CADDY_IP": "", "ARR_NEWT_IP": "", "ARR_PROXY_TRUSTED": ""}
+    found = {"ARR_CADDY_IP": "", "ARR_NEWT_IP": "", "ARR_PROXY_TRUSTED": "", "ARR_SOCKET_IP": "",
+             "ARR_SOCKET_GATEWAY": ""}  # fmt: skip
+    taken = [arr]
     if CADDY in state.services():
         found["ARR_CADDY_IP"] = str(arr.broadcast_address - 1)
     if state.newt:
-        own = env.get("ARR_NEWT_SUBNET", "")
-        if not own or check_subnet(own, "ARR_NEWT_SUBNET").overlaps(arr):
-            env["ARR_NEWT_SUBNET"] = own = _subnet_for_newt(arr)
-        network = check_subnet(own, "ARR_NEWT_SUBNET")
+        network = _own_subnet(env, "ARR_NEWT_SUBNET", taken)
         found["ARR_NEWT_IP"] = str(network.broadcast_address - 1)
+        taken.append(network)
+    if SOCKET_PROXY in state.services():
+        network = _own_subnet(env, "ARR_SOCKET_SUBNET", taken)
+        found["ARR_SOCKET_IP"] = str(network.broadcast_address - 1)
+        found["ARR_SOCKET_GATEWAY"] = str(network.network_address + 1)
     env.update(found)
     env["ARR_PROXY_TRUSTED"] = trusted(state, env)
     for name in found:
@@ -299,7 +323,7 @@ def render_caddyfile(state: State, env: Dict[str, str]) -> str:
     if tls == "auto" and email:
         options.append(f"email {email}")
     if tls == "internal":
-        options.append("local_certs")
+        options += ["local_certs", "skip_install_trust"]  # nobody browses from the container
     if tls == "off":
         options.append("auto_https off")
     lines = [CADDYFILE_HEADER]

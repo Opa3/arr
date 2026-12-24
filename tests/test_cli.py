@@ -2984,8 +2984,35 @@ def test_the_summary_names_the_services_with_docker_access(
     monkeypatch.setattr("arrcli.ui.Console.confirm", lambda self, question, default=True: True)
     assert install(home, tmp_path, "audiobooks,dockhand,autoheal,watchtower,homarr") == 0
     out = capsys.readouterr().out
-    assert "Docker-Zugang: Dockhand, Autoheal, Watchtower" in out
-    assert "Homarr," not in out.split("Docker-Zugang")[1].splitlines()[0]
+    lines = out.split("Docker-Zugang (über den Socket-Proxy):\n")[1].splitlines()[:3]
+    assert [line.split(":")[0].strip() for line in lines] == ["Dockhand", "Autoheal", "Watchtower"]
+    assert [line for line in lines if "ganzen Server" in line] == [lines[2]]
+
+
+def test_what_a_service_may_do_with_docker_can_be_widened_and_narrowed(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert install(home, tmp_path, "audiobooks") == 0
+    assert run(home, "docker") == 1
+    assert "Keiner deiner Dienste arbeitet mit Docker" in capsys.readouterr().err
+    assert run(home, "-y", "add", "autoheal") == 0
+    capsys.readouterr()
+    assert run(home, "docker") == 0
+    out = capsys.readouterr().out
+    assert "Autoheal" in out and "neu starten" in out and "ganzen Server" not in out
+    assert run(home, "docker", "full", "radarr") == 1
+    assert run(home, "docker", "full") == 1
+    calls.compose.clear()
+    assert run(home, "docker", "full", "autoheal") == 1  # without a terminal only with -y
+    assert calls.compose == [] and '".*"' not in composed(home)
+    assert run(home, "-y", "docker", "full", "autoheal") == 0
+    assert '"socket-proxy.allow.delete.1": ".*"' in composed(home)
+    assert calls.compose[-1][:2] == ("up", "-d")
+    capsys.readouterr()
+    assert run(home, "docker", "status") == 0
+    assert "ganzen Server" in capsys.readouterr().out
+    assert run(home, "docker", "limited", "autoheal", "--no-apply") == 0
+    assert '".*"' not in composed(home)
 
 
 def test_homarr_gets_a_key_of_64_hex_characters_and_watchtower_a_schedule(

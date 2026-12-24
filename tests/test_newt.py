@@ -140,7 +140,7 @@ def test_notes_say_what_stays_to_do_by_hand() -> None:
     text = "\n".join(commands.notes_extras(state, "192.0.2.10"))
     assert "http://localhost:8191" in text  # Prowlarr and FlareSolverr are both in the tunnel
     assert "http://gluetun:8081" in text and "http://192.0.2.10:7476" in text
-    assert "Konto" in text and "http://192.0.2.10:3000" in text and "ganzen Server" in text
+    assert "Konto" in text and "http://192.0.2.10:3000" in text and "arr docker full" in text
     assert "45876" in text and "04:17" in text and "Healthcheck" in text and "arr newt" in text
 
 

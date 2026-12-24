@@ -295,10 +295,10 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `unpackerr` | Unpackerr | entpackt Filme und Serien, die als RAR-Archiv im Torrent stecken; braucht `movies` oder `series` |
 | `recyclarr` | Recyclarr | Qualitätsprofile der TRaSH-Guides für Radarr und Sonarr; unnötig, wenn Filmarr die Qualität regelt; braucht `movies` oder `series` |
 | `homarr` | Homarr | Startseite mit Kacheln für alle Dienste |
-| `dockhand` | Dockhand | Container, Images und Stacks im Browser verwalten; **bekommt den Docker-Zugang**, siehe [Zusatzdienste](#zusatzdienste) |
+| `dockhand` | Dockhand | Container im Browser ansehen, starten und stoppen, mit Logs; arbeitet mit Docker, siehe [Docker-Zugang](#docker-zugang) |
 | `beszel` | Beszel-Agent | meldet CPU, RAM, Platten und Container dieses Servers an einen Beszel-Hub, der woanders läuft |
-| `autoheal` | Autoheal | startet Container neu, deren Healthcheck fehlschlägt; **bekommt den Docker-Zugang** |
-| `watchtower` | Watchtower | lädt nachts neue Images und startet die Container damit neu, außer AudioARR, Filmarr, gluetun und denen mit Docker-Zugang; **bekommt den Docker-Zugang** |
+| `autoheal` | Autoheal | startet Container neu, deren Healthcheck fehlschlägt; arbeitet mit Docker |
+| `watchtower` | Watchtower | lädt nachts neue Images und startet die Container damit neu, außer AudioARR, Filmarr, gluetun und denen, die mit Docker arbeiten; **darf Container anlegen**, siehe [Docker-Zugang](#docker-zugang) |
 
 Einzelne Dienste weglassen: `--without filmarr` beim Installieren, später `arr remove filmarr`.
 Einen einzelnen Dienst dazunehmen geht auch: `arr add sabnzbd`. `arr packages` und `arr services`
@@ -319,7 +319,7 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 | qui | 7476 | Homarr | 7575 |
 | Backrest | 9898 | Recyclarr | 7982 |
 | Dockhand | 3000 | Beszel-Agent | 45876 |
-| Newt, Unpackerr, Autoheal, Watchtower | (keiner) | | |
+| Newt, Unpackerr, Autoheal, Watchtower, Socket-Proxy | (keiner) | | |
 
 Mit einer Domain kommen die Namen dazu (`jellyfin.media.example.com`, siehe
 [Domain und Reverse Proxy](#6-domain-und-reverse-proxy)); `arr urls` zeigt beides.
@@ -400,11 +400,11 @@ oder die Taste `p` in der Oberfläche). Bazarr für Untertitel gehört schon zu 
   Host-Netz. Beim Installieren fragt `arr` nach dem öffentlichen Schlüssel des Hubs
   (`BESZEL_KEY`, Hub → Add System); `BESZEL_HUB_URL` und `BESZEL_TOKEN` sind nur nötig, wenn der
   Agent sich beim Hub melden soll statt umgekehrt. Ohne Schlüssel startet er nicht.
-- **Dockhand** (`:3000`) verwaltet Container, Images und Stacks im Browser. **Die Anmeldung ist aus,
-  bis du sie selbst einschaltest; ein Konto anzulegen reicht nicht.** Gleich nach dem Start unter
-  Settings → Authentication einen Benutzer anlegen und dann oben die Anmeldung einschalten. Bis
-  dahin steuert jeder, der den Port erreicht, damit Docker und so den ganzen Server. Den Port nicht
-  ins Internet stellen.
+- **Dockhand** (`:3000`) zeigt Container, Images, Netze und Logs im Browser und startet und stoppt
+  Container. Von selbst hat es keine Anmeldung: `arr` richtet beim Installieren und bei
+  `arr add dockhand` gleich eine ein (Benutzer „arr“, Passwort: `arr credentials`) und trägt den
+  Server ein. Stacks und neue Container gehen erst mit `arr docker full dockhand`, siehe
+  [Docker-Zugang](#docker-zugang). Den Port nicht ins Internet stellen.
 - **Autoheal** startet Container neu, deren Healthcheck fehlschlägt. Es beobachtet nur Container
   mit dem Etikett `autoheal=true` (das setzt `arr`) und nur solche, die einen Healthcheck haben:
   AudioARR, Filmarr, Seerr und SearXNG haben einen, bei den anderen Images hängt es vom Image ab.
@@ -415,16 +415,54 @@ oder die Taste `p` in der Oberfläche). Bazarr für Untertitel gehört schon zu 
   `ghcr.io/nicholas-fedor/watchtower` (das Original läuft mit neuen Docker-Versionen nicht mehr
   zuverlässig) und setzt bei jedem Dienst ein Etikett: **ausgenommen sind AudioARR und Filmarr**
   (ihre Version steht fest in `.env`, `arr update --audioarr X.Y.Z`), **gluetun** (die Dienste
-  im Tunnel hängen an seinem Netz) **und die Dienste mit Docker-Zugang** (siehe unten). Eigene
+  im Tunnel hängen an seinem Netz) **und die Dienste, die mit Docker arbeiten** (siehe unten). Eigene
   Dienste in `compose.custom.yaml` bleiben unberührt.
 
-**Docker-Zugang.** Dockhand, Autoheal, Watchtower und der Beszel-Agent bekommen den Docker-Socket
-(`/var/run/docker.sock`). Wer ihn hat, kann Container starten und über einen neuen Container den
-ganzen Server übernehmen. Das gilt auch für den Beszel-Agenten, bei dem der Socket nur lesend
-eingebunden ist: das schützt die Datei, nicht vor Befehlen darüber. Neue Images holt Watchtower für
-diese vier deshalb nicht von allein, sondern nur `arr update`. `arr` sagt das bei der Installation
-und beim Dazunehmen und fragt nach; mit `-y` entfällt die Frage. Hinter eine Anmeldung gehören sie
-alle.
+### Docker-Zugang
+
+Wer den Docker-Socket (`/var/run/docker.sock`) hat, kann einen Container starten, der die ganze Platte
+sieht, und damit den Server übernehmen. Nur lesend eingebunden hilft nicht: das schützt die Datei,
+nicht vor Befehlen darüber. Deshalb bekommt ihn bei `arr` keiner der Dienste. Zwischen Docker und
+ihnen steht der **Socket-Proxy** ([wollomatic/socket-proxy](https://github.com/wollomatic/socket-proxy)):
+er lässt für jeden Dienst nur die Anfragen durch, die dieser braucht, und lehnt alles andere ab. Er
+kommt von selbst dazu, sobald einer der vier installiert ist, hat keinen Port und kein Internet.
+
+| Dienst | darf |
+|---|---|
+| Autoheal | Container auflisten und neu starten |
+| Beszel-Agent | Container auflisten und messen |
+| Dockhand | alles ansehen, Logs lesen, Container starten und stoppen |
+| Watchtower | Images laden, Container löschen und neu anlegen |
+
+`arr docker` zeigt das für deine Installation. Zwei Grenzen gibt es:
+
+- **Watchtower muss Container anlegen dürfen**, und wer das darf, kann den Server übernehmen, auch
+  durch den Socket-Proxy. Watchtower hat keinen Port und nimmt nichts entgegen, das Risiko ist ein
+  verfälschtes Watchtower-Image. Wem das zu viel ist, der lässt es weg und aktualisiert mit
+  `arr update`.
+- **Dockhand mit Stacks**: `arr docker full dockhand` erlaubt ihm alles (`arr docker limited dockhand`
+  nimmt es zurück). Danach hat jeder den Server, der in Dockhand hineinkommt. Auch ohne das sieht man
+  in Dockhand die Einstellungen der Container und damit Zugangsdaten: das Passwort nicht weitergeben.
+
+Neue Images holt Watchtower für die vier und den Socket-Proxy nicht von allein, das macht `arr update`.
+
+### Was die Container dürfen
+
+Kein Container läuft mit `privileged`. Alle geben die Sonderrechte ab, die Docker sonst mitgibt
+(`cap_drop: ALL`), und kein Programm darin bekommt sie zurück (`no-new-privileges`). Was darüber hinaus
+gilt:
+
+| Dienste | laufen als |
+|---|---|
+| AudioARR, Filmarr, Unpackerr, Recyclarr, Caddy, Newt, Dockhand, Beszel-Agent, Autoheal, Watchtower | dein Benutzer (`PUID`), und außer ihren Ordnern ist alles nur lesbar |
+| Audiobookshelf, Seerr, Mousehole, qui, Backrest | dein Benutzer (`PUID`) |
+| SearXNG, FlareSolverr | der eigene Benutzer des Images |
+| Radarr, Sonarr, Bazarr, Prowlarr, SABnzbd, qBittorrent, Jellyfin, Homarr | der Dienst selbst als dein Benutzer; ein kleiner Startdienst bleibt root, mit den sechs Rechten, die er braucht |
+| gluetun | root im Container, mit den Rechten für den Tunnel |
+| Socket-Proxy | root im Container ohne jedes Sonderrecht (der Socket gehört root) |
+
+Braucht einer deiner Dienste mehr, steht das in `compose.custom.yaml` (`cap_add`), siehe
+[Eigene Dienste](#8-eigene-dienste).
 
 ## 4. Befehle
 
@@ -446,6 +484,7 @@ alle.
 | `arr config …` | Einstellungen und Geheimnisse in `.env` zeigen, setzen, übernehmen, siehe [Einstellungen](#9-einstellungen-und-geheimnisse) |
 | `arr vpn …` | das VPN betreiben: `status`, `check`, `start`, `stop`, `restart`, `logs`, `config`, `set`, `add`, `remove`, `providers`, siehe [VPN](#5-vpn-und-myanonamouse) |
 | `arr proxy …` | Domain und Reverse Proxy: `status`, `setup`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
+| `arr docker …` | was Dockhand, Autoheal, Watchtower und der Beszel-Agent mit Docker dürfen: `status`, `full DIENST`, `limited DIENST`, siehe [Docker-Zugang](#docker-zugang) |
 | `arr newt …` | Pangolin-Verbindung: `status`, `allow DIENST`, `deny DIENST`, siehe [Pangolin (Newt)](#pangolin-newt) |
 | `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#8-eigene-dienste) |
 | `arr connect [Dienst …] [--in Dienst] [--list]` | die Dienste ineinander und in AudioARR und Filmarr eintragen: alles, einzelne oder X nur in Y; `--list` zeigt Stand und Adressen, siehe [verbinden.md](verbinden.md) |
@@ -1048,6 +1087,7 @@ Installation passiert das von selbst, `arr credentials` zeigt die Passwörter.
   aus neu ein. Das geht mit `arr connect radarr --force`.
 - Bei einer Installation, die es schon gab, bevor `arr` das konnte, und nach `arr add` richtet sie der
   nächste `arr connect` ein.
+- Dockhand hat keinen API-Key: es bekommt die Anmeldung schon bei `arr add`.
 
 ### Die Schritte
 
@@ -1277,7 +1317,8 @@ hat. `arr` richtet es fertig ein:
 **Wohin?** `arr` fragt nach dem Ordner (Vorschlag `/srv/backup`; ohne Fragen: `--backup-dir ORDNER`).
 Nimm eine andere Platte oder das NAS: stirbt die Platte mit den Einstellungen, wären die Sicherungen
 sonst mit weg. Später ändern: `arr config set BACKUP_ROOT /mnt/usb/backup`, dann `arr config apply`.
-Die alten Sicherungen bleiben, wo sie waren.
+Die alten Sicherungen bleiben, wo sie waren, und am neuen Ort fängt Backrest mit demselben Schlüssel neu
+an.
 
 `arr` merkt sich die Platte. Ist sie nicht eingehängt, sichert Backrest nichts, statt still in den leeren
 Ordner darunter zu schreiben. Nach dem Tausch der Platte: `sudo arr backrest accept`.
@@ -1289,18 +1330,18 @@ Sicherungen lesen, auch du nicht.
 **Wie steht es?** `sudo arr backrest` sagt, wann zuletzt gesichert wurde und was nicht stimmt. Alles
 andere machst du in der Oberfläche (`http://SERVER:9898`):
 
-- *Noch ein Ziel*, zum Beispiel außer Haus: „Add Repo“. Es geht alles, was restic kann (ein anderer
+- *Noch ein Ziel*, zum Beispiel außer Haus: „Repository hinzufügen“. Es geht alles, was restic kann (ein anderer
   Server über SFTP, S3, Backblaze B2, Azure, Google Cloud) und was
   [rclone](https://rclone.org) kann (Google Drive, OneDrive, Dropbox, WebDAV und viele mehr; dessen
-  Einstellung legst du als `config/backrest/.config/rclone/rclone.conf` ab). Dann einen Plan dafür
-  anlegen mit dem Pfad `/arr/settings` und denselben „Hooks“ wie im Plan „arr“: sie holen vor dem
-  Sichern die frische Kopie.
+  Einstellung legst du als `config/backrest/.config/rclone/rclone.conf` ab). Dann mit „Plan
+  hinzufügen“ einen Plan dafür, mit dem Pfad `/arr/settings` und denselben beiden Hooks wie im Plan
+  „arr“: der erste holt vor dem Sichern die frische Kopie, der zweite meldet, was darin fehlt.
 - *Mehr sichern*: deine Medien siehst du dort unter `/media` (nur lesend). Leg für Hörbücher oder
   Familienvideos einen eigenen Plan an.
-- *Meldungen*, wenn etwas schiefgeht: im Plan unter „Hooks“, mit Discord, Gotify, Slack, Telegram,
+- *Meldungen*, wenn etwas schiefgeht: im Plan mit „Hook hinzufügen“, über Discord, Gotify, Slack, Telegram,
   Healthchecks oder einem eigenen Aufruf.
-- *Einzelne Dateien zurückholen*: im Plan die Sicherung öffnen, „Snapshot Browser“, an der Datei oder
-  dem Ordner „Restore to path“. Als Ziel ein neuer Name unter `/backups/restored/`, zum Beispiel
+- *Einzelne Dateien zurückholen*: im Plan die Sicherung öffnen, „Snapshot-Browser“, an der Datei oder
+  dem Ordner auf Wiederherstellen. Als Ziel ein neuer Name unter `/backups/restored/`, zum Beispiel
   `/backups/restored/radarr`. Auf dem Server liegt es dann im Ordner `restored` neben den Sicherungen.
 
 Plan, Zeiten und Aufbewahrung kannst du ändern; `arr` schreibt die Einstellungen von Backrest nur beim
@@ -1457,7 +1498,10 @@ YAMS und sichert vorher beides.
 | Newt meldet sich nicht bei Pangolin (`arr logs newt`) | ID oder Secret stimmen nicht (`arr config set NEWT_SECRET`, dann `arr config apply`), oder die Adresse von Pangolin (`PANGOLIN_ENDPOINT`) ist falsch. Newt braucht nur ausgehende Verbindungen. |
 | Pangolin zeigt eine Ressource, aber die Seite lädt nicht | der Dienst ist für Newt nicht freigegeben (`arr newt status` zeigt, was Newt erreicht), oder in Pangolin steht der Port von der Serverseite statt des Ports im Container (Zeile aus `arr newt status` nehmen). |
 | Autoheal startet nichts neu, obwohl ein Dienst hängt | Autoheal sieht nur Container mit Healthcheck. `docker inspect --format '{{.State.Health.Status}}' NAME` zeigt, ob der Container einen hat; ohne Healthcheck bleibt er unberührt. |
-| Dockhand, qui oder Homarr lassen jeden herein | qui und Homarr sind offen, bis das erste Konto angelegt ist. Dockhand bleibt auch danach offen: unter Settings → Authentication die Anmeldung einschalten. Sofort tun und den Port nicht ins Internet stellen. |
+| Dockhand, qui oder Homarr lassen jeden herein | qui und Homarr sind offen, bis das erste Konto angelegt ist: gleich tun. Für Dockhand richtet `arr connect dockhand` eine Anmeldung ein. Die Ports nicht ins Internet stellen. |
+| Dockhand zeigt keine Container | es fehlt die Umgebung: in Dockhand unter Settings → Environments eine anlegen, Verbindung „Direct“, Host `socket-proxy`, Port `2375`, HTTP. |
+| Dockhand meldet „Forbidden“ | das lässt der Socket-Proxy nicht durch. Mehr erlauben: `arr docker full dockhand`, vorher [Docker-Zugang](#docker-zugang) lesen. |
+| Ein Container meldet „Operation not permitted“ | ihm fehlt vielleicht ein Recht, das `arr` weggenommen hat. Zum Prüfen in `compose.custom.yaml` für diesen Dienst `cap_add: [CHOWN, DAC_OVERRIDE]` setzen und das bitte melden. |
 | Der Knopf „Jetzt aktualisieren“ fehlt in AudioARR oder Filmarr | es gibt gerade keine neuere Version, der Update-Hinweis ist aus (Einstellungen der App), die App ist älter als 0.17.0 (AudioARR) oder 0.8.0 (Filmarr), oder `sudo arr updater on` fehlt noch. `arr updater` zeigt den Stand. |
 | Die App meldet, `arr` habe sich nicht gerührt | der systemd-Dienst läuft nicht: `sudo arr updater` sagt es, `sudo arr updater on` legt ihn neu an, `journalctl -u arr-updater` zeigt, was er zuletzt gesagt hat. |
 | Ein Update ging schief | in der App unter System → Updates und mit `sudo arr updater` steht der Grund. Die alte Version läuft wieder; das ganze Log der neuen liegt in `/opt/arr/updater/<App>/<Version>.log`. |

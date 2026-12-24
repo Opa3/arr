@@ -8,7 +8,7 @@ so nothing else has to know the list (``compose.py`` reads only this module).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 # The VPN container; services may run inside its network (``network_mode: service:gluetun``).
 GLUETUN = "gluetun"
@@ -30,7 +30,18 @@ by name as its way out, and that is also where visitors of a published port come
 # Backups by themselves (the package ``backup``); see ``backrest.py``.
 BACKREST = "backrest"
 DOCKER_SOCKET = "/var/run/docker.sock"
-"""Where the Docker socket is on the host (and inside the containers that get it)."""
+"""Where the Docker socket is on the host. Only ``SOCKET_PROXY`` gets it."""
+SOCKET_PROXY = "socket-proxy"
+"""Whoever has the Docker socket owns the server. So the services that work with Docker do not get
+it: they ask this one, and it passes on only the requests that are on the list of the service that
+asks (``DockerAccess``). It comes by itself with the first of them."""
+SOCKET_NETWORK = "arr_socket"
+"""The network of the socket proxy and its clients, without a way out. Sorts after ``arr_network``
+for the same reason as ``EDGE_NETWORK``."""
+SOCKET_PORT = 2375
+S6_CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "KILL", "SETGID", "SETUID")
+"""What root keeps in the images of linuxserver.io: it hands the config folder to PUID, starts the
+service as that user and stops it again."""
 TRUSTED_PROXY = ("FORWARDED_ALLOW_IPS", "${ARR_PROXY_TRUSTED:-127.0.0.1}")
 """AudioARR and Filmarr believe only these addresses when they say who the visitor is and that they
 came over https (``X-Forwarded-For``, ``X-Forwarded-Proto``); see ``proxy.trusted``."""
@@ -62,6 +73,82 @@ class Setting:
         return f"ARR_{self.env}"
 
 
+# Paths of the Docker API, as regular expressions (the proxy anchors them on both sides). With or
+# without the version in front.
+_API = r"(/v1\.[0-9]+)?"
+_ONE = r"[a-zA-Z0-9][a-zA-Z0-9_.-]*"
+"""One container (or network), by its name or ID: nothing that leads to another path."""
+_PING = ("HEAD", "/_ping"), ("GET", f"{_API}/(_ping|version|info)")
+
+
+@dataclass(frozen=True)
+class DockerAccess:
+    """What a service may ask Docker, through ``SOCKET_PROXY``."""
+
+    words: str
+    """In a few words, for people."""
+    rules: Tuple[Tuple[str, str], ...]
+    """Method and path (a regular expression). Everything else is refused."""
+    owns_server: bool = False
+    """With these requests one can still take over the server: whoever may create containers can
+    create one that has the whole disk. The proxy then only keeps other ways shut."""
+
+
+HEAL = DockerAccess(
+    "Container auflisten und neu starten",
+    (
+        ("GET", f"{_API}/containers/json"),
+        ("POST", f"{_API}/containers/{_ONE}/restart"),
+    ),
+)
+"""Find the sick ones and restart them."""
+WATCH = DockerAccess(
+    "Container auflisten und messen",
+    (
+        *_PING,
+        ("GET", f"{_API}/containers/json"),
+        ("GET", f"{_API}/containers/{_ONE}/stats"),
+    ),
+)
+"""Numbers. Not the details of a container: its environment holds passwords."""
+RENEW = DockerAccess(
+    "Images laden, Container löschen und neu anlegen",
+    (
+        *_PING,
+        ("GET", f"{_API}/containers/json"),
+        ("GET", f"{_API}/containers/{_ONE}/json"),
+        ("POST", f"{_API}/containers/create"),
+        ("POST", f"{_API}/containers/{_ONE}/(start|stop|kill|rename|wait)"),
+        ("DELETE", f"{_API}/containers/{_ONE}"),
+        ("GET", f"{_API}/(images/json|images/.+/json|distribution/.+/json|networks/{_ONE})"),
+        ("POST", f"{_API}/images/create"),
+        ("DELETE", f"{_API}/images/.+"),
+        ("POST", f"{_API}/networks/{_ONE}/(connect|disconnect)"),
+    ),
+    owns_server=True,
+)
+"""Pull images and make containers anew."""
+OPERATE = DockerAccess(
+    "alles ansehen, Logs lesen, Container starten und stoppen",
+    (
+        *_PING,
+        ("GET", f"{_API}/(events|system/df)"),
+        ("GET", f"{_API}/containers/json"),
+        ("GET", f"{_API}/containers/{_ONE}/(json|logs|stats|top)"),
+        ("POST", f"{_API}/containers/{_ONE}/(start|stop|restart|pause|unpause|kill)"),
+        ("GET", f"{_API}/(images/json|images/.+/(json|history))"),
+        ("GET", f"{_API}/(networks|volumes)(/{_ONE})?"),
+    ),
+)
+"""Look at everything, start and stop. No new containers, no commands in one, no files out of one,
+nothing deleted."""
+EVERYTHING = DockerAccess(
+    "alles",
+    tuple((method, ".*") for method in ("HEAD", "GET", "POST", "PUT", "DELETE")),
+    owns_server=True,
+)
+
+
 @dataclass(frozen=True)
 class Service:
     name: str
@@ -89,6 +176,8 @@ class Service:
     """Environment besides PUID, PGID and TZ."""
     drop_ids: bool = False
     """The image has no PUID/PGID support: run it with ``user: PUID:PGID`` instead."""
+    was_root: bool = False
+    """Up to arr 0.4 it ran as root: what it wrote then is handed over once."""
     keeps_owner: bool = False
     """The image knows PUID and PGID, but after a change some of its files stay with the old user
     and it cannot write them. As with ``drop_ids``, arr hands them over before it starts."""
@@ -109,15 +198,25 @@ class Service:
     """File in the config folder that holds the API key (read by ``arr connect``)."""
     public: bool = False
     """Made for people (not an admin tool): the reverse proxy offers it by default."""
-    docker_socket: str = ""
-    """``rw`` or ``ro``: the container gets the Docker socket, which is full control over the
-    server. Listed in the summary of an installation so nobody is surprised."""
+    docker: Optional[DockerAccess] = None
+    """It works with Docker, and may ask these things (through ``SOCKET_PROXY``, never the socket
+    itself). Listed in the summary of an installation so nobody is surprised."""
+    docker_env: str = "DOCKER_HOST"
+    """The variable that tells the service where Docker is."""
+    needs_internet: bool = True
+    """False: the service only talks to the socket proxy, so it is in that network alone."""
+    caps: Tuple[str, ...] = ()
+    """What root in the container needs of its special rights (capabilities). All others are taken
+    away, from every container; most need none because they do not run as root (``drop_ids``)."""
+    read_only: bool = False
+    """It writes nothing outside its volumes and ``/tmp`` (which is in memory then), so the rest of
+    its disk is read-only: nobody leaves a program there."""
     network_mode: str = ""
     """``host`` or ``none`` instead of the network of arr (no ports, no address)."""
     auto_update: bool = True
     """Watchtower (if installed) updates it. Not the apps (their version is pinned: an update is
     ``arr update``), not gluetun (a new gluetun cuts the tunnel of everything inside it) and not
-    what has the ``docker_socket``: a bad image would own the server the next night."""
+    what works with Docker (``docker``): a bad image would be close to the server the next night."""
     autoheal: bool = True
     """Autoheal (if installed) restarts it when its healthcheck fails. Not gluetun: it mends its
     own connection, and a restarted gluetun leaves the services in its tunnel without a network."""
@@ -154,8 +253,10 @@ SERVICES: Dict[str, Service] = {
             "AudioARR",
             "Hörbücher suchen, laden und in Audiobookshelf einsortieren",
             "ghcr.io/opa3/audioarr:${AUDIOARR_VERSION}",
+            read_only=True,
             port=8585,
             media=True,
+            drop_ids=True,
             env=(TRUSTED_PROXY,),
             public=True,
             auto_update=False,
@@ -166,7 +267,9 @@ SERVICES: Dict[str, Service] = {
             "Filmarr",
             "Schaltzentrale für Filme und Serien vor Radarr, Sonarr, Seerr und Jellyfin",
             "ghcr.io/opa3/filmarr:${FILMARR_VERSION}",
+            read_only=True,
             port=8586,
+            drop_ids=True,
             env=(TRUSTED_PROXY,),
             public=True,
             auto_update=False,
@@ -190,6 +293,7 @@ SERVICES: Dict[str, Service] = {
             "Radarr",
             "Filme verwalten und laden",
             "lscr.io/linuxserver/radarr:latest",
+            caps=S6_CAPS,
             port=7878,
             media=True,
             config_file="config.xml",
@@ -199,6 +303,7 @@ SERVICES: Dict[str, Service] = {
             "Sonarr",
             "Serien verwalten und laden",
             "lscr.io/linuxserver/sonarr:latest",
+            caps=S6_CAPS,
             port=8989,
             media=True,
             config_file="config.xml",
@@ -212,6 +317,7 @@ SERVICES: Dict[str, Service] = {
             "Radarr 4K",
             "Zweites Radarr nur für Filme in 4K (eigener Ordner, eigene Qualitätsprofile)",
             "lscr.io/linuxserver/radarr:latest",
+            caps=S6_CAPS,
             port=7878,
             host_port=7879,
             media=True,
@@ -223,6 +329,7 @@ SERVICES: Dict[str, Service] = {
             "Sonarr 4K",
             "Zweites Sonarr nur für Serien in 4K (eigener Ordner, eigene Qualitätsprofile)",
             "lscr.io/linuxserver/sonarr:latest",
+            caps=S6_CAPS,
             port=8989,
             host_port=8990,
             media=True,
@@ -234,6 +341,7 @@ SERVICES: Dict[str, Service] = {
             "Bazarr",
             "Untertitel für Filme und Serien",
             "lscr.io/linuxserver/bazarr:latest",
+            caps=S6_CAPS,
             port=6767,
             media=True,
             config_file="config/config.yaml",
@@ -243,6 +351,7 @@ SERVICES: Dict[str, Service] = {
             "Jellyfin",
             "Filme und Serien ansehen",
             "lscr.io/linuxserver/jellyfin:latest",
+            caps=S6_CAPS,
             keeps_owner=True,
             port=8096,
             media=True,
@@ -267,6 +376,7 @@ SERVICES: Dict[str, Service] = {
             "Prowlarr",
             "Indexer für Radarr, Sonarr und AudioARR",
             "lscr.io/linuxserver/prowlarr:latest",
+            caps=S6_CAPS,
             port=9696,
             config_file="config.xml",
         ),
@@ -285,6 +395,7 @@ SERVICES: Dict[str, Service] = {
             "qBittorrent",
             "Torrents laden",
             "lscr.io/linuxserver/qbittorrent:latest",
+            caps=S6_CAPS,
             port=8081,
             extra_ports=("6881:6881", "6881:6881/udp"),
             media=True,
@@ -295,6 +406,7 @@ SERVICES: Dict[str, Service] = {
             "qui",
             "Eine zweite Oberfläche für qBittorrent (qBittorrent selbst bleibt, wie es ist)",
             "ghcr.io/autobrr/qui:latest",
+            drop_ids=True,
             port=7476,
         ),
         Service(
@@ -302,6 +414,7 @@ SERVICES: Dict[str, Service] = {
             "SABnzbd",
             "Usenet laden",
             "lscr.io/linuxserver/sabnzbd:latest",
+            caps=S6_CAPS,
             port=8080,
             media=True,
             config_file="sabnzbd.ini",
@@ -341,6 +454,7 @@ SERVICES: Dict[str, Service] = {
             "Entpackt Filme und Serien, die als RAR-Archiv im Torrent stecken, für Radarr und "
             "Sonarr",
             "docker.io/golift/unpackerr:latest",
+            read_only=True,
             port=0,
             media=True,
             drop_ids=True,
@@ -352,6 +466,7 @@ SERVICES: Dict[str, Service] = {
             "Trägt die Qualitätsprofile der TRaSH-Guides in Radarr und Sonarr ein und hält sie "
             "aktuell",
             "docker.io/recyclarr/recyclarr:9",
+            read_only=True,
             port=7982,
             drop_ids=True,
             vpn_capable=False,
@@ -406,6 +521,7 @@ SERVICES: Dict[str, Service] = {
             "Homarr",
             "Startseite mit Kacheln für alle Dienste",
             "ghcr.io/homarr-labs/homarr:latest",
+            caps=("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"),
             port=7575,
             config_path="/appdata",
             env=(
@@ -415,16 +531,18 @@ SERVICES: Dict[str, Service] = {
                 ),
             ),
         ),
-        # The tools below get the Docker socket (or the host's network): none of them runs in the
+        # The tools below work with Docker (or in the host's network): none of them runs in the
         # tunnel, where there would be nothing for them to do.
         Service(
             "dockhand",
             "Dockhand",
-            "Container, Images und Stacks im Browser verwalten (bekommt den Docker-Zugang)",
+            "Container im Browser ansehen, starten und stoppen, mit Logs (Docker-Zugang, begrenzt)",
             "fnsys/dockhand:latest",
+            drop_ids=True,
+            read_only=True,
             port=3000,
             config_path="/app/data",
-            docker_socket="rw",
+            docker=OPERATE,
             auto_update=False,
             vpn_capable=False,
         ),
@@ -434,9 +552,12 @@ SERVICES: Dict[str, Service] = {
             "Meldet CPU, RAM, Platten und Container dieses Servers an einen Beszel-Hub "
             "(der Hub läuft woanders)",
             "henrygd/beszel-agent:latest",
+            drop_ids=True,
+            was_root=True,
+            read_only=True,
             port=0,
             config_path="/var/lib/beszel-agent",
-            docker_socket="ro",
+            docker=WATCH,
             auto_update=False,
             network_mode="host",
             vpn_capable=False,
@@ -473,13 +594,16 @@ SERVICES: Dict[str, Service] = {
         Service(
             "autoheal",
             "Autoheal",
-            "Startet Container neu, deren Healthcheck fehlschlägt (bekommt den Docker-Zugang)",
+            "Startet Container neu, deren Healthcheck fehlschlägt (Docker-Zugang, begrenzt)",
             "willfarrell/autoheal:latest",
+            drop_ids=True,
+            read_only=True,
             port=0,
             config_path="",
-            docker_socket="rw",
+            docker=HEAL,
+            docker_env="DOCKER_SOCK",
+            needs_internet=False,
             auto_update=False,
-            network_mode="none",
             vpn_capable=False,
             autoheal=False,
             env=(
@@ -491,11 +615,13 @@ SERVICES: Dict[str, Service] = {
         Service(
             "watchtower",
             "Watchtower",
-            "Lädt neue Images und startet die Container damit neu (bekommt den Docker-Zugang)",
+            "Lädt neue Images und startet die Container damit neu (darf Container anlegen)",
             "ghcr.io/nicholas-fedor/watchtower:latest",
+            drop_ids=True,
+            read_only=True,
             port=0,
             config_path="",
-            docker_socket="rw",
+            docker=RENEW,
             auto_update=False,
             vpn_capable=False,
             env=(
@@ -510,6 +636,8 @@ SERVICES: Dict[str, Service] = {
             "Verbindet den Server mit deinem Pangolin, ohne offene Ports; sieht nur die "
             "Dienste, die du freigibst",
             "fosrl/newt:latest",
+            drop_ids=True,
+            read_only=True,
             port=0,
             config_path="",
             vpn_capable=False,
@@ -533,10 +661,25 @@ SERVICES: Dict[str, Service] = {
             ),
         ),
         Service(
+            SOCKET_PROXY,
+            "Socket-Proxy",
+            "Steht zwischen Docker und den Diensten, die damit arbeiten: lässt nur durch, was der "
+            "jeweilige Dienst braucht (kommt von selbst dazu)",
+            "docker.io/wollomatic/socket-proxy:1",
+            read_only=True,
+            port=0,
+            config_path="",
+            auto_update=False,
+            autoheal=False,
+            vpn_capable=False,
+        ),
+        Service(
             GLUETUN,
             "gluetun",
             "VPN für qBittorrent und Prowlarr",
             "qmcgaw/gluetun:v3",
+            # NET_RAW: iptables on older kernels. The rest: OpenVPN runs as a user of its own.
+            caps=("CHOWN", "DAC_OVERRIDE", "NET_ADMIN", "NET_RAW", "SETGID", "SETUID"),
             port=0,
             config_path="/gluetun",
             vpn_capable=False,
@@ -548,6 +691,10 @@ SERVICES: Dict[str, Service] = {
             "Caddy",
             "Reverse Proxy: die Apps unter eigenen Namen mit HTTPS (Ports 80 und 443)",
             "docker.io/library/caddy:2",
+            caps=("NET_BIND_SERVICE",),
+            drop_ids=True,
+            was_root=True,
+            read_only=True,
             port=0,
             config_path="",
             vpn_capable=False,
@@ -725,7 +872,7 @@ PACKAGES: Dict[str, Package] = {
         Package(
             "dockhand",
             "Dockhand",
-            "Container im Browser verwalten (bekommt den Docker-Zugang)",
+            "Container im Browser ansehen, starten und stoppen (Docker-Zugang, begrenzt)",
             ("dockhand",),
             kind="extra",
         ),
@@ -739,7 +886,7 @@ PACKAGES: Dict[str, Package] = {
         Package(
             "autoheal",
             "Autoheal",
-            "Startet Container neu, deren Healthcheck fehlschlägt (bekommt den Docker-Zugang)",
+            "Startet Container neu, deren Healthcheck fehlschlägt (Docker-Zugang, begrenzt)",
             ("autoheal",),
             kind="extra",
         ),
@@ -775,8 +922,8 @@ def all_settings() -> Dict[str, Setting]:
 
 
 def docker_access(names: List[str]) -> List[str]:
-    """The services among ``names`` that get the Docker socket (full control of the server)."""
-    return [n for n in SERVICE_ORDER if n in names and SERVICES[n].docker_socket]
+    """The services among ``names`` that work with Docker."""
+    return [n for n in SERVICE_ORDER if n in names and SERVICES[n].docker]
 
 
 def updatable(names: List[str]) -> List[str]:
@@ -800,7 +947,9 @@ class Selection:
         wanted = set(self.services_on)
         for package in self.packages:
             wanted.update(PACKAGES[package].services)
-        wanted.difference_update(self.services_off)
+        wanted.difference_update([*self.services_off, SOCKET_PROXY])
+        if docker_access(list(wanted)):  # not a choice: it is there when somebody needs it
+            wanted.add(SOCKET_PROXY)
         return [name for name in SERVICE_ORDER if name in wanted]
 
     def problems(self) -> List[str]:

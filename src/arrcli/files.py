@@ -106,9 +106,16 @@ def _owner(folder: int) -> Owner:
     return info.st_uid, info.st_gid
 
 
-def wrong_owner(path: Path, owner: Owner) -> bool:
+def _others_in(folder: int, owner: Owner) -> bool:
+    """Is something right in the folder that belongs to another user?"""
+    with os.scandir(folder) as entries:
+        return any(e.stat(follow_symlinks=False).st_uid != owner[0] for e in entries)
+
+
+def wrong_owner(path: Path, owner: Owner, was_root: bool = False) -> bool:
     """Does the folder belong to somebody else, and may root change that? (A NAS may not let it.
-    Then there is nothing to do here.)"""
+    Then there is nothing to do here.) With ``was_root`` something right in it counts too: a
+    service that ran as root before left its files to root, in a folder that is not root's."""
     try:
         folder = _open_itself(path)
     except OSError:
@@ -116,7 +123,7 @@ def wrong_owner(path: Path, owner: Owner) -> bool:
     try:
         before = _owner(folder)
         if before == owner:
-            return False
+            return was_root and _others_in(folder, owner)
         os.fchown(folder, *owner)
         changed = _owner(folder) == owner
         os.fchown(folder, *before)
@@ -127,9 +134,10 @@ def wrong_owner(path: Path, owner: Owner) -> bool:
         os.close(folder)
 
 
-def hand_over(path: Path, owner: Owner) -> None:
+def hand_over(path: Path, owner: Owner, was_root: bool = False) -> None:
     """Give a folder and what is in it to ``owner``: everything that belongs to the user the
-    folder belongs to. The folder itself comes last, so that a run that was cut off starts over
+    folder belongs to; with ``was_root`` what belongs to root too, but no file that has a second
+    name somewhere else. The folder itself comes last, so that a run that was cut off starts over
     the next time."""
     folder = _open_itself(path)
     try:
@@ -137,7 +145,11 @@ def hand_over(path: Path, owner: Owner) -> None:
         for _where, folders, names, here in os.fwalk(".", dir_fd=folder):
             for name in folders + names:
                 with contextlib.suppress(OSError):
-                    if os.stat(name, dir_fd=here, follow_symlinks=False).st_uid == old:
+                    info = os.stat(name, dir_fd=here, follow_symlinks=False)
+                    roots = was_root and info.st_uid == 0
+                    if roots and not stat.S_ISDIR(info.st_mode) and info.st_nlink > 1:
+                        continue
+                    if info.st_uid == old or roots:
                         os.chown(name, *owner, dir_fd=here, follow_symlinks=False)
         os.fchown(folder, *owner)
     finally:

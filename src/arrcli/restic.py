@@ -107,7 +107,10 @@ def _run(repo: Path, key: str, *args: str, volumes: List[str] = []) -> str:  # n
     """restic in a container. The key goes by the environment: a command line is for everybody."""
     if any(ch in str(repo) for ch in ":"):
         raise UserError(f"{repo}: mit einem Doppelpunkt im Pfad kommt Docker nicht zurecht.")
-    command = ["docker", "run", "--rm", "--network", "none", "--env", "RESTIC_PASSWORD"]
+    command = [
+        "docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges", "--env", "RESTIC_PASSWORD",
+    ]  # fmt: skip
     if os.geteuid() == 0:
         command += ["--user", ":".join(map(str, _owner(repo)))]
     for volume in [f"{repo}:/repo:ro", *volumes]:

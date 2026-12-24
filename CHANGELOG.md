@@ -53,9 +53,23 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   Installation kaputt ist. Der Stand von vorher bleibt daneben liegen; geht etwas schief, kommt er
   zurück.
 - In der Oberfläche: Taste `b` (Sichern und Umzug).
+- **Socket-Proxy vor Docker**: Dockhand, Autoheal, Watchtower und der Beszel-Agent bekommen den
+  Docker-Socket nicht mehr. Sie fragen einen Socket-Proxy, der für jeden nur durchlässt, was er braucht;
+  er kommt von selbst dazu. `arr docker` zeigt, wer was darf. Watchtower muss weiter Container anlegen
+  dürfen und bleibt damit der Dienst, dem man vertrauen muss.
+- **Dockhand bekommt gleich eine Anmeldung** (Benutzer „arr“, Passwort: `arr credentials`), bei der
+  Installation und bei `arr add dockhand`. Vorher war es offen, bis man sie selbst einschaltete.
 
 ### Geändert
 
+- **Die Container geben alle Rechte ab, die sie nicht brauchen** (`cap_drop: ALL`,
+  `no-new-privileges`). AudioARR, Filmarr, Caddy, Newt, Dockhand, qui, Beszel-Agent, Autoheal und
+  Watchtower laufen gar nicht mehr als root, ihre Dateien übergibt `arr` beim nächsten Start. Bei den
+  meisten von ihnen ist außerdem alles außer ihren Ordnern nur lesbar. Das gilt nach dem nächsten
+  `arr update`; an den Einstellungen der Dienste ändert sich nichts.
+- **Dockhand sieht an, startet und stoppt**, legt aber keine Container und Stacks mehr an. Wer das
+  braucht: `arr docker full dockhand`. Wer Dockhand schon eingerichtet hat, trägt dort einmal die neue
+  Umgebung ein: Settings → Environments, „Direct“, Host `socket-proxy`, Port `2375`, HTTP.
 - `arr install` nennt am Ende nur noch, was wirklich von Hand bleibt.
 - `arr backup` fragt nach dem Ordner, wenn keiner angegeben ist, und sagt, was deine eigenen Dienste
   außerhalb von `arr` ablegen und deshalb nicht in der Sicherung ist.

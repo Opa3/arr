@@ -11,7 +11,7 @@ from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Protocol, Tuple
 
 from arrcli import files, nas
-from arrcli.catalog import NEWT, SERVICES
+from arrcli.catalog import NEWT, SERVICES, SOCKET_PROXY
 from arrcli.compose import NETWORK, PROJECT
 from arrcli.config import Home, config_folders, owner_of
 from arrcli.ui import UserError
@@ -122,7 +122,8 @@ class Docker:
         if not self.home.custom_services():
             return
         state = self.home.load_state()
-        inside = [*state.tunnelled(), NEWT]  # these have another network
+        inside = [*state.tunnelled(), NEWT, SOCKET_PROXY]  # these have another network
+        inside += [n for n in state.services() if not SERVICES[n].needs_internet]
         names = [n for n in state.services() if n not in inside and not SERVICES[n].network_mode]
         if not names or self._network_exists():
             return
@@ -142,7 +143,7 @@ class Docker:
         Most images do that when they start. A service that takes its user from compose
         (``drop_ids``) cannot, it is the new user right away and could not write any more; and
         Jellyfin forgets its database. For those (of the ones ``args`` names, else all) arr does
-        it."""
+        it. The same for what a service wrote when arr still ran it as root (``was_root``)."""
         state = self.home.load_state()
         named = [a for a in args if not a.startswith("-")] or state.services()
         chosen = [SERVICES[n] for n in state.services() if n in named]
@@ -152,7 +153,11 @@ class Docker:
         owner = owner_of(self.home.env())
         root = self.home.config_root
         wrong = {
-            name: [f for f in config_folders(name, root) if files.wrong_owner(f, owner)]
+            name: [
+                folder
+                for folder in config_folders(name, root)
+                if files.wrong_owner(folder, owner, SERVICES[name].was_root)
+            ]
             for name in names
         }
         if not any(wrong.values()):
@@ -170,7 +175,7 @@ class Docker:
             self.compose("stop", *moving, capture=capture)
         for name in moving:
             for folder in wrong[name]:
-                files.hand_over(folder, owner)
+                files.hand_over(folder, owner, SERVICES[name].was_root)
 
     @staticmethod
     def _network_exists() -> bool:

@@ -168,6 +168,7 @@ def test_another_drive_is_noticed(
 def test_a_new_drive_after_a_yes(
     box: Home, disk: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    started(box, disk)
     shutil.rmtree(disk)
     disk.mkdir()
     assert run(box.path, "backrest", "accept") == 1  # nobody there to say yes
@@ -176,13 +177,51 @@ def test_a_new_drive_after_a_yes(
     calls.compose.clear()
     assert run(box.path, "backrest", "accept") == 0
     assert (disk / "arr").is_dir() and not backrest.disk_missing(box, box.env())
+    assert guids(box)[0] == ""
     assert calls.compose == [("up", "-d", "--force-recreate", "--no-deps", "backrest")]
 
 
-def test_another_folder_for_the_backups(box: Home, tmp_path: Path) -> None:
+def started(box: Home, where: Path) -> None:
+    """As after the first start: Backrest made the repository, and noted which one it is."""
+    repository(where / "arr")
+    file = box.path / "config" / "backrest" / "config.json"
+    settings = json.loads(file.read_text())
+    settings["repos"][0]["guid"] = "0123"
+    settings["repos"].append({"id": "mine", "uri": "s3:x", "guid": "4567"})
+    file.write_text(json.dumps(settings))
+
+
+def guids(box: Home) -> List[str]:
+    return [entry.get("guid", "") for entry in config(box)["repos"]]
+
+
+def test_another_folder_for_the_backups(
+    box: Home, disk: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Backrest makes a new repository there only if it forgets the one it knows."""
+    started(box, disk)
+    assert run(box.path, "config", "apply") == 0
+    assert guids(box) == ["0123", "4567"]
     change(box.path, BACKUP_ROOT=str(tmp_path / "other"))
     assert run(box.path, "config", "apply") == 0
     assert (tmp_path / "other" / "arr").is_dir() and not backrest.disk_missing(box, box.env())
+    assert guids(box) == ["", "4567"]
+    started(box, tmp_path / "third")
+    change(box.path, BACKUP_ROOT=str(tmp_path / "third"))
+    capsys.readouterr()
+    assert run(box.path, "config", "apply") == 0
+    assert "liegen schon Sicherungen, dort geht es weiter" in said(capsys)
+    assert guids(box)[0] == "0123"
+
+
+def test_the_backups_were_deleted(
+    box: Home, disk: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started(box, disk)
+    shutil.rmtree(disk / "arr")
+    assert run(box.path, "config", "apply") == 0
+    assert "arr restart backrest" in said(capsys)
+    assert guids(box) == ["", "4567"] and (disk / "arr").is_dir()
 
 
 # --- the request, from the script to the copy -----------------------------------------------------
@@ -431,11 +470,13 @@ def test_from_the_backups_themselves(
     docker: Restic,
     elsewhere: Callable[..., Tuple[int, Path]],
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
     monkeypatch.setenv("ARR_BACKUP_KEY", docker.key)
     code, home = elsewhere(disk)
     assert code == 0 and (home / "config" / "radarr" / "radarr.db").read_text() == "database"
+    assert f"Sicherung: {disk}/arr " in said(capsys)
     assert "bbbb2222" in docker.commands[-1]  # the newest
     assert f"{disk}/arr:/repo:ro" in docker.commands[-1]
     assert not list(tmp_path.glob("arr-restore-*"))
