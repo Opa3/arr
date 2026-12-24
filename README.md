@@ -10,6 +10,10 @@ Läuft auf Linux mit Python 3.9 oder neuer; fehlt Docker, installiert `install.s
 Ubuntu, Raspberry Pi OS, Fedora, RHEL, CentOS, Rocky, AlmaLinux, Arch Linux und openSUSE (und was
 darauf aufbaut). Die Oberfläche und die Anleitung sind auf Deutsch.
 
+Nach der Installation ist alles eingerichtet: Jellyfin, Audiobookshelf und Seerr haben einen Admin und
+ihre Bibliotheken, die anderen Dienste eine Anmeldung, und alle kennen einander. Die Passwörter zeigt
+`arr credentials`. Von Hand bleiben die Indexer in Prowlarr und dein Geschmack bei der Qualität.
+
 **AudioARR und Filmarr** sind zwei eigene Apps des Autors für Hörbücher, Filme und Serien. Wer sie
 haben will, wählt die Pakete `audioarr` und `filmarr`; `arr` trägt dann auch die API-Keys der
 anderen Dienste dort ein. Alles andere funktioniert ohne sie. Ein Konto oder ein Token braucht es
@@ -90,6 +94,7 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
   Fehlersuche
 - [Dienste verbinden](docs/verbinden.md): `arr connect` trägt die Dienste ineinander ein (Radarr,
   Sonarr, Prowlarr, Download-Clients, Bazarr, Seerr, FlareSolverr) und in AudioARR und Filmarr;
+  dazu die Konten und Bibliotheken in Jellyfin, Audiobookshelf und Seerr;
   alle oder einzelne (`arr connect radarr`, `arr connect qbittorrent --in radarr`), die Adressen für
   das, was von Hand bleibt (`arr connect --list`, in der Oberfläche `c`), und wie du ein vorhandenes
   YAMS anbindest (`arr connect --config-root /opt/yams/config`)
@@ -101,7 +106,7 @@ Automatisch getestet gegen Nachbauten der Apps und mit `docker compose config` f
 Paket-Kombination (Python 3.9 bis 3.13). Dazu einmal von Hand mit den echten Diensten in Docker
 durchgespielt: Installation, Verbindungen, VPN, Sicherung, Update. **Noch nicht probiert** sind ein echter
 Download bis in die Bibliothek, ein echter VPN-Anbieter, ein echtes NAS und ein echtes Zertifikat; die
-ganze Liste steht in [Entwicklung](docs/entwicklung.md). Nicht enthalten: Jellyfins
-Einrichtungsassistent, Audiobookshelfs Root-Konto, Indexer in Prowlarr.
+ganze Liste steht in [Entwicklung](docs/entwicklung.md). Nicht enthalten: Indexer in Prowlarr, die
+trägst du selbst ein.
 
 MIT-Lizenz, siehe [LICENSE](LICENSE).

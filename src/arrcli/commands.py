@@ -32,7 +32,7 @@ from arrcli.catalog import (
     updatable,
 )
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
-from arrcli.connect import links, logins, overview, wire
+from arrcli.connect import links, logins, overview, setup, wire
 from arrcli.connect.keys import discover
 from arrcli.connect.managed import (
     SAB_COMPLETE,
@@ -366,15 +366,18 @@ def _connectable(state: State) -> bool:
 
 def _wait_for_services(options: wire.Options, tries: int = 25) -> None:
     """Right after the first start the services write their config files and keys, and answer a
-    moment later. Wait for those that need nobody for it. One that takes longer is left out this
-    time, and the next ``arr connect`` does it."""
+    moment later. One that takes longer is left out this time, and the next ``arr connect`` does
+    it."""
     ready = (*logins.SERVICES_WITH_LOGIN, "qbittorrent", "audioarr", "filmarr")
     names = [n for n in ready if n in options.installed]
+    fresh = [n for n in firstrun.PROBES if n in options.installed]
     for _ in range(tries):
         time.sleep(3)
         found = discover(options.config_root, names, options.dirs)  # those that have a key file
-        if all(item.ok for item in found.values()) and all(
-            Http(_own_address(options, n), timeout=5).answers() for n in names
+        if (
+            all(item.ok for item in found.values())
+            and all(Http(_own_address(options, n), timeout=5).answers() for n in names)
+            and all(firstrun.answers(n, _own_address(options, n)) for n in fresh)
         ):
             return
 
@@ -391,7 +394,7 @@ def notes_4k(services: List[str]) -> List[str]:
         title = SERVICES[name].title
         notes.append(
             f"{title} (Port {SERVICES[name].published_port}): dort das Qualitätsprofil für 4K "
-            f"einstellen, in Jellyfin eine eigene Bibliothek für {folder} anlegen. `arr connect` "
+            f"einstellen. `arr connect` legt in Jellyfin eine Bibliothek für {folder} an und "
             f"trägt den Stammordner, den Download-Client (Kategorie {name}), Prowlarr und Seerr "
             f"(als 4K-Server) ein; Filmarr und Bazarr kennen nur das normale {other}."
         )
@@ -471,14 +474,19 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
     return notes
 
 
-def _without_login(state: State, report: Optional[wire.Report]) -> List[str]:
-    """The services that ``arr connect`` did not give a login (all of them if it did not run)."""
+def _without(state: State, report: Optional[wire.Report], what: str, names: List[str]) -> List[str]:
+    """Those of the ``names`` that ``arr connect`` did not give a login or an account (all of them
+    if it did not run)."""
     safe = [
         line.link[1]
         for line in (report.lines if report else [])
-        if line.link and line.link[2] == links.LOGIN and line.state in ("done", "already")
+        if line.link and line.link[2] == what and line.state in ("done", "already")
     ]
-    return [n for n in logins.SERVICES_WITH_LOGIN if n in state.services() and n not in safe]
+    return [n for n in names if n in state.services() and n not in safe]
+
+
+def _without_login(state: State, report: Optional[wire.Report]) -> List[str]:
+    return _without(state, report, links.LOGIN, logins.SERVICES_WITH_LOGIN)
 
 
 def _final(
@@ -505,14 +513,15 @@ def _final(
             f"{service_titles(unlocked)}: `arr connect` richtet dort eine Anmeldung ein, wo noch "
             "keine ist; bis dahin kommt jeder im Netz hinein"
         )
-    first_open = [SERVICES[n].title for n in ("jellyfin", "audiobookshelf") if n in services]
-    if first_open:
+    no_admin = _without(state, report, links.ACCOUNT, list(setup.LIBRARIES))
+    if no_admin:
         todo.append(
-            f"{' und '.join(first_open)} beim ersten Öffnen einrichten (Benutzer, Bibliotheken)"
+            f"{service_titles(no_admin)}: `arr connect` legt dort Konto und Bibliotheken an; bis "
+            "dahin wird Admin, wer es zuerst öffnet"
         )
     todo.append("Indexer in Prowlarr eintragen")
-    if "seerr" in services:
-        todo.append("Seerr mit Jellyfin verbinden, danach `arr connect seerr` (Radarr, Sonarr)")
+    if _without(state, report, links.LOGIN, ["seerr"]):
+        todo.append("Seerr: `arr connect seerr` richtet es mit dem Konto von Jellyfin ein")
     todo += notes_4k(services)
     todo += notes_extras(state, ip)
     apps = [SERVICES[n].title for n in ("audioarr", "filmarr") if n in services]
@@ -952,7 +961,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
         "Eingerichtet und gestartet. `arr connect` verbindet die Dienste miteinander"
         + (
             " und richtet eine Anmeldung ein, wo noch keine ist."
-            if set(added) & set(logins.SERVICES_WITH_LOGIN)
+            if set(added) & {*logins.SERVICES_WITH_LOGIN, *firstrun.PROBES}
             else "."
         )
     )
@@ -1310,6 +1319,9 @@ def _managed_setup(
         if app in state.tunnelled():
             setattr(options, f"{app}_inner", f"http://{GLUETUN}:{SERVICES[app].port}")
     options.gateway = _gateway(env.get("ARR_SUBNET", ""))
+    scheme = "http" if proxy.tls_mode(env) == "off" else "https"
+    options.browser = {e.name: f"{scheme}://{e.host}" for e in proxy.entries(state, env)}
+    options.abs_token = options.abs_token or store.get("audiobookshelf").get("api_key", "")
     saved_qb = store.get("qbittorrent")
     if not options.qbittorrent_password and saved_qb:
         options.qbittorrent_user = saved_qb.get("user", "")
@@ -1508,7 +1520,8 @@ def _report(ctx: Context, report: wire.Report) -> int:
 
 
 def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
-    secrets = ctx.home.secrets()
+    # Without the accounts that are not finished: ``arr connect`` goes on with those.
+    secrets = {n: values for n, values in ctx.home.secrets().items() if not values.get("pending")}
     if not secrets and not ctx.home.env().get("MOUSEHOLE_AUTH_PASSWORD"):
         ctx.console.say("arr hat keine Zugänge angelegt.")
         return 0

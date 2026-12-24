@@ -3,10 +3,10 @@
 A link reads "``source`` is entered into ``target``": qBittorrent into Radarr (as a download
 client), Radarr into Prowlarr (as an application), Radarr into Seerr and Bazarr. Every link
 has a handler that checks first whether it is there already, then makes it through the API of
-the target (``servarr.py`` for Radarr, Sonarr and Prowlarr). What arr cannot do (a login that
-only a person can make) is a *manual* link: it shows the address and where to enter it, so
-``arr connect --list`` and the screen can tell a person what to type, such as ``sonarr:8989`` or
-``gluetun:8081`` for a service in the VPN.
+the target (``servarr.py`` for Radarr, Sonarr and Prowlarr, ``setup.py`` for the first setup of
+Jellyfin, Audiobookshelf and Seerr). What arr cannot do (a login that only a person can make) is a
+*manual* link: it shows the address and where to enter it, so ``arr connect --list`` and the screen
+can tell a person what to type, such as ``sonarr:8989`` or ``gluetun:8081`` for one in the VPN.
 
 The same rules as everywhere in ``connect``: nothing that exists is overwritten, a service
 without a key is skipped with the reason, ``dry_run`` only reads.
@@ -18,12 +18,20 @@ import secrets
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
+from arrcli import firstrun
 from arrcli.catalog import SERVICES
-from arrcli.connect import logins
+from arrcli.connect import logins, setup
 from arrcli.connect.keys import Found
 from arrcli.connect.managed import sabnzbd_category
 from arrcli.connect.servarr import Servarr, explain, fields_of, fill, norm_url, tag_id
-from arrcli.connect.wire import Options, Report, SecretStore, service_url
+from arrcli.connect.wire import (
+    AFTER_SETUP,
+    EBOOK_FOLDER,
+    Options,
+    Report,
+    SecretStore,
+    service_url,
+)
 from arrcli.http import Http, HttpError
 
 MOVIES = ("radarr", "radarr4k")
@@ -45,6 +53,9 @@ CATEGORIES = {
 CLIENTS = {"qbittorrent": "QBittorrent", "sabnzbd": "Sabnzbd"}
 FLARESOLVERR_TAG = "flaresolverr"
 LOGIN = "Anmeldung"
+ACCOUNT = "Konto"
+SETUP_KINDS = ("login", "account", "libraries")
+"""What arr only does in an installation of its own (``Options.logins``)."""
 
 
 @dataclass(frozen=True)
@@ -65,6 +76,10 @@ class Link:
 
 def _service_links() -> List[Link]:
     links: List[Link] = [Link("", s, LOGIN, "login") for s in logins.SERVICES_WITH_LOGIN]
+    for name in setup.LIBRARIES:
+        links += [Link("", name, ACCOUNT, "account"), Link("", name, "Bibliotheken", "libraries")]
+    # After the libraries of Jellyfin, which Seerr reads, and before what goes into Seerr.
+    links += [Link("jellyfin", "seerr", LOGIN, "seerr_setup")]
     links += [Link("", a, "Stammordner", "root_folder") for a in ARRS]
     links += [
         Link(client, a, "Download-Client", "download_client") for a in ARRS for client in CLIENTS
@@ -86,7 +101,6 @@ APP_SOURCES = {
 
 MANUAL = [
     Link("qbittorrent", "qui", "Instanz", "manual"),
-    Link("jellyfin", "seerr", "Anmeldung", "manual"),
     Link("*", "homarr", "Integrationen", "manual"),
 ]
 
@@ -114,7 +128,7 @@ def selected(options: Options) -> List[Link]:
             continue
         if link.target not in options.installed:
             continue
-        if link.kind == "login" and not options.logins:
+        if link.kind in SETUP_KINDS and not options.logins:
             continue
         if link.source and link.source not in options.installed:
             continue
@@ -156,6 +170,8 @@ class Net:
         self.options, self.found, self.report = options, found, report
         self.store = store
         """Where the logins go that arr sets; without it arr sets none."""
+        self.new_in_jellyfin: List[str] = []
+        """The libraries that this run made there, by name: Seerr does not know them yet."""
 
     def title(self, name: str) -> str:
         return SERVICES[name].title if name in SERVICES else name
@@ -245,6 +261,8 @@ class Net:
         )
 
     def blocked(self, link: Link, name: str) -> None:
+        if name in self.options.planned:
+            return self.say(link, "todo", AFTER_SETUP)
         item = self.item(name)
         self.say(link, "blocked", f"{self.title(name)}: {item.problem or 'kein API-Key'}.")
 
@@ -308,6 +326,169 @@ def login(net: Net, link: Link) -> None:
         link, "done",
         f"Benutzer „{logins.USER}“ eingerichtet (Passwort: `arr credentials`).",
     )  # fmt: skip
+
+
+# --- the first setup of Jellyfin, Audiobookshelf and Seerr ------------------------------------
+
+
+def account(net: Net, link: Link) -> None:
+    """Make the admin of a service whose first visitor becomes it, and an API key for arr. One that
+    somebody else set up stays as it is."""
+    name, store = link.target, net.store
+    if store is None:
+        return None
+    url = net.control(name)
+    if not firstrun.answers(name, url):
+        return net.say(link, "blocked", NOT_YET)
+    saved = store.get(name)
+    fresh = firstrun.is_set_up(name, url) is False
+    if not fresh and not saved.get("pending"):
+        return net.say(link, "already", "ist eingerichtet.")
+    if net.options.dry_run:
+        net.options.planned.append(name)
+        return net.say(
+            link, "todo", "fehlt, und wer den Dienst zuerst öffnet, wird dort Admin; würde "
+            f"„{setup.USER}“ anlegen (Trockenlauf).",
+        )  # fmt: skip
+    password = saved.get("password") or secrets.token_urlsafe(18)
+    service = setup.service(name, url, secrets=[password])
+    # Keep the password first: a run that breaks off here goes on with it the next time.
+    store.put(name, user=setup.USER, password=password, pending=True)
+    try:
+        if fresh:
+            service.create_admin(setup.USER, password)
+        key = service.new_key(setup.USER, password)
+    except HttpError as error:
+        if error.status not in (401, 403):
+            return net.error(link, error)
+        store.drop(name)
+        return net.say(
+            link, "blocked", "jemand anders richtet den Dienst gerade ein. Dort fertig machen, "
+            f"danach `arr connect {name}`.", level="warn",
+        )  # fmt: skip
+    store.put(name, api_key=key, pending=False)
+    if name == "audiobookshelf":
+        net.options.abs_token = net.options.abs_token or key
+    else:
+        net.found[name] = Found(name, api_key=key, port=net.item(name).port)
+    net.say(link, "done", f"Admin „{setup.USER}“ angelegt (Passwort: `arr credentials`).")
+
+
+NOT_YET = "antwortet noch nicht. Startet der Dienst gerade, oder läuft er nicht? (`arr status`)"
+
+
+def libraries(net: Net, link: Link) -> None:
+    """Make the libraries for the folders of this installation. In a service that a person set up
+    only if it has none at all; one that arr made and a person removed does not come back."""
+    name, options, store = link.target, net.options, net.store
+    wanted = setup.libraries_for(name, options.installed)
+    if not wanted or store is None:
+        return None
+    if name in options.planned:
+        return net.say(link, "todo", f"würde anlegen: {_in_words(wanted)} (Trockenlauf).")
+    url, saved = net.control(name), store.get(name)
+    key = options.abs_token if name == "audiobookshelf" else net.item(name).api_key
+    if not key:
+        if firstrun.answers(name, url) and firstrun.is_set_up(name, url):
+            return net.say(
+                link, "already", "das Konto ist von dir, die Bibliotheken bleiben dir überlassen."
+            )
+        return net.say(link, "blocked", "dazu fehlt noch das Konto.")
+    service = setup.service(name, url, key)
+    try:
+        have = service.libraries()
+        missing = [lib for lib in wanted if not setup.covered(lib, have)]
+        _ebooks_have_a_place(options, [lib for lib in wanted if lib not in missing])
+        if not missing:
+            return net.say(link, "already", "sind da.")
+        made = list(saved.get("libraries") or [])
+        if not options.force:
+            left = [lib for lib in missing if lib.folder in made]
+            if have and not saved.get("user"):
+                left = missing
+            missing = [lib for lib in missing if lib not in left]
+            if not missing:
+                return net.say(
+                    link, "already", f"{_in_words(left)} gibt es dort nicht, das bleibt dir "
+                    f"überlassen (anlegen: `arr connect {name} --force`).",
+                )  # fmt: skip
+        if options.dry_run:
+            return net.say(link, "todo", f"würde anlegen: {_in_words(missing)} (Trockenlauf).")
+        for lib in missing:
+            service.add_library(lib)
+            made.append(lib.folder)
+            _ebooks_have_a_place(options, [lib])
+            store.put(name, libraries=list(dict.fromkeys(made)))
+            if name == "jellyfin":
+                net.new_in_jellyfin.append(lib.title)
+    except HttpError as error:
+        return net.error(link, error)
+    net.say(link, "done", f"angelegt: {_in_words(missing)}.")
+
+
+def _ebooks_have_a_place(options: Options, there: List[setup.Library]) -> None:
+    if any(lib.folder == EBOOK_FOLDER for lib in there):
+        options.ebook_library = True
+
+
+def _in_words(chosen: List[setup.Library]) -> str:
+    return ", ".join(f"{lib.title} ({lib.folder})" for lib in chosen)
+
+
+def seerr_setup(net: Net, link: Link) -> None:
+    """Seerr's first user is the admin of Jellyfin. arr can be that one if it made the account."""
+    if net.item("seerr").ok:  # its key counts once it is set up
+        return _seerr_is_set_up(net, link)
+    options = net.options
+    if not options.logins or net.store is None:
+        return manual(net, link)
+    url, saved = net.control("seerr"), net.store.get("jellyfin")
+    if not firstrun.answers("seerr", url):
+        return net.say(link, "blocked", NOT_YET)
+    known = bool(saved.get("password")) and not saved.get("pending")
+    if not known and "jellyfin" not in options.planned:
+        if "jellyfin" in options.installed and not firstrun.is_set_up(
+            "jellyfin", net.control("jellyfin")
+        ):
+            return net.say(link, "blocked", "dazu fehlt noch das Konto in Jellyfin.")
+        return manual(net, link)
+    service = setup.SeerrSetup(url, secrets=[saved.get("password", "")])
+    try:
+        if service.media_server() not in (setup.SEERR_JELLYFIN, setup.SEERR_NOTHING):
+            return manual(net, link)  # a person chose Plex or Emby there
+        if options.dry_run:
+            options.planned.append("seerr")
+            return net.say(
+                link, "todo", "würde Seerr mit dem Konto von Jellyfin einrichten (Trockenlauf)."
+            )
+        service.log_in(saved["user"], saved["password"], net.hostport("jellyfin", "seerr"))
+        key = service.finish(options.browser.get("jellyfin") or net.server("jellyfin"))
+    except HttpError as error:
+        if error.status != 401:
+            return net.error(link, error)
+        lines = "\n".join(manual_lines(net, link))
+        return net.say(
+            link, "blocked", "Jellyfin nimmt das Passwort, das arr dort gesetzt hat, nicht mehr. "
+            f"Dann von Hand:\n{lines}",
+        )  # fmt: skip
+    net.found["seerr"] = Found("seerr", api_key=key, port=net.item("seerr").port)
+    net.say(
+        link, "done", f"eingerichtet; Admin ist „{saved['user']}“ aus Jellyfin, mit demselben "
+        "Passwort.",
+    )  # fmt: skip
+
+
+def _seerr_is_set_up(net: Net, link: Link) -> None:
+    """Nothing to do, unless Jellyfin just got a library that Seerr has to look into as well."""
+    if not net.new_in_jellyfin:
+        return net.say(link, "already", f"ist eingerichtet{_jellyfin_moved(net)}.")
+    service = setup.SeerrSetup(net.control("seerr"), net.item("seerr").api_key)
+    try:
+        service.watch_libraries(net.new_in_jellyfin)
+    except HttpError as error:
+        return net.error(link, error)
+    names = ", ".join(net.new_in_jellyfin)
+    net.say(link, "done", f"Seerr kennt jetzt auch diese Bibliotheken: {names}.")
 
 
 # --- Radarr, Sonarr: root folder, download client -------------------------------------------
@@ -617,14 +798,15 @@ def _jellyfin_moved(net: Net) -> str:
 
 
 def manual(net: Net, link: Link) -> None:
-    if link.target == "seerr" and net.item("seerr").ok:  # its key counts once it is set up
-        return net.say(link, "already", f"ist eingerichtet{_jellyfin_moved(net)}.")
     lines = manual_lines(net, link)
     net.report.add("skip", "\n".join(lines), link.ident, "manual")
 
 
 HANDLERS: Dict[str, Handler] = {
     "login": login,
+    "account": account,
+    "libraries": libraries,
+    "seerr_setup": seerr_setup,
     "root_folder": root_folder,
     "download_client": download_client,
     "prowlarr_app": prowlarr_app,

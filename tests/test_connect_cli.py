@@ -12,11 +12,24 @@ from typing import Any, Dict, Iterator, List
 
 import pytest
 
-from arrcli import commands
+from arrcli import commands, firstrun
 from arrcli.config import State
+from arrcli.connect import links, setup, wire
 from test_cli import COMMON, Calls, calls, home, run  # noqa: F401  (fixtures)
 
-from fakes import FakeApp, FakeBazarr, FakeQbittorrent, FakeSabnzbd, FakeServarr, FakeServer
+from fakes import (
+    FakeApp,
+    FakeAudiobookshelf,
+    FakeBazarr,
+    FakeJellyfin,
+    FakeQbittorrent,
+    FakeSabnzbd,
+    FakeSeerr,
+    FakeServarr,
+    FakeServer,
+)
+
+real_is_set_up = firstrun.is_set_up
 
 # --- arr connect with names, --in and --list ---------------------------------------------------
 
@@ -169,6 +182,20 @@ class Fresh:
         self.start(stack, "qbittorrent", self.qbittorrent)
         for name in ("radarr", "sonarr"):
             self.servarr(name).sabnzbd = self.sabnzbd
+        database = home / "config" / "jellyfin" / "data" / "data" / "jellyfin.db"
+        self.jellyfin = FakeJellyfin(database, ["/data/movies", "/data/tv"])
+        self.start(stack, "jellyfin", self.jellyfin)
+        self.audiobookshelf = FakeAudiobookshelf()
+        self.start(stack, "audiobookshelf", self.audiobookshelf)
+        self.seerr = FakeSeerr("seerr-key", self.jellyfin)
+        self.seerr.initialized = False
+        self.start(stack, "seerr", self.seerr)
+        (home / "config" / "seerr" / "settings.json").write_text(
+            json.dumps({"main": {"apiKey": "seerr-key"}, "public": {"initialized": False}})
+        )
+
+    def is_set_up(self, name: str, url: str = "") -> Any:
+        return real_is_set_up(name, self.servers[name].url)
 
     def start(self, stack: ExitStack, name: str, server: FakeServer) -> None:
         stack.enter_context(server)
@@ -203,7 +230,7 @@ class Fresh:
 def fresh(
     home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Fresh]:
-    packages = "audiobooks,movies,series,usenet,audioarr,filmarr"
+    packages = "audiobooks,movies,series,usenet,requests,audioarr,filmarr"
     assert run(
         home, "-y", "install", "--packages", packages, "--no-start",
         "--media-dir", str(tmp_path / "media"), *COMMON,
@@ -211,14 +238,15 @@ def fresh(
     calls.logs_text = f"setup code: SETUP-1234\n{QBIT_LOG}\n"
     with ExitStack() as stack:
         found = Fresh(home, stack)
-        setup = commands._managed_setup
+        real = commands._managed_setup
 
         def managed_setup(*args: Any, **kwargs: Any) -> Any:  # arr reaches the stand-ins
-            options, store = setup(*args, **kwargs)
+            options, store = real(*args, **kwargs)
             options.reach = {name: server.url for name, server in found.servers.items()}
             return options, store
 
         monkeypatch.setattr(commands, "_managed_setup", managed_setup)
+        monkeypatch.setattr(firstrun, "is_set_up", found.is_set_up)
         yield found
 
 
@@ -273,3 +301,139 @@ def test_connect_list_sets_nothing_up(fresh: Fresh) -> None:
         assert {method for method, _path, _body in fresh.servers[name].requests} <= {"GET"}, name
     assert fresh.clients("radarr") == {}
     assert fresh.secrets() == {}
+
+
+def test_connect_makes_the_accounts_that_the_first_visitor_would_get(
+    fresh: Fresh, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fresh.audioarr.libraries = [
+        {"id": "lib-1", "name": "Hörbücher", "media_type": "book", "folders": ["/data/books"]},
+        {"id": "lib-2", "name": "E-Books", "media_type": "book", "folders": ["/data/ebooks"]},
+    ]
+    assert fresh.connect() == 0, capsys.readouterr()
+    text = "".join(capsys.readouterr())
+    saved = fresh.secrets()
+    assert fresh.jellyfin.password == saved["jellyfin"]["password"]
+    assert fresh.audiobookshelf.password == saved["audiobookshelf"]["password"]
+    assert fresh.jellyfin.set_up and fresh.seerr.initialized
+    assert [lib["Name"] for lib in fresh.jellyfin.libraries] == ["Filme", "Serien"]
+    # the two apps get the new keys in the same run
+    assert fresh.audioarr.settings["audiobookshelf"]["token"] == "abs-key-1"
+    assert fresh.audioarr.settings["audiobookshelf"]["library_id"] == "lib-1"
+    assert fresh.audioarr.settings["ebooks"] == {"folder": "/data/ebooks"}  # and stays off
+    keys = {c["kind"]: c.get("api_key") for c in fresh.filmarr.connections}
+    assert keys["jellyfin"] == "jellyfin-key-1" and keys["seerr"] == "seerr-key"
+    for secret in ("jellyfin-key-1", "abs-key-1", "seerr-key", fresh.jellyfin.password):
+        assert secret not in text
+    assert run(fresh.home, "credentials") == 0
+    shown = capsys.readouterr().out
+    for name in ("jellyfin", "audiobookshelf"):
+        assert f"{name}: Benutzer admin  Passwort {saved[name]['password']}" in shown
+
+
+def test_connect_again_keeps_the_key_and_the_folder_of_the_person(fresh: Fresh) -> None:
+    assert fresh.connect() == 0
+    fresh.audioarr.settings["ebooks"] = {"folder": "/data/books-digital", "enabled": True}
+    settings = json.dumps({"main": {"apiKey": "seerr-key"}, "public": {"initialized": True}})
+    (fresh.home / "config" / "seerr" / "settings.json").write_text(settings)
+    for server in fresh.servers.values():
+        server.requests.clear()
+    assert fresh.connect() == 0
+    for server in (fresh.jellyfin, fresh.audiobookshelf, fresh.seerr):
+        changes = [r for r in server.requests if r[0] != "GET" and not r[1].endswith("/test")]
+        assert changes == []
+    assert fresh.audioarr.settings["ebooks"]["folder"] == "/data/books-digital"
+
+
+def test_no_ebook_folder_without_a_library_that_shows_it(
+    fresh: Fresh, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person's own Audiobookshelf: arr makes no library there, e-books would be lost."""
+    fresh.audiobookshelf.person("alex", "mine")
+    fresh.audiobookshelf.keys.append("abs-key-of-alex")
+    books = {"id": "lib-1", "name": "Meine", "folders": [{"fullPath": "/data/books"}]}
+    fresh.audiobookshelf.libraries.append(books)
+    monkeypatch.setenv("ARR_ABS_TOKEN", "abs-key-of-alex")
+    assert fresh.connect() == 0
+    assert fresh.audioarr.settings["audiobookshelf"]["token"] == "abs-key-of-alex"
+    assert "ebooks" not in fresh.audioarr.settings and len(fresh.audiobookshelf.libraries) == 1
+
+
+def test_a_dry_run_names_what_follows_the_accounts(
+    fresh: Fresh, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The apps are set up already, the new services come later: nothing there is in the way."""
+    assert fresh.connect("radarr", "audioarr", "filmarr") == 0
+    capsys.readouterr()
+    assert fresh.connect("--dry-run") == 0
+    text = capsys.readouterr().out
+    for line in ("Filmarr ← Jellyfin", "Filmarr ← Seerr", "AudioARR ← Audiobookshelf"):
+        assert f"{line}: kommt nach der Ersteinrichtung" in text, text
+    assert not fresh.jellyfin.set_up and fresh.audiobookshelf.user == ""
+
+
+def test_an_account_that_is_not_finished_is_not_shown(
+    fresh: Fresh, capsys: pytest.CaptureFixture[str]
+) -> None:
+    file = fresh.home / ".arr-secrets.json"
+    file.write_text(json.dumps({"jellyfin": {"user": "admin", "password": "x", "pending": True}}))
+    capsys.readouterr()
+    assert run(fresh.home, "credentials") == 0
+    assert "arr hat keine Zugänge angelegt." in capsys.readouterr().out
+
+
+def test_connect_opens_the_public_names_in_the_same_run(
+    fresh: Fresh, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(fresh.home, "proxy", "set", "--mode", "caddy", "--domain", "example.com") == 0
+    waiting = json.loads((fresh.home / "arr.json").read_text())["proxy_waiting"]
+    assert waiting == ["audiobookshelf", "jellyfin", "seerr"]
+    capsys.readouterr()
+    assert fresh.connect() == 0, capsys.readouterr()
+    assert "unter dem Namen offen: Audiobookshelf, Jellyfin, Seerr" in capsys.readouterr().out
+    assert fresh.seerr.jellyfin["externalHostname"] == "https://jellyfin.example.com"
+    assert json.loads((fresh.home / "arr.json").read_text())["proxy_waiting"] == []
+
+
+def test_the_installer_only_names_accounts_that_are_missing(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    monkeypatch.setattr(commands, "_ports_in_use", lambda ports: [])
+    assert run(
+        home, "-y", "install", "--packages", "audiobooks,movies,requests", "--no-connect",
+        "--media-dir", str(tmp_path / "media"), *COMMON,
+    ) == 0  # fmt: skip
+    todo = capsys.readouterr().out.split("Was von Hand bleibt")[1]
+    assert "Jellyfin, Audiobookshelf: `arr connect` legt dort Konto" in todo
+    assert "`arr connect seerr` richtet es mit dem Konto von Jellyfin ein" in todo
+
+
+def test_accounts_that_connect_made_are_no_longer_named() -> None:
+    state = State(packages=["audiobooks", "movies", "requests"])
+    report = wire.Report()
+    report.add("ok", "…", ("", "jellyfin", links.ACCOUNT), "done")
+    report.add("skip", "…", ("", "audiobookshelf", links.ACCOUNT), "blocked")
+    report.add("ok", "…", ("jellyfin", "seerr", links.LOGIN), "done")
+    names = list(setup.LIBRARIES)
+    assert commands._without(state, report, links.ACCOUNT, names) == ["audiobookshelf"]
+    assert commands._without(state, report, links.LOGIN, ["seerr"]) == []
+
+
+def test_waiting_for_the_services_includes_those_with_a_setup(
+    fresh: Fresh, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: List[str] = []
+
+    def answers(name: str, url: str = "") -> bool:
+        asked.append(name)
+        return len(asked) > 3  # Jellyfin is not there at first
+
+    monkeypatch.setattr(firstrun, "answers", answers)
+    options = wire.Options(
+        fresh.home / "config", ["radarr", "audioarr", *firstrun.PROBES],
+        reach={name: server.url for name, server in fresh.servers.items()},
+        audioarr_url=fresh.audioarr.url,
+    )  # fmt: skip
+    commands._wait_for_services(options, tries=6)
+    assert asked == ["jellyfin", "jellyfin", "jellyfin", *firstrun.PROBES]

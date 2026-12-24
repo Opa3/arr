@@ -13,6 +13,18 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 - **`arr update audioarr`** (oder `filmarr`) aktualisiert nur diese App, auf Wunsch auf eine bestimmte
   Version: Image laden, Einstellungen kopieren, neue Version starten. Läuft sie nicht, kommen die alte
   Version und die Einstellungen von vorher zurück.
+- **Jellyfin, Audiobookshelf und Seerr richten sich selbst ein**: `arr connect` (und damit jede neue
+  Installation) legt in Jellyfin und Audiobookshelf den Admin „admin“ mit einem zufälligen Passwort an
+  (`arr credentials` zeigt es), dazu die Bibliotheken für Filme, Serien, 4K, Hörbücher und E-Books, und
+  einen API-Schlüssel für die anderen Dienste. Seerr bekommt das Konto und die Bibliotheken von
+  Jellyfin. Mit einer Domain gehen die Namen der drei im selben Lauf auf. Wer einen Dienst schon
+  eingerichtet hat, behält Konto und Bibliotheken; `arr connect --dry-run` zeigt vorher, was geschähe.
+- Mit AudioARR gibt es im Medienordner einen Ordner `ebooks`; `arr connect` trägt ihn in AudioARR ein.
+  Eingeschaltet werden E-Books damit nicht.
+
+### Geändert
+
+- `arr install` nennt am Ende nur noch, was wirklich von Hand bleibt.
 
 ## [0.4.0] - 2026-12-23
 
