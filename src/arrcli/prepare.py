@@ -196,7 +196,7 @@ def folders(state: State, media_dir: Path, config_root: Path) -> Tuple[List[Path
     if state.vpn_enabled:
         config.append(config_root / GLUETUN)
     if CADDY in state.services():
-        config += proxy.caddy_folders(config_root)
+        config += [p for p in proxy.caddy_folders(config_root) if p not in config]
     return media, config
 
 

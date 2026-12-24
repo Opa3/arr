@@ -58,7 +58,7 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `flaresolverr` | FlareSolverr: löst Cloudflare-Prüfungen für Indexer in Prowlarr |
 | `qui` | qui: eine zweite Oberfläche für qBittorrent |
 | `homarr` | Homarr: Startseite mit Kacheln für alle Dienste |
-| `dockhand`, `beszel`, `autoheal`, `watchtower` | Dockhand (Container im Browser), Beszel-Agent (meldet den Server an einen Hub), Autoheal (startet kranke Container neu), Watchtower (lädt nachts neue Images, außer für AudioARR, Filmarr, gluetun und diese vier). **Diese vier bekommen den Docker-Zugang**, siehe die [Anleitung](docs/anleitung.md#zusatzdienste) |
+| `dockhand`, `beszel`, `autoheal`, `watchtower` | Dockhand (Container im Browser), Beszel-Agent (meldet den Server an einen Hub), Autoheal (startet kranke Container neu), Watchtower (lädt nachts neue Images, außer für AudioARR, Filmarr, gluetun und diese vier). Mit Docker sprechen sie nur über einen Socket-Proxy, der für jeden nur das Nötige durchlässt, siehe die [Anleitung](docs/anleitung.md#docker-zugang) |
 
 Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media-dir /srv/media`.
 

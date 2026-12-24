@@ -16,7 +16,18 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from arrcli import __version__, firstrun, install, nascli, newt, prepare, proxy, safeupdate, vpn
+from arrcli import (
+    __version__,
+    dockercli,
+    firstrun,
+    install,
+    nascli,
+    newt,
+    prepare,
+    proxy,
+    safeupdate,
+    vpn,
+)
 from arrcli.catalog import (
     CADDY,
     GLUETUN,
@@ -24,7 +35,6 @@ from arrcli.catalog import (
     PACKAGES,
     SERVICE_ORDER,
     SERVICES,
-    docker_access,
     service_titles,
     updatable,
 )
@@ -283,9 +293,11 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     if state.newt:
         reach = service_titles([t.name for t in newt.targets(state)])
         c.say(f"  Newt kann:   {reach or 'noch nichts erreichen'}")
-    access = docker_access(state.services())
+    access = dockercli.lines(state)
     if access:
-        c.say(f"  Docker-Zugang: {service_titles(access)}  (heißt: Zugriff auf den ganzen Server)")
+        c.say("  Docker-Zugang (über den Socket-Proxy):")
+        for line in access:
+            c.say(f"    {line}")
     if settings.get("ARR_DOMAIN"):
         c.say(f"  Domain:      {settings['ARR_DOMAIN']}  (Proxy: {proxy.title(state, settings)})")
     elif state.proxy != proxy.NONE:
@@ -379,6 +391,23 @@ def _wait_for_services(options: wire.Options, tries: int = 25) -> None:
             return
 
 
+def _shut_doors(ctx: Context, state: State, env: Dict[str, str], added: List[str]) -> None:
+    """A new service that lets everybody do everything until it has a login (Dockhand) gets one
+    right away: nobody should have to think of ``arr connect`` for that."""
+    names = [n for n in added if n in logins.KEYLESS]
+    if not names:
+        return
+    a = argparse.Namespace(**{**_connect_defaults(), "services": names})
+    options = _managed_setup(ctx, state, env, a, save=False)[0]
+    for _ in range(20):
+        if all(Http(_own_address(options, n), timeout=5).answers() for n in names):
+            break
+        time.sleep(3)
+    report = _connect(ctx, state, env, a)[1]
+    if report is not None:
+        _report(ctx, report)
+
+
 def notes_4k(services: List[str]) -> List[str]:
     """What stays to do by hand for a second Radarr or Sonarr (``radarr4k``, ``sonarr4k``)."""
     notes = []
@@ -444,9 +473,10 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
         )
     if "dockhand" in names:
         notes.append(
-            f"Dockhand (http://{ip}:{SERVICES['dockhand'].published_port}): sofort ein Konto "
-            "anlegen und die Anmeldung einschalten. Bis dahin kann jeder im Netz damit Docker "
-            "steuern, und das ist Zugriff auf den ganzen Server."
+            f"Dockhand (http://{ip}:{SERVICES['dockhand'].published_port}): Benutzer und Passwort "
+            "zeigt `arr credentials`. Es darf ansehen, starten und stoppen; für Stacks und neue "
+            "Container `arr docker full dockhand`, dann hat aber jeder den Server, der "
+            "hineinkommt."
         )
     if "beszel-agent" in names:
         notes.append(
@@ -834,12 +864,9 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
             state.tunnel_add(["flaresolverr"])
         else:
             state.tunnel_remove(["flaresolverr"])
-    access = docker_access(added)
-    if access:
-        c.warn(
-            f"{service_titles(access)}: bekommt den Docker-Zugang, das ist Zugriff auf den "
-            "ganzen Server."
-        )
+    owners = state.can_take_server(added)
+    if owners:
+        c.warn(f"{service_titles(owners)}: {dockercli.OWNS}.")
     if NEWT in added:
         state.newt_services = []
         newt.choose_services(c, state)
@@ -874,6 +901,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     ctx.docker.compose("pull", *added)
     install.apply_tunnel(ctx, tunnel_before, state)
     install.reload_proxy(ctx, state, changed and CADDY not in added)
+    _shut_doors(ctx, state, env, added)
     in_tunnel = [n for n in added if n in state.tunnelled()]
     if in_tunnel:
         c.say(f"Läuft im VPN: {service_titles(in_tunnel)} (erreichbar als gluetun:<Port>)")
@@ -972,10 +1000,12 @@ def _check_value(key: str, value: str) -> None:
         proxy.check_email(value)
     if key in ("AUDIOARR_VERSION", "FILMARR_VERSION") and not VERSION_PATTERN.match(value):
         raise UserError(f"„{value}“ ist keine Version wie 1.2.3.")
-    if key in ("ARR_SUBNET", "ARR_NEWT_SUBNET"):
+    if key in ("ARR_SUBNET", "ARR_NEWT_SUBNET", "ARR_SOCKET_SUBNET"):
         proxy.check_subnet(value, key)
     if key in ("ARR_PROXY_TRUSTED", "ARR_CADDY_IP", "ARR_NEWT_IP"):
         raise UserError(f"{key} rechnet arr selbst aus. Wer der Proxy ist: arr proxy set")
+    if key in ("ARR_SOCKET_IP", "ARR_SOCKET_GATEWAY"):
+        raise UserError(f"{key} rechnet arr selbst aus (aus ARR_SOCKET_SUBNET).")
 
 
 def _secret_value(ctx: Context, key: str, question: str = "", one_line: bool = False) -> str:
