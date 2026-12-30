@@ -4,6 +4,17 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+### Neu
+
+- **Grafikkarte**: `sudo arr gpu on` gibt Jellyfin und Tdarr die Grafikkarte, auch die im Prozessor
+  (Intel, AMD, NVIDIA), und stellt Jellyfin darauf um, wenn `arr` dort das Konto angelegt hat.
+  `arr install` fragt danach (`--gpu`), in der Oberfläche ist es die Taste `t`. Auf einem Server ohne
+  die Karte (Umzug, zweiter Server) starten die Dienste ohne sie. Alles dazu:
+  [Grafikkarte und Tdarr](docs/grafikkarte.md).
+- **Tdarr** als Paket (`arr add tdarr`): rechnet Filme und Serien im Hintergrund in ein kleineres
+  Format um, mit Anmeldung ab dem ersten Start. `arr connect` trägt es in Filmarr ein, ab der Version,
+  die Tdarr kennt.
+
 ## [0.6.0] - 2026-12-24
 
 Zwei Server, einer springt ein. Neue Installationen starten mit AudioARR 0.18.0 und Filmarr 0.8.1.

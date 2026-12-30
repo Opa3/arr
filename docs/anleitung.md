@@ -286,6 +286,7 @@ mehrere Pakete brauchen (Prowlarr, qBittorrent, Jellyfin), gibt es nur einmal.
 | `series4k` | Sonarr 4K | ein zweites Sonarr nur für 4K; braucht `series` |
 | `audioarr` | AudioARR | eigene App des Autors; braucht `audiobooks` |
 | `filmarr` | Filmarr | eigene App des Autors; braucht `movies` oder `series` |
+| `tdarr` | Tdarr | rechnet Filme und Serien im Hintergrund in ein kleineres Format um; braucht `movies` oder `series`, siehe [Grafikkarte und Tdarr](grafikkarte.md) |
 | `requests` | Seerr | Anfragen von Leuten; braucht `movies` oder `series` |
 | `usenet` | SABnzbd | zweiter Weg zum Laden, neben Torrents |
 | `vpn` | gluetun | schickt Dienste durchs VPN: Vorgabe qBittorrent, Prowlarr und Mousehole, auf Wunsch jeder einzelne oder alle, siehe [VPN](#5-vpn-und-myanonamouse) |
@@ -323,6 +324,7 @@ Die Adressen (`arr urls` zeigt sie mit der IP des Servers):
 | qui | 7476 | Homarr | 7575 |
 | Backrest | 9898 | Recyclarr | 7982 |
 | Dockhand | 3000 | Beszel-Agent | 45876 |
+| Tdarr | 8265 | | |
 | Newt, Unpackerr, Autoheal, Watchtower, Socket-Proxy | (keiner) | | |
 
 Mit einer Domain kommen die Namen dazu (`jellyfin.media.example.com`, siehe
@@ -364,6 +366,12 @@ Bibliotheken „Filme 4K“ und „Serien 4K“ an, wenn es dort auch das Konto 
 `arr connect` trägt die 4K-Instanzen **nicht** in AudioARR, Filmarr und Bazarr ein: Bazarr hat in
 seinen Einstellungen nur Platz für ein Radarr und ein Sonarr, und die Apps kennen jeweils nur das
 normale.
+
+### Grafikkarte
+
+Jellyfin und Tdarr können Videos mit der Grafikkarte (auch der im Prozessor) umrechnen statt auf
+dem Prozessor: `sudo arr gpu on`, oder Taste `t` in der Oberfläche. Wie die Karte in einen
+Proxmox-Container kommt und was bei NVIDIA dazugehört: [Grafikkarte und Tdarr](grafikkarte.md).
 
 ### Zusatzdienste
 
@@ -490,6 +498,7 @@ Braucht einer deiner Dienste mehr, steht das in `compose.custom.yaml` (`cap_add`
 | `arr proxy …` | Domain und Reverse Proxy: `status`, `setup`, `set`, `add`, `remove`, `snippet`, `check`, siehe [Domain und Reverse Proxy](#6-domain-und-reverse-proxy) |
 | `arr docker …` | was Dockhand, Autoheal, Watchtower und der Beszel-Agent mit Docker dürfen: `status`, `full DIENST`, `limited DIENST`, siehe [Docker-Zugang](#docker-zugang) |
 | `arr newt …` | Pangolin-Verbindung: `status`, `allow DIENST`, `deny DIENST`, siehe [Pangolin (Newt)](#pangolin-newt) |
+| `arr gpu …` | Videos mit der Grafikkarte umrechnen: `status`, `on [intel\|amd\|nvidia]`, `off`, siehe [Grafikkarte und Tdarr](grafikkarte.md) |
 | `arr pair …` | zwei Server mit denselben Diensten, fällt einer aus, übernimmt der andere: `setup`, `join`, `status`, `switch`, `code`, `leave`, siehe [Zwei Server](zwei-server.md) |
 | `arr custom …` | eigene Dienste: `list`, `edit`, `example`, siehe [eigene Dienste](#8-eigene-dienste) |
 | `arr connect [Dienst …] [--in Dienst] [--list]` | die Dienste ineinander und in AudioARR und Filmarr eintragen: alles, einzelne oder X nur in Y; `--list` zeigt Stand und Adressen, siehe [verbinden.md](verbinden.md) |
