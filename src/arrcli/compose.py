@@ -162,6 +162,8 @@ def _service(svc: Service, state: State) -> List[str]:
     lines += _rights(svc.caps, svc.read_only)
     # In the tunnel some services listen on another port (two cannot share one address).
     extra_env = list(svc.env) + (list(svc.tunnel_env) if tunnel else [])
+    if svc.name == "tdarr":
+        extra_env += _tdarr_workers()
     if svc.docker:
         host = "${ARR_SOCKET_IP}" if svc.network_mode == "host" else SOCKET_PROXY
         extra_env.append((svc.docker_env, f"tcp://{host}:{SOCKET_PORT}"))
@@ -206,6 +208,17 @@ def _service(svc: Service, state: State) -> List[str]:
             lines += ["    ports:"] + [f"      - {q(p)}" for p in ports]
         lines += _networks(state, svc.name)
     return lines
+
+
+def _tdarr_workers() -> List[tuple]:
+    """How many files Tdarr works on at the same time. It takes these numbers again at every
+    start, so they are set here and not in its web page."""
+    return [
+        ("transcodegpuWorkers", "0"),
+        ("transcodecpuWorkers", "1"),
+        ("healthcheckgpuWorkers", "0"),
+        ("healthcheckcpuWorkers", "1"),
+    ]
 
 
 def _after(name: str) -> List[str]:

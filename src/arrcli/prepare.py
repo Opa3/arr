@@ -23,6 +23,7 @@ MEDIA_DIRS = {
     "radarr4k": ["movies-4k"],
     "sonarr4k": ["tv-4k"],
     "bazarr": ["movies", "tv"],
+    "tdarr": ["transcode"],
     "audiobookshelf": ["books"],
     "audioarr": ["books", "ebooks"],
     "qbittorrent": ["downloads/torrents"],
@@ -123,6 +124,9 @@ def default_env(
         values.setdefault("HOMARR_SECRET_KEY", secrets.token_hex(32))  # 64 hex characters
     if "watchtower" in state.services():
         values.setdefault("WATCHTOWER_SCHEDULE", "0 17 4 * * *")  # every night at 04:17
+    if "tdarr" in state.services():
+        values.setdefault("TDARR_PASSWORD", secrets.token_urlsafe(18))
+        values.setdefault("TDARR_API_KEY", "tapi_" + secrets.token_hex(16))
     if "recyclarr" in state.services():
         values.setdefault("RECYCLARR_PASSWORD", secrets.token_urlsafe(18))
         values.setdefault("RECYCLARR_KEY", secrets.token_hex(32))  # it wants 32 characters or more

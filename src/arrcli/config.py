@@ -58,6 +58,8 @@ ENV_SECTIONS = [
         "ARR_SOCKET_GATEWAY"]),
     ("Backups (Backrest): the folder they go to, best on another drive or a NAS", [
         "BACKUP_ROOT"]),
+    ("Tdarr: login of its web page (user admin), key of its interface", [
+        "TDARR_PASSWORD", "TDARR_API_KEY"]),
     ("Recyclarr: login of its web page (user arr), key of its interface", [
         "RECYCLARR_PASSWORD", "RECYCLARR_KEY"]),
     ("Beszel agent: public key of the hub, and if the agent calls the hub its address, token", [
@@ -243,6 +245,8 @@ def config_folders(name: str, config_root: Path) -> List[Path]:
     found = [config_root / (svc.config_host or name)] if svc.config_path else []
     if name == "audiobookshelf":
         found.append(config_root / "audiobookshelf" / "metadata")
+    if name == "tdarr":
+        found += [config_root / "tdarr" / "configs", config_root / "tdarr" / "logs"]
     if name == CADDY:  # its certificates; the Caddyfile next to them is written by arr
         found += [config_root / CADDY / "data", config_root / CADDY / "state"]
     return found
