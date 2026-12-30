@@ -10,7 +10,7 @@ import argparse
 import time
 from typing import Dict, List, Tuple
 
-from arrcli import gpu, install, prepare, proxy
+from arrcli import gate, gpu, install, prepare, proxy
 from arrcli.catalog import SERVICES, service_titles
 from arrcli.config import State
 from arrcli.connect import hwaccel, setup
@@ -18,6 +18,7 @@ from arrcli.connect.keys import discover
 from arrcli.context import Context
 from arrcli.firstrun import answers
 from arrcli.http import HttpError
+from arrcli.pair import Local
 from arrcli.ui import UserError
 
 ACTIONS = ["status", "on", "off"]
@@ -37,6 +38,17 @@ def _load(ctx: Context) -> Tuple[State, Dict[str, str]]:
 def _users(state: State) -> List[str]:
     """The installed services that convert video."""
     return [n for n in state.services() if SERVICES[n].gpu]
+
+
+def _remember(ctx: Context, card: str) -> None:
+    """With two servers each keeps its own choice (``pair.json``): the other one's settings come
+    over with every copy."""
+    if not gate.paired(ctx.home.path):
+        return
+    local = Local(ctx.home)
+    member = local.member()
+    member.gpu = card
+    local.save_member(member)
 
 
 def status(ctx: Context, a: argparse.Namespace) -> int:
@@ -77,15 +89,18 @@ def _apply(
     return True
 
 
-def _jellyfin(ctx: Context, state: State, env: Dict[str, str], card: str) -> None:
+def _jellyfin(
+    ctx: Context, state: State, env: Dict[str, str], card: str, say_how: bool = True
+) -> None:
     """Switch Jellyfin to ``card`` (empty: back to the processor). Without a key of its API (its
-    account is the person's own) say where to click."""
+    account is the person's own) say where to click (``say_how``)."""
     c = ctx.console
     wanted = hwaccel.NAMES[hwaccel.TYPES[card] if card else "none"]
     by_hand = f"{WHERE}: „{wanted}“ wählen."
     item = discover(proxy.config_root(ctx.home, env), ["jellyfin"]).get("jellyfin")
     if item is None or not item.api_key:
-        c.say(by_hand)
+        if say_how:
+            c.say(by_hand)
         return
     url = jellyfin_url()
     for _ in range(30):  # it was just started again
@@ -125,6 +140,7 @@ def on(ctx: Context, a: argparse.Namespace) -> int:
     if problem:
         raise UserError(problem)
     state.gpu = kind
+    _remember(ctx, kind)
     ctx.console.say(f"{gpu.TITLES[kind]}-Grafik für {service_titles(users)} (startet neu).")
     if _apply(ctx, state, env, users, a.no_apply) and "jellyfin" in users:
         _jellyfin(ctx, state, env, kind)
@@ -134,11 +150,15 @@ def on(ctx: Context, a: argparse.Namespace) -> int:
 def off(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, env = _load(ctx)
+    users = _users(state)
     if not state.gpu:
         c.say("Die Grafikkarte ist schon aus.")
+        # Jellyfin may still name one, after a move to a server without it.
+        if "jellyfin" in users and not a.no_apply:
+            _jellyfin(ctx, state, env, "", say_how=False)
         return 0
     state.gpu = ""
-    users = _users(state)
+    _remember(ctx, "")
     # Jellyfin first, while it still has the card: nothing that starts to play in between breaks.
     if "jellyfin" in users and not a.no_apply:
         _jellyfin(ctx, state, env, "")

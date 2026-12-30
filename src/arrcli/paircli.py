@@ -193,7 +193,7 @@ def _setup(ctx: Context, a: argparse.Namespace) -> int:
     member = Member(
         id=pair.new_id(), name=_name(a.name), key=pair.code_of(secrets.token_bytes(32)),
         own={key: env[key] for key in gate.OWN if env.get(key)}, owner=list(owner),
-        nas=share,
+        nas=share, gpu=state.gpu or None,
     )  # fmt: skip
     c.head("Dieser Server wird der erste von zweien")
     c.say(f"  - {member.name} bleibt erst einmal der Server, auf dem alles läuft.")

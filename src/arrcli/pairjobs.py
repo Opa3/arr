@@ -37,6 +37,7 @@ from arrcli import (
     backupcli,
     files,
     gate,
+    gpu,
     install,
     monitor,
     nas,
@@ -486,6 +487,16 @@ def _adapt(job: Job, index: Index) -> None:
     ctx, home, member = job.ctx, job.ctx.home, job.member
     state, env = home.load_state(), home.env()
     state.nas = dict(member.nas)
+    wanted = state.gpu if member.gpu is None else member.gpu
+    card = gpu.for_this_server(wanted)
+    if card != wanted:  # a device that is not there would keep Jellyfin from starting
+        job.note(
+            f"Die {gpu.TITLES[wanted]}-Grafik des anderen Servers gibt es hier nicht: Jellyfin "
+            + (f"nimmt hier die {gpu.TITLES[card]}-Grafik." if card else "startet hier ohne.")
+            + " Nach einer Übernahme Jellyfin umstellen: sudo arr gpu "
+            + ("on" if card else "off")
+        )
+    state.gpu = card
     for key in gate.OWN:
         env.pop(key, None)
     env.update(member.own)

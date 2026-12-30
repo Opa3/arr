@@ -1610,3 +1610,46 @@ def test_a_job_answers_without_the_name_of_a_file(both: Lab, capsys: Capture[str
     assert "Some.Film" in capsys.readouterr().err
     answer = pair.load_json(gate.run_folder() / "job.json")
     assert answer["text"].startswith("Permission denied") and "Film" not in answer["text"]
+
+
+# --- the graphics card ---------------------------------------------------------------------------
+
+
+def cards(lab: Lab, one: str, two: str) -> None:
+    """What each of the two has in it."""
+    lab.patch.setattr(
+        "arrcli.gpu.detect", lambda: [kind] if (kind := one if lab.now is lab.one else two) else []
+    )
+
+
+def test_each_server_of_a_pair_keeps_its_own_card(both: Lab, capsys: Capture[str]) -> None:
+    one, two = both.one, both.two
+    cards(both, "intel", "")
+    assert one.arr("gpu", "on", "--no-apply") == 0
+    one.job("copy")
+    capsys.readouterr()
+    both.change_over(one, two)
+    assert "Intel-Grafik" in capsys.readouterr().out
+    assert Home(two.path).load_state().gpu == ""  # or Jellyfin could not start here
+    assert "/dev/dri" not in (two.path / "compose.yaml").read_text()
+    both.change_over(two, one)
+    assert Home(one.path).load_state().gpu == "intel"
+    assert "/dev/dri" in (one.path / "compose.yaml").read_text()
+
+
+def test_a_second_server_with_another_card_uses_its_own(both: Lab) -> None:
+    one, two = both.one, both.two
+    cards(both, "intel", "amd")
+    assert one.arr("gpu", "on", "--no-apply") == 0
+    one.job("copy")
+    both.change_over(one, two)
+    assert Home(two.path).load_state().gpu == "amd"
+    both.change_over(two, one)
+    assert Home(one.path).load_state().gpu == "intel"
+
+
+def test_the_card_that_was_on_before_the_pair_is_remembered(installed: Lab) -> None:
+    cards(installed, "intel", "")
+    assert installed.one.arr("gpu", "on", "--no-apply") == 0
+    assert installed.one.arr("pair", "setup") == 0
+    assert installed.one.member.gpu == "intel"

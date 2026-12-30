@@ -24,6 +24,7 @@ from arrcli import (
     backup,
     foreign,
     gate,
+    gpu,
     install,
     nascli,
     prepare,
@@ -744,6 +745,18 @@ def _adapt(target: Target, saved: Backup) -> None:
         if proxy.LOOPBACK in env.get("ARR_PROXY_IP", "").split(","):
             # The proxy ran on the old server itself: this one must not believe that any longer.
             env["ARR_PROXY_IP"] = backup.exchange_addresses(env["ARR_PROXY_IP"], old, new)
+    card = gpu.for_this_server(state.gpu)
+    if card != state.gpu:  # a device that is not there would keep Jellyfin from starting
+        ctx.console.warn(
+            f"Die {gpu.TITLES[state.gpu]}-Grafik des alten Servers gibt es hier nicht. "
+            + (
+                f"Jellyfin und Tdarr nehmen die {gpu.TITLES[card]}-Grafik; Jellyfin danach "
+                "umstellen: arr gpu on"
+                if card
+                else "Jellyfin und Tdarr starten ohne. Jellyfin danach umstellen: arr gpu off"
+            )
+        )
+        state.gpu = card
     env = prepare.refresh_env(state, home, env)
     install.write_all(ctx, state, env)
     install.ensure_folders(ctx, state, env)

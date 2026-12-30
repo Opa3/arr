@@ -47,6 +47,14 @@ def best(found: List[str]) -> str:
     return found[0] if found else ""
 
 
+def for_this_server(kind: str) -> str:
+    """The card for a setup that used ``kind`` on another server: the same if this one can hand
+    it over, else what this one has, else none."""
+    if not kind or not problem(kind):
+        return kind
+    return next((other for other in detect() if not problem(other)), "")
+
+
 def device(kind: str) -> str:
     """The render device of an Intel or AMD card, as a container sees it."""
     nodes = [node for made_by, node in _render_devices() if made_by == kind]

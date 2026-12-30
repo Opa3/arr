@@ -3264,3 +3264,17 @@ def test_connect_enters_tdarr_into_filmarr(home: Path, tmp_path: Path, calls: Ca
         (row,) = filmarr.connections
     assert row["kind"] == "tdarr" and row["base_url"] == "http://tdarr:8266"
     assert row["api_key"] == envfile.read(home / ".env")["TDARR_API_KEY"]
+
+
+def test_gpu_off_again_still_puts_jellyfin_right(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a move to a server without a card, Jellyfin's own setting still names one."""
+    assert install(home, tmp_path, "movies") == 0
+    with FakeJellyfin(home / "config/jellyfin/data/data/jellyfin.db") as jellyfin:
+        jellyfin.person("admin", "password")
+        jellyfin.make_key("arr")
+        jellyfin.encoding["HardwareAccelerationType"] = "qsv"
+        monkeypatch.setattr("arrcli.gpucli.jellyfin_url", lambda: jellyfin.url)
+        assert run(home, "gpu", "off") == 0
+        assert jellyfin.encoding["HardwareAccelerationType"] == "none"
