@@ -26,6 +26,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 from arrcli import (
     backupcli,
     gate,
+    gpu,
+    gpucli,
     install,
     monitor,
     nas,
@@ -308,8 +310,8 @@ def act(ctx: Context, action: str, names: List[str]) -> str:
 HINTS = [
     ("↑↓", "wählen"), ("Enter", "Menü"), ("s", "Start"), ("x", "Stopp"), ("r", "Neustart"),
     ("l", "Logs"), ("v", "VPN"), ("c", "Verbindungen"), ("p", "Pakete und 4K"), ("n", "NAS"),
-    ("d", "Domain und Proxy"), ("b", "Sichern"), ("z", "Zwei Server"), ("a", "Alle"),
-    ("o", "Sortieren"), ("q", "Ende"),
+    ("t", "Grafikkarte"), ("d", "Domain und Proxy"), ("b", "Sichern"), ("z", "Zwei Server"),
+    ("a", "Alle"), ("o", "Sortieren"), ("q", "Ende"),
 ]  # fmt: skip
 
 
@@ -720,6 +722,8 @@ class App:
             self.menu_nas()
         elif key == "d":
             self.menu_proxy()
+        elif key == "t":
+            self.menu_gpu()
         elif key == "b":
             self.menu_backup()
         elif key == "z":
@@ -851,6 +855,24 @@ class App:
                     break
 
         self.shell_out(run)
+        self.reload()
+        self.monitor.refresh_soon()
+
+    def menu_gpu(self) -> None:
+        """Converting video on the graphics card: ``arr gpu`` in the plain terminal."""
+        if self.job and not self.job.done:
+            self.say(f"Es läuft noch: {self.job.label}", "bad")
+            return
+        card = self.ctx.home.load_state().gpu
+        note = "Videos werden auf dem Prozessor umgerechnet."
+        change = ("on", "Grafikkarte einschalten (Jellyfin und Tdarr starten neu)")
+        if card:
+            note = f"Jellyfin und Tdarr rechnen mit der {gpu.TITLES[card]}-Grafik um."
+            change = ("off", "Wieder ohne Grafikkarte (startet neu)")
+        choice = self.choose("Grafikkarte", [("status", "Ansehen"), change], note)
+        if choice is None:
+            return
+        self.shell_out(lambda: gpucli.cmd_gpu(self.shell_ctx, gpucli.args(action=choice)))
         self.reload()
         self.monitor.refresh_soon()
 

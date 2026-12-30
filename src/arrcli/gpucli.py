@@ -25,6 +25,12 @@ ACTIONS = ["status", "on", "off"]
 WHERE = "Jellyfin: Dashboard → Wiedergabe → Transkodierung → Hardwarebeschleunigung"
 
 
+def args(**values: object) -> argparse.Namespace:
+    """The arguments of ``arr gpu`` for a call from inside arr."""
+    base: Dict[str, object] = {"action": "status", "kind": None, "no_apply": False}
+    return argparse.Namespace(**{**base, **values})
+
+
 def jellyfin_url() -> str:
     """How arr reaches Jellyfin: the port the server publishes."""
     return f"http://127.0.0.1:{SERVICES['jellyfin'].published_port}"
