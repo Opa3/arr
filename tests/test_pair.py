@@ -1653,3 +1653,31 @@ def test_the_card_that_was_on_before_the_pair_is_remembered(installed: Lab) -> N
     assert installed.one.arr("gpu", "on", "--no-apply") == 0
     assert installed.one.arr("pair", "setup") == 0
     assert installed.one.member.gpu == "intel"
+
+
+def test_the_waiting_server_does_not_change_its_card(both: Lab, capsys: Capture[str]) -> None:
+    two = both.two
+    cards(both, "intel", "intel")
+    for action in ("on", "off"):
+        capsys.readouterr()
+        assert two.arr("gpu", action) == 1
+        assert "gerade nicht dran" in capsys.readouterr().err
+    assert two.member.gpu is None  # nothing was chosen here
+
+
+def test_a_takeover_says_when_jellyfin_still_has_the_others_setting(
+    both: Lab, capsys: Capture[str]
+) -> None:
+    """Each server keeps its own choice, but Jellyfin's settings come over with the copy."""
+    one, two = both.one, both.two
+    cards(both, "intel", "intel")
+    assert one.arr("gpu", "on", "--no-apply") == 0
+    both.change_over(one, two)
+    assert two.arr("gpu", "off", "--no-apply") == 0
+    capsys.readouterr()
+    both.change_over(two, one)
+    assert "sudo arr gpu on intel" in capsys.readouterr().out
+    assert Home(one.path).load_state().gpu == "intel"
+    both.change_over(one, two)
+    assert "sudo arr gpu off" in capsys.readouterr().out
+    assert Home(two.path).load_state().gpu == ""

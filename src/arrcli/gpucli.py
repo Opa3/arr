@@ -57,6 +57,12 @@ def _remember(ctx: Context, card: str) -> None:
     local.save_member(member)
 
 
+def _load_to_change(ctx: Context) -> Tuple[State, Dict[str, str]]:
+    state, env = _load(ctx)
+    gate.require_open(ctx.home.path)  # before the choice is noted and Jellyfin is asked
+    return state, env
+
+
 def status(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     state, _env = _load(ctx)
@@ -130,7 +136,7 @@ def _jellyfin(
 
 
 def on(ctx: Context, a: argparse.Namespace) -> int:
-    state, env = _load(ctx)
+    state, env = _load_to_change(ctx)
     users = _users(state)
     if not users:
         raise UserError(
@@ -155,7 +161,7 @@ def on(ctx: Context, a: argparse.Namespace) -> int:
 
 def off(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
-    state, env = _load(ctx)
+    state, env = _load_to_change(ctx)
     users = _users(state)
     if not state.gpu:
         c.say("Die Grafikkarte ist schon aus.")

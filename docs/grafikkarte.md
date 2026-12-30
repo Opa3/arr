@@ -105,8 +105,8 @@ services:
 Zieht die Installation auf einen Server ohne diese Karte um (`arr restore`, oder der andere Server
 eines Paars übernimmt), starten Jellyfin und Tdarr dort ohne sie, und `arr` sagt es. Jellyfin rechnet
 dann erst wieder um, wenn es umgestellt ist: `sudo arr gpu off`. Zurück auf dem Server mit der
-Karte: `sudo arr gpu on`. Bei zwei Servern ist es am einfachsten, wenn beide dieselbe Art Karte
-haben.
+Karte: `sudo arr gpu on`. Bei zwei Servern merkt sich jeder seine eigene Wahl, Jellyfins Einstellung
+kommt aber mit der Kopie vom anderen; am einfachsten ist es, wenn beide dieselbe Art Karte haben.
 
 ## Ohne `arr` eingerichtet?
 
