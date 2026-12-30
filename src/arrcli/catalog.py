@@ -217,6 +217,8 @@ class Service:
     """Watchtower (if installed) updates it. Not the apps (their version is pinned: an update is
     ``arr update``), not gluetun (a new gluetun cuts the tunnel of everything inside it) and not
     what works with Docker (``docker``): a bad image would be close to the server the next night."""
+    gpu: bool = False
+    """It converts video, and gets the graphics card once that is switched on (``arr gpu``)."""
     autoheal: bool = True
     """Autoheal (if installed) restarts it when its healthcheck fails. Not gluetun: it mends its
     own connection, and a restarted gluetun leaves the services in its tunnel without a network."""
@@ -356,6 +358,7 @@ SERVICES: Dict[str, Service] = {
             port=8096,
             media=True,
             public=True,
+            gpu=True,
         ),
         Service(
             "tdarr",
@@ -365,6 +368,7 @@ SERVICES: Dict[str, Service] = {
             caps=S6_CAPS,
             keeps_owner=True,
             port=8265,
+            gpu=True,
             # The database, the settings and the logs; the cache of a running job goes onto the
             # disk of the media (a whole film fits there, and the finished file is moved, not
             # copied).

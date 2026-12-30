@@ -129,6 +129,9 @@ class State:
     (``arr docker full``): a choice of the person, who gives them the server with it."""
     updater: bool = False
     """AudioARR and Filmarr may ask arr for their own update (``arr updater on``)."""
+    gpu: str = ""
+    """``intel``, ``amd`` or ``nvidia``: Jellyfin and Tdarr get the graphics card (``arr gpu``);
+    empty: they convert on the processor."""
 
     def selection(self) -> Selection:
         return Selection(list(self.packages), list(self.services_on), list(self.services_off))

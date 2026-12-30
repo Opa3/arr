@@ -162,8 +162,11 @@ def _service(svc: Service, state: State) -> List[str]:
     lines += _rights(svc.caps, svc.read_only)
     # In the tunnel some services listen on another port (two cannot share one address).
     extra_env = list(svc.env) + (list(svc.tunnel_env) if tunnel else [])
+    card = state.gpu if svc.gpu else ""
+    if card == "nvidia":
+        extra_env += [("NVIDIA_VISIBLE_DEVICES", "all"), ("NVIDIA_DRIVER_CAPABILITIES", "all")]
     if svc.name == "tdarr":
-        extra_env += _tdarr_workers()
+        extra_env += _tdarr_workers(state.gpu)
     if svc.docker:
         host = "${ARR_SOCKET_IP}" if svc.network_mode == "host" else SOCKET_PROXY
         extra_env.append((svc.docker_env, f"tcp://{host}:{SOCKET_PORT}"))
@@ -195,6 +198,8 @@ def _service(svc: Service, state: State) -> List[str]:
         volumes.append(f"./updater/{svc.name}/status:/arr/status:ro")
     if volumes:
         lines += ["    volumes:"] + [f"      - {q(v)}" for v in volumes]
+    if card:
+        lines += _card(card)
     lines += _labels(svc, state)
     if svc.docker:
         lines += _after(SOCKET_PROXY)
@@ -210,11 +215,26 @@ def _service(svc: Service, state: State) -> List[str]:
     return lines
 
 
-def _tdarr_workers() -> List[tuple]:
+def _card(card: str) -> List[str]:
+    """The graphics card of the server for one container (``gpu.py``)."""
+    if card != "nvidia":  # Intel and AMD: the render devices; the images put their user in the group
+        return ["    devices:", '      - "/dev/dri:/dev/dri"']
+    return [
+        "    deploy:",
+        "      resources:",
+        "        reservations:",
+        "          devices:",
+        "            - driver: nvidia",
+        "              count: all",
+        "              capabilities: [gpu]",
+    ]
+
+
+def _tdarr_workers(card: str) -> List[tuple]:
     """How many files Tdarr works on at the same time. It takes these numbers again at every
     start, so they are set here and not in its web page."""
     return [
-        ("transcodegpuWorkers", "0"),
+        ("transcodegpuWorkers", "1" if card else "0"),
         ("transcodecpuWorkers", "1"),
         ("healthcheckgpuWorkers", "0"),
         ("healthcheckcpuWorkers", "1"),

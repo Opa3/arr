@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from arrcli import systemd
+from arrcli import gpu, systemd
 from arrcli.config import Home
 from arrcli.context import Context
 from arrcli.docker import Docker
@@ -35,6 +35,10 @@ def isolated_home_pointer(
     monkeypatch.setattr(systemd.Watch, "available", staticmethod(lambda: False))
     monkeypatch.setenv("ARR_HOME_FILE", str(tmp_path_factory.mktemp("pointer") / "home"))
     monkeypatch.delenv("ARR_HOME", raising=False)
+    # Nor the graphics card of the computer the tests run on.
+    nothing = tmp_path_factory.mktemp("no-gpu")
+    monkeypatch.setattr(gpu, "DEV", nothing)
+    monkeypatch.setattr(gpu, "DRM", nothing)
     # Nor what a pair of servers keeps in /run.
     monkeypatch.setenv("ARR_PAIR_RUN", str(tmp_path_factory.mktemp("run")))
 
