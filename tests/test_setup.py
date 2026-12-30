@@ -350,3 +350,81 @@ def test_a_system_that_arr_did_not_install_is_not_set_up(house: House) -> None:
     assert not {n for n in SETUP if n != "seerr Anmeldung"} & set(states)
     assert states.get("seerr Anmeldung") in (None, "manual")
     assert house.writes() == [] and house.saved == {}
+
+
+# --- the graphics card ---------------------------------------------------------------------
+
+VAINFO = """\
+vainfo: Supported profile and entrypoints
+      VAProfileMPEG2Main              : VAEntrypointVLD
+      VAProfileH264Main               : VAEntrypointVLD
+      VAProfileH264High               : VAEntrypointEncSliceLP
+      VAProfileHEVCMain               : VAEntrypointVLD
+      VAProfileHEVCMain10             : VAEntrypointVLD
+      VAProfileVP8Version0_3          : VAEntrypointEncSlice
+      VAProfileVP9Profile0            : VAEntrypointVLD
+      VAProfileVP9Profile2            : VAEntrypointVLD
+      VAProfileAV1Profile0            : VAEntrypointVLD
+"""
+
+
+def _card(kind: str = "intel", vainfo: str = VAINFO, **kw: Any) -> Dict[str, Any]:
+    device = "/dev/dri/renderD128"
+    return {"gpu": kind, "gpu_device": device, "vainfo": lambda _device: vainfo, **kw}
+
+
+def test_jellyfin_converts_on_the_card_from_its_first_setup_on(house: House) -> None:
+    assert house.connect(**_card())["jellyfin Grafikkarte"] == "done", house.said
+    set_up = house.jellyfin.encoding
+    assert set_up["HardwareAccelerationType"] == "qsv"
+    assert set_up["VaapiDevice"] == set_up["QsvDevice"] == "/dev/dri/renderD128"
+    assert set_up["EnableHardwareEncoding"] and set_up["EnableVppTonemapping"]
+    # What the card can read (VP8 it can only write).
+    assert set_up["HardwareDecodingCodecs"] == ["h264", "hevc", "mpeg2video", "vp9", "av1"]
+    assert set_up["EnableDecodingColorDepth10Hevc"] and set_up["EnableDecodingColorDepth10Vp9"]
+    assert set_up["EncodingThreadCount"] == -1  # everything else stays
+    assert house.connect(**_card())["jellyfin Grafikkarte"] == "already", house.said
+
+
+def test_what_a_person_chose_for_the_card_stays_theirs(house: House) -> None:
+    house.jellyfin.encoding["HardwareAccelerationType"] = "vaapi"
+    assert house.connect(**_card())["jellyfin Grafikkarte"] == "already", house.said
+    assert house.jellyfin.encoding["HardwareAccelerationType"] == "vaapi"
+    assert house.connect(**_card(force=True))["jellyfin Grafikkarte"] == "done", house.said
+    assert house.jellyfin.encoding["HardwareAccelerationType"] == "qsv"
+
+
+def test_an_amd_card_goes_through_vaapi(house: House) -> None:
+    house.connect(**_card("amd"))
+    assert house.jellyfin.encoding["HardwareAccelerationType"] == "vaapi"
+    assert not house.jellyfin.encoding["EnableVppTonemapping"]
+
+
+def test_an_nvidia_card_goes_through_nvenc(house: House) -> None:
+    house.connect(**_card("nvidia", vainfo=""))
+    set_up = house.jellyfin.encoding
+    assert set_up["HardwareAccelerationType"] == "nvenc" and set_up["EnableTonemapping"]
+    assert set_up["HardwareDecodingCodecs"] == ["h264", "hevc", "mpeg2video", "vc1"]
+
+
+def test_a_card_that_cannot_be_asked_keeps_jellyfins_formats(house: House) -> None:
+    assert house.connect(**_card(vainfo=""))["jellyfin Grafikkarte"] == "done", house.said
+    assert house.jellyfin.encoding["HardwareDecodingCodecs"] == ["h264", "vc1"]
+    assert "Formate" in house.said
+
+
+def test_without_a_card_jellyfin_is_not_asked_about_one(house: House) -> None:
+    assert "jellyfin Grafikkarte" not in house.connect()
+
+
+def test_a_dry_run_leaves_the_card_alone(house: House) -> None:
+    states = house.connect(dry_run=True, **_card())
+    assert states["jellyfin Grafikkarte"] == "todo", house.said
+    assert house.jellyfin.encoding["HardwareAccelerationType"] == "none"
+
+
+def test_a_jellyfin_that_a_person_set_up_is_told_where_to_switch_it_on(house: House) -> None:
+    house.jellyfin.person("sam", "their-own-password")
+    states = house.connect(**_card())
+    assert states["jellyfin Grafikkarte"] == "manual", house.said
+    assert "Hardwarebeschleunigung" in house.said

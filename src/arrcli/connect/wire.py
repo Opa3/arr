@@ -71,6 +71,11 @@ class Options:
     somebody else set up it is not arr's business."""
     planned: List[str] = field(default_factory=list)
     """Services whose first setup this dry run left out: they have no API key yet, but will."""
+    gpu: str = ""
+    """The graphics card that Jellyfin's container has (``intel``, ``amd``, ``nvidia``)."""
+    gpu_device: str = ""
+    vainfo: Optional[Callable[[str], str]] = None
+    """What the card at this device can do, asked in Jellyfin's container."""
     ebook_library: bool = False
     """Audiobookshelf shows ``EBOOK_FOLDER``, as this run saw or made it."""
     browser: Dict[str, str] = field(default_factory=dict)

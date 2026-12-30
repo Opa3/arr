@@ -9,9 +9,9 @@ import pytest
 
 from arrcli import compose, gpu
 from arrcli.config import State
+from test_compose import _compose_config
 
 from conftest import needs_compose
-from test_compose import _compose_config
 
 INTEL, AMD, NVIDIA = "0x8086", "0x1002", "0x10de"
 

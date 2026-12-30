@@ -217,7 +217,7 @@ def _service(svc: Service, state: State) -> List[str]:
 
 def _card(card: str) -> List[str]:
     """The graphics card of the server for one container (``gpu.py``)."""
-    if card != "nvidia":  # Intel and AMD: the render devices; the images put their user in the group
+    if card != "nvidia":  # Intel and AMD: render devices; the images add their user to the group
         return ["    devices:", '      - "/dev/dri:/dev/dri"']
     return [
         "    deploy:",

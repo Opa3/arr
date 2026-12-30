@@ -613,6 +613,18 @@ class FakeJellyfin(FakeServer):
         self.keys: List[Dict[str, str]] = []
         self.libraries: List[Dict[str, Any]] = []
         self.scans = 0
+        self.encoding: Dict[str, Any] = {
+            "HardwareAccelerationType": "none",
+            "VaapiDevice": "/dev/dri/renderD128",
+            "QsvDevice": "",
+            "EnableHardwareEncoding": False,
+            "HardwareDecodingCodecs": ["h264", "vc1"],
+            "EnableDecodingColorDepth10Hevc": False,
+            "EnableDecodingColorDepth10Vp9": False,
+            "EnableTonemapping": False,
+            "EnableVppTonemapping": False,
+            "EncodingThreadCount": -1,
+        }
 
     def person(self, user: str, password: str) -> None:
         """Somebody goes through the setup in the browser."""
@@ -665,6 +677,11 @@ class FakeJellyfin(FakeServer):
             return 200, self._offered(query["libraryContentType"]), {}
         if route == "GET /Library/VirtualFolders":
             return 200, self.libraries, {}
+        if route == "GET /System/Configuration/encoding":
+            return 200, self.encoding, {}
+        if route == "POST /System/Configuration/encoding":
+            self.encoding = body
+            return 204, None, {}
         if route == "POST /Library/VirtualFolders":
             if query["paths"] not in self.folders:
                 return 400, "The specified path does not exist.", {}

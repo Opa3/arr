@@ -123,6 +123,13 @@ class Jellyfin:
         self.http = self._http(key)
         return key
 
+    def encoding(self) -> Dict[str, Any]:
+        """The settings for converting video. Needs the API key."""
+        return dict(self.http.get("/System/Configuration/encoding") or {})
+
+    def set_encoding(self, settings: Dict[str, Any]) -> None:
+        self.http.post("/System/Configuration/encoding", settings)
+
     def libraries(self) -> List[Tuple[str, List[str]]]:
         rows = self.http.get("/Library/VirtualFolders") or []
         return [(str(r.get("Name")), [str(p) for p in r.get("Locations") or []]) for r in rows]

@@ -22,6 +22,7 @@ from arrcli import (
     dockercli,
     firstrun,
     gate,
+    gpu,
     install,
     nascli,
     newt,
@@ -43,7 +44,7 @@ from arrcli.catalog import (
     updatable,
 )
 from arrcli.config import ENV_SECTIONS, Home, State, is_secret
-from arrcli.connect import links, logins, overview, setup, wire
+from arrcli.connect import hwaccel, links, logins, overview, setup, wire
 from arrcli.connect.keys import discover
 from arrcli.connect.managed import (
     SAB_COMPLETE,
@@ -252,6 +253,7 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         newt.choose_services(c, state, getattr(a, "newt_services", None) or "")
     elif getattr(a, "newt_services", None):
         raise UserError("--newt-services gehört zu Newt: mit --packages …,newt.")
+    install.pick_gpu(ctx, state, getattr(a, "gpu", None) or "")
 
     ctx, media = _choose_folders(ctx, a)
     nas_plan = getattr(a, "nas_plan", None)  # set when the media are on a NAS
@@ -294,6 +296,8 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
     c.say(f"  Zeitzone:    {tz}")
     if state.vpn_enabled:
         c.say(f"  Im VPN:      {install.tunnel_words(state)}")
+    if state.gpu:
+        c.say(f"  Grafikkarte: {gpu.TITLES[state.gpu]}")
     if state.newt:
         reach = service_titles([t.name for t in newt.targets(state)])
         c.say(f"  Newt kann:   {reach or 'noch nichts erreichen'}")
@@ -468,6 +472,19 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
         notes.append(
             f"qui (http://{ip}:{SERVICES['qui'].published_port}): gleich ein Konto anlegen (bis "
             f"dahin kann es jeder im Netz tun) und qBittorrent als Instanz eintragen: {url}"
+        )
+    if "tdarr" in names:
+        steered = (
+            " Filmarr steuert es, sobald deine Version Tdarr kennt: `arr connect filmarr` trägt "
+            "es dort ein."
+            if "filmarr" in services
+            else ""
+        )
+        notes.append(
+            f"Tdarr (http://{ip}:{SERVICES['tdarr'].published_port}, Benutzer admin, Passwort: "
+            "arr credentials) tut nichts, bis du dort Bibliotheken und Abläufe anlegst: Filme "
+            "liegen unter /data/movies, Serien unter /data/tv, Zwischendateien unter /temp."
+            + steered
         )
     if "unpackerr" in names:
         notes.append(
@@ -953,6 +970,10 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
     waiting = firstrun.notes(state) if set(added) & set(state.proxy_waiting) else []
     for note in waiting + notes_4k(added) + notes_extras(state, prepare.host_ip(), added):
         c.say(f"  - {note}")
+    if not state.gpu and any(SERVICES[n].gpu for n in added):
+        kind = gpu.best(gpu.detect())
+        if kind and not gpu.problem(kind):
+            c.say(f"  - Grafikkarte gefunden ({gpu.TITLES[kind]}): arr gpu on rechnet damit um.")
     return 0
 
 
@@ -1313,6 +1334,10 @@ def _managed_setup(
         if app in state.tunnelled():
             setattr(options, f"{app}_inner", f"http://{GLUETUN}:{SERVICES[app].port}")
     options.gateway = _gateway(env.get("ARR_SUBNET", ""))
+    if state.gpu:  # Jellyfin's container has the card: it may be switched on in there
+        options.gpu = state.gpu
+        options.gpu_device = "" if state.gpu == "nvidia" else gpu.device(state.gpu)
+        options.vainfo = lambda device: hwaccel.ask_card(ctx.docker, state.gpu, device)
     scheme = "http" if proxy.tls_mode(env) == "off" else "https"
     options.browser = {e.name: f"{scheme}://{e.host}" for e in proxy.entries(state, env)}
     options.abs_token = options.abs_token or store.get("audiobookshelf").get("api_key", "")
@@ -1527,8 +1552,13 @@ def _report(ctx: Context, report: wire.Report) -> int:
     return 1 if report.failed else 0
 
 
-ENV_PASSWORDS = {"mousehole": "MOUSEHOLE_AUTH_PASSWORD", "recyclarr": "RECYCLARR_PASSWORD"}
+ENV_PASSWORDS = {
+    "mousehole": "MOUSEHOLE_AUTH_PASSWORD",
+    "recyclarr": "RECYCLARR_PASSWORD",
+    "tdarr": "TDARR_PASSWORD",
+}
 """Services that get the password of their web page from ``.env``."""
+ENV_USERS = {"recyclarr": "arr", "tdarr": "admin"}
 
 
 def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
@@ -1553,8 +1583,10 @@ def cmd_credentials(ctx: Context, a: argparse.Namespace) -> int:
             )
     for name, key in ENV_PASSWORDS.items():
         if env.get(key):
-            user = "" if name == "mousehole" else "Benutzer arr  "
+            user = f"Benutzer {ENV_USERS[name]}  " if name in ENV_USERS else ""
             ctx.console.say(f"{name}: {user}Passwort {env[key]}  (steht in .env)")
+    if a.show_keys and env.get("TDARR_API_KEY"):
+        ctx.console.say(f"tdarr: API-Key {env['TDARR_API_KEY']}")
     if env.get("VPN_PROXY_PASSWORD") and GLUETUN in ctx.home.load_state().services():
         address = f"http://arr:{env['VPN_PROXY_PASSWORD']}@{GLUETUN}:8888"
         ctx.console.say(f"{GLUETUN}: HTTP-Proxy {address}  (für MyAnonamouse in AudioARR)")

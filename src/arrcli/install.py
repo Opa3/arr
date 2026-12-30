@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import backrest, compose, files, firstrun, prepare, providers, proxy, updater
+from arrcli import backrest, compose, files, firstrun, gpu, prepare, providers, proxy, updater
 from arrcli.catalog import (
     BACKREST,
     CADDY,
@@ -464,6 +464,44 @@ def tunnel_words(state: State) -> str:
     if state.vpn_all:
         return f"alles, was es kann ({len(inside)} Dienste: {service_titles(inside)})"
     return service_titles(inside) or "nichts"
+
+
+def pick_gpu(ctx: Context, state: State, given: str = "") -> None:
+    """Shall Jellyfin and Tdarr convert video on the graphics card? ``given`` (``--gpu``: auto,
+    none or a maker) decides; without it arr asks (with a terminal), else leaves it off and says
+    how to switch it on."""
+    console = ctx.console
+    state.gpu = ""
+    if given == "none":
+        return
+    if not any(SERVICES[name].gpu for name in state.services()):
+        if given:
+            raise UserError("--gpu gehört zu Jellyfin oder Tdarr: mit --packages …,movies.")
+        return
+    found = gpu.detect()
+    kind = gpu.best(found) if given in ("", "auto") else given
+    if not kind:
+        if given:
+            raise UserError(
+                f"--gpu {given}: in diesem Server ist keine Grafikkarte zu sehen ({gpu.MANUAL})."
+            )
+        return
+    problem = gpu.problem(kind)
+    if problem:
+        if given:
+            raise UserError(problem)
+        console.warn(problem)
+    elif given:
+        state.gpu = kind
+    elif not console.interactive:
+        console.say(
+            f"Grafikkarte gefunden ({gpu.TITLES[kind]}), noch nicht benutzt. Einschalten: "
+            "arr gpu on"
+        )
+    elif console.confirm(
+        f"Die Grafikkarte ({gpu.TITLES[kind]}) zum Umrechnen von Videos nutzen?", default=True
+    ):
+        state.gpu = kind
 
 
 def pick_tunnel(ctx: Context, state: State, given: str = "") -> None:
