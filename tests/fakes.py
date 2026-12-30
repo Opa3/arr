@@ -130,6 +130,8 @@ class FakeApp(FakeServer):
         self.connections: List[Dict[str, Any]] = []
         self.libraries: List[Dict[str, Any]] = []
         self.test_ok = True
+        self.unknown_kinds: set = set()
+        """Connections that this version does not have yet (it answers 422, as FastAPI does)."""
 
     def _new_key(self) -> str:
         self.keys_made += 1
@@ -205,6 +207,8 @@ class FakeApp(FakeServer):
         if not rest and method == "GET":
             return 200, [self._row(c) for c in self.connections], {}
         if not rest and method == "POST":
+            if body["kind"] in self.unknown_kinds:
+                return 422, {"detail": [{"loc": ["body", "kind"], "msg": "unknown"}]}, {}
             if any(c["kind"] == body["kind"] for c in self.connections):
                 return 409, {"detail": "exists"}, {}
             row = {"id": len(self.connections) + 1, **body}

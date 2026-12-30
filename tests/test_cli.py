@@ -3254,3 +3254,13 @@ def test_credentials_show_the_login_of_tdarr(
     assert env["TDARR_API_KEY"] not in said
     assert run(home, "credentials", "--show-keys") == 0
     assert env["TDARR_API_KEY"] in capsys.readouterr().out
+
+
+def test_connect_enters_tdarr_into_filmarr(home: Path, tmp_path: Path, calls: Calls) -> None:
+    assert install(home, tmp_path, "movies,filmarr,tdarr") == 0
+    calls.logs_text = "setup code: SETUP-1234\n"
+    with FakeApp("filmarr") as filmarr:
+        assert run(home, "connect", "tdarr", "filmarr", "--filmarr-url", filmarr.url) == 0
+        (row,) = filmarr.connections
+    assert row["kind"] == "tdarr" and row["base_url"] == "http://tdarr:8266"
+    assert row["api_key"] == envfile.read(home / ".env")["TDARR_API_KEY"]

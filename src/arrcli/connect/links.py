@@ -101,7 +101,7 @@ APP_SOURCES = {
     "audioarr": ["prowlarr", "sabnzbd", "qbittorrent", "audiobookshelf", "filmarr"],
     "filmarr": [
         "seerr", "radarr", "sonarr", "jellyfin", "bazarr", "prowlarr", "sabnzbd", "qbittorrent",
-        "audioarr",
+        "audioarr", "tdarr",
     ],
 }  # fmt: skip
 

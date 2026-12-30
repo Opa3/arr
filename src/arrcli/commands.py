@@ -1334,6 +1334,7 @@ def _managed_setup(
         if app in state.tunnelled():
             setattr(options, f"{app}_inner", f"http://{GLUETUN}:{SERVICES[app].port}")
     options.gateway = _gateway(env.get("ARR_SUBNET", ""))
+    options.tdarr_api_key = env.get("TDARR_API_KEY", "")
     if state.gpu:  # Jellyfin's container has the card: it may be switched on in there
         options.gpu = state.gpu
         options.gpu_device = "" if state.gpu == "nvidia" else gpu.device(state.gpu)

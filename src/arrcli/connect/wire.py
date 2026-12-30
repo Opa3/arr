@@ -71,6 +71,8 @@ class Options:
     somebody else set up it is not arr's business."""
     planned: List[str] = field(default_factory=list)
     """Services whose first setup this dry run left out: they have no API key yet, but will."""
+    tdarr_api_key: str = ""
+    """The key arr gave Tdarr (``.env``): Tdarr keeps none in a file arr could read."""
     gpu: str = ""
     """The graphics card that Jellyfin's container has (``intel``, ``amd``, ``nvidia``)."""
     gpu_device: str = ""
@@ -240,6 +242,9 @@ AFTER_SETUP = "kommt nach der Ersteinrichtung (Trockenlauf)."
 # --- Filmarr -------------------------------------------------------------------------------
 
 
+TDARR_SERVER_PORT = 8266
+
+
 def wire_filmarr(http: Http, found: Dict[str, Found], options: Options, report: Report) -> None:
     existing: Dict[str, Dict[str, Any]] = {}
     for row in http.get("/api/v1/connections") or []:
@@ -273,6 +278,16 @@ def wire_filmarr(http: Http, found: Dict[str, Found], options: Options, report: 
                 ("qbittorrent", "filmarr", "Verbindung"), "blocked",
             )  # fmt: skip
 
+    if "tdarr" in options.installed and options.wants("tdarr", "filmarr") and options.tdarr_api_key:
+        server = Found("tdarr", port=TDARR_SERVER_PORT)  # not the web page: the API of its server
+        plan.append(
+            {
+                "kind": "tdarr",
+                "base_url": service_url("tdarr", server, options),
+                "api_key": options.tdarr_api_key,
+            }
+        )
+
     for entry in plan:
         _apply_connection(http, existing.get(entry["kind"]), entry, options, report)
 
@@ -305,6 +320,12 @@ def _apply_connection(
             row = http.post("/api/v1/connections", entry)
         result = http.post(f"/api/v1/connections/{row['id']}/test") or {}
     except HttpError as error:
+        if entry["kind"] == "tdarr" and error.status == 422 and not current:
+            report.add(
+                "skip", f"{label}: diese Version von Filmarr kennt Tdarr noch nicht. Nach "
+                "`arr update filmarr`: `arr connect filmarr`.", link, "blocked",
+            )  # fmt: skip
+            return
         report.add("fail", f"{label}: {error.message}", link, "fail")
         return
     verb = "aktualisiert" if current else "eingetragen"
