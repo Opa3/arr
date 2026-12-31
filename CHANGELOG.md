@@ -4,6 +4,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+## [0.8.0] - 2026-12-31
+
+AudioARR und Filmarr folgen ab jetzt ihrem neuesten Release.
+
 ### Geändert
 
 - AudioARR und Filmarr: `arr` nimmt jetzt immer ihr neuestes Release. Eine neue Installation fragt
