@@ -35,7 +35,7 @@ brought them along)."""
 ENV_SECTIONS = [
     ("Who owns the files, time zone, folders, network", [
         "PUID", "PGID", "TZ", "MEDIA_ROOT", "CONFIG_ROOT", "ARR_SUBNET"]),
-    ("Versions of the apps (arr update --audioarr X.Y.Z --filmarr X.Y.Z)", [
+    ("Versions that run (arr update brings the newest, arr update --audioarr X.Y.Z holds one)", [
         "AUDIOARR_VERSION", "FILMARR_VERSION"]),
     ("VPN (gluetun, https://github.com/qdm12/gluetun-wiki)", [
         "VPN_SERVICE_PROVIDER", "OPENVPN_USER", "OPENVPN_PASSWORD", "OPENVPN_KEY_PASSPHRASE",
@@ -129,6 +129,9 @@ class State:
     (``arr docker full``): a choice of the person, who gives them the server with it."""
     updater: bool = False
     """AudioARR and Filmarr may ask arr for their own update (``arr updater on``)."""
+    fixed: List[str] = field(default_factory=list)
+    """Apps (AudioARR, Filmarr) whose version the person has named: ``arr update`` leaves them
+    there. All others follow the newest release."""
     gpu: str = ""
     """``intel``, ``amd`` or ``nvidia``: Jellyfin and Tdarr get the graphics card (``arr gpu``);
     empty: they convert on the processor."""

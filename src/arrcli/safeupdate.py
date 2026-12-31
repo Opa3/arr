@@ -576,6 +576,15 @@ def recover(ctx: Context, report: Report = _quiet) -> Optional[Job]:
     return _roll_back(ctx, job, Path(backup), report, why)
 
 
+def hold(home: Home, name: str, fixed: bool) -> None:
+    """``fixed``: ``arr update`` leaves the app on its version. Else it follows the newest."""
+    state = home.load_state()
+    if (name in state.fixed) == fixed:
+        return
+    state.fixed = [n for n in state.fixed if n != name] + ([name] if fixed else [])
+    home.save_state(state)
+
+
 def summary(home: Home) -> Dict[str, str]:
     """The installed version of each app that can be updated by itself."""
     env = home.env()

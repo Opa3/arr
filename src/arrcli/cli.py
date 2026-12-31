@@ -189,8 +189,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="audioarr, filmarr: nur diese App auf das neueste Release, mit Sicherung der "
              "Einstellungen und zurück zur alten Version, wenn die neue nicht läuft",
     )  # fmt: skip
-    p.add_argument("--audioarr", metavar="VERSION", help="AudioARR auf diese Version stellen")
-    p.add_argument("--filmarr", metavar="VERSION", help="Filmarr auf diese Version stellen")
+    p.add_argument("--audioarr", metavar="VERSION", help="AudioARR auf dieser Version halten")
+    p.add_argument("--filmarr", metavar="VERSION", help="Filmarr auf dieser Version halten")
 
     p = add("backup", backupcli.cmd_backup, "Einstellungen und Konfigurationen sichern")
     p.add_argument("destination", nargs="?", metavar="ORDNER")

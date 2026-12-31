@@ -7,13 +7,12 @@ import secrets
 import socket
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
-from arrcli import files, providers, proxy
-from arrcli.catalog import CADDY, GLUETUN, settings_of
+from arrcli import files, providers, proxy, safeupdate, versions
+from arrcli.catalog import CADDY, GLUETUN, SERVICES, settings_of, updatable
 from arrcli.config import DEFAULT_SUBNET, Home, State, config_folders, owner_of
 from arrcli.ui import UserError
-from arrcli.versions import AUDIOARR_VERSION, FILMARR_VERSION
 
 # Folders inside the media folder that a service brings along (everything is mounted as /data).
 MEDIA_DIRS = {
@@ -94,6 +93,17 @@ def detect_owner(username: str = "") -> Tuple[str, int, int]:
     return "", 1000, 1000
 
 
+def newest_version(name: str, absent: Callable[[str], bool] = lambda image: False) -> str:
+    """The newest release of an app; "" if GitHub does not say. Right after a release its image is
+    still being built: ``absent`` says so, and the release before it is taken."""
+    try:
+        published = safeupdate.releases(name)
+    except safeupdate.Stop:
+        return ""
+    svc = SERVICES[name]
+    return next((v for v in published[:3] if not absent(svc.image_at(v))), "")
+
+
 def default_env(
     state: State, home: Home, current: Dict[str, str], media_dir: str, puid: int, pgid: int, tz: str
 ) -> Dict[str, str]:
@@ -107,10 +117,10 @@ def default_env(
         "CONFIG_ROOT": str(home.path / "config"),
         "ARR_SUBNET": DEFAULT_SUBNET,
     }
-    if "audioarr" in state.services():
-        defaults["AUDIOARR_VERSION"] = AUDIOARR_VERSION
-    if "filmarr" in state.services():
-        defaults["FILMARR_VERSION"] = FILMARR_VERSION
+    for name in updatable(state.services()):
+        key = SERVICES[name].version_env
+        if not values.get(key):
+            defaults[key] = newest_version(name) or versions.FALLBACK[name]
     for key, value in defaults.items():
         if not values.get(key):
             values[key] = value

@@ -580,6 +580,16 @@ class Docker:
             return ""
         return (result.stderr or "").strip() or f"docker pull Code {result.returncode}"
 
+    def image_absent(self, image: str) -> bool:
+        """True if the registry says that it has no such image (yet)."""
+        result = subprocess.run(
+            ["docker", "manifest", "inspect", image], capture_output=True, text=True, check=False
+        )
+        text = (result.stderr or "").lower()
+        return result.returncode != 0 and any(
+            words in text for words in ("manifest unknown", "no such manifest")
+        )
+
     def pull_denied(self, image: str) -> bool:
         """True if the registry refuses this image: an outdated login, or it is not public."""
         result = subprocess.run(
