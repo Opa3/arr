@@ -11,6 +11,8 @@ from arrcli import (
     backupcli,
     custom,
     dockercli,
+    gpu,
+    gpucli,
     nascli,
     newtcli,
     paircli,
@@ -48,6 +50,7 @@ Beispiele:
                                       Domain und Reverse Proxy (Caddy, nur Newt, eigener unter IP)
   arr nas [setup|status|check|mount|remove]    ein NAS (NFS oder SMB) als Medienordner einbinden
   arr newt [status|allow|deny]        Pangolin: was Newt erreichen darf
+  arr gpu [status|on|off]             Videos mit der Grafikkarte umrechnen (Jellyfin, Tdarr)
   arr pair [setup|join|status|switch|code|leave]
                                       zwei Server: fällt einer aus, übernimmt der andere
   arr docker [status|full|limited]    was Dockhand, Watchtower und Co. mit Docker dürfen
@@ -156,6 +159,11 @@ def build_parser() -> argparse.ArgumentParser:
                 metavar="WERT",
                 help=f"{setting.label} ({setting.env})",
             )
+    p.add_argument(
+        "--gpu",
+        choices=["auto", "none", *gpu.KINDS],
+        help="Videos mit der Grafikkarte umrechnen (ohne: mit Terminal wird gefragt)",
+    )
     p.add_argument("--no-start", action="store_true", help="nur Dateien schreiben")
     p.add_argument("--no-connect", action="store_true", help="die Dienste nicht verbinden")
 
@@ -350,6 +358,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("names", nargs="*", metavar="Dienst")
     p.add_argument("--no-apply", action="store_true", help="bei allow und deny: nur schreiben")
+
+    p = add("gpu", gpucli.cmd_gpu, "Videos mit der Grafikkarte umrechnen (Jellyfin, Tdarr)")
+    p.add_argument(
+        "action",
+        choices=gpucli.ACTIONS,
+        metavar="Aktion",
+        nargs="?",
+        default="status",
+        help="status (Vorgabe) | on [intel|amd|nvidia] | off",
+    )
+    p.add_argument("kind", nargs="?", choices=gpu.KINDS, metavar="Karte")
+    p.add_argument("--no-apply", action="store_true", help="bei on und off: nur schreiben")
 
     p = add("docker", dockercli.cmd_docker, "was die Dienste mit Docker dürfen (Socket-Proxy)")
     p.add_argument(

@@ -217,6 +217,8 @@ class Service:
     """Watchtower (if installed) updates it. Not the apps (their version is pinned: an update is
     ``arr update``), not gluetun (a new gluetun cuts the tunnel of everything inside it) and not
     what works with Docker (``docker``): a bad image would be close to the server the next night."""
+    gpu: bool = False
+    """It converts video, and gets the graphics card once that is switched on (``arr gpu``)."""
     autoheal: bool = True
     """Autoheal (if installed) restarts it when its healthcheck fails. Not gluetun: it mends its
     own connection, and a restarted gluetun leaves the services in its tunnel without a network."""
@@ -356,6 +358,41 @@ SERVICES: Dict[str, Service] = {
             port=8096,
             media=True,
             public=True,
+            gpu=True,
+        ),
+        Service(
+            "tdarr",
+            "Tdarr",
+            "Filme und Serien im Hintergrund in ein kleineres Format umrechnen",
+            "ghcr.io/haveagitgat/tdarr:latest",
+            caps=S6_CAPS,
+            keeps_owner=True,
+            port=8265,
+            gpu=True,
+            # The database, the settings and the logs; the cache of a running job goes onto the
+            # disk of the media (a whole film fits there, and the finished file is moved, not
+            # copied).
+            config_host="tdarr/server",
+            config_path="/app/server",
+            media=True,
+            extra_volumes=(
+                "${CONFIG_ROOT}/tdarr/configs:/app/configs",
+                "${CONFIG_ROOT}/tdarr/logs:/app/logs",
+                "${MEDIA_ROOT}/transcode:/temp",
+            ),
+            env=(
+                ("serverIP", "0.0.0.0"),
+                ("serverPort", "8266"),
+                ("webUIPort", "8265"),
+                ("internalNode", "true"),
+                ("inContainer", "true"),
+                ("nodeName", "arr"),
+                # A login for the web page and a key for everyone else, from the first start.
+                ("auth", "true"),
+                ("seededApiKey", "${TDARR_API_KEY:?TDARR_API_KEY fehlt in .env}"),
+                ("apiKey", "${TDARR_API_KEY}"),
+                ("seededAdminPassword", "${TDARR_PASSWORD:?TDARR_PASSWORD fehlt in .env}"),
+            ),
         ),
         Service(
             "seerr",
@@ -765,6 +802,15 @@ PACKAGES: Dict[str, Package] = {
             "Filmarr",
             "Filmarr, die App für Filme und Serien (braucht Filme oder Serien)",
             ("filmarr",),
+            needs_one_of=("movies", "series"),
+            kind="extra",
+        ),
+        Package(
+            "tdarr",
+            "Tdarr",
+            "Rechnet Filme und Serien im Hintergrund in ein kleineres Format um (braucht Filme "
+            "oder Serien)",
+            ("tdarr",),
             needs_one_of=("movies", "series"),
             kind="extra",
         ),

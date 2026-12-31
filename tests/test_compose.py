@@ -27,6 +27,8 @@ VPN_ENV = {
     "RECYCLARR_KEY": "recyclarr-key-test",
     "RECYCLARR_PASSWORD": "recyclarr-password-test",
     "HOMARR_SECRET_KEY": "1" * 64,
+    "TDARR_API_KEY": "tapi_" + "2" * 32,
+    "TDARR_PASSWORD": "tdarr-password-test",
 }
 BASE_ENV = {
     "PUID": "1000",
@@ -270,7 +272,7 @@ def _compose_config(
 
 
 ADD_ONS = ["newt", "flaresolverr", "qui", "homarr", "dockhand", "beszel", "autoheal", "watchtower",
-           "unpackerr", "recyclarr", "backup"]  # fmt: skip
+           "unpackerr", "recyclarr", "backup", "tdarr"]  # fmt: skip
 
 
 def _combinations() -> List[List[str]]:

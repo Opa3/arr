@@ -15,15 +15,16 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import pytest
 
 from arrcli import envfile
+from arrcli import install as install_module
 from arrcli.cli import main
 from arrcli.commands import _choose_folders, _ports_in_use
-from arrcli.config import Home
+from arrcli.config import Home, State
 from arrcli.connect import wire
 from arrcli.context import Context
 from arrcli.docker import Docker
 from arrcli.ui import Console, UserError
 
-from fakes import FakeApp, unknown_services
+from fakes import FakeApp, FakeJellyfin, unknown_services
 
 COMMON = ["--puid", "1000", "--pgid", "1000", "--tz", "Europe/Berlin"]
 
@@ -3093,3 +3094,187 @@ def test_flaresolverr_stays_outside_if_prowlarr_is(vpn_installed: Path, calls: C
     assert run(vpn_installed, "vpn", "remove", "prowlarr") == 0
     assert run(vpn_installed, "-y", "add", "flaresolverr") == 0
     assert "flaresolverr" not in tunnelled_in(composed(vpn_installed))
+
+
+# --- the graphics card ---------------------------------------------------------------------------
+
+
+def card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, maker: str = "0x8086") -> None:
+    """This server has a graphics card of ``maker`` from now on."""
+    dev, drm = tmp_path / "dev", tmp_path / "drm"
+    (dev / "dri").mkdir(parents=True)
+    (dev / "dri" / "renderD128").touch()
+    (drm / "renderD128" / "device").mkdir(parents=True)
+    (drm / "renderD128" / "device" / "vendor").write_text(maker + "\n")
+    monkeypatch.setattr("arrcli.gpu.DEV", dev)
+    monkeypatch.setattr("arrcli.gpu.DRM", drm)
+
+
+def test_install_leaves_the_card_alone_unless_asked(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    card(tmp_path, monkeypatch)
+    assert install(home, tmp_path, "movies") == 0
+    assert state(home)["gpu"] == ""
+    assert "/dev/dri" not in (home / "compose.yaml").read_text(encoding="utf-8")
+    assert "arr gpu on" in capsys.readouterr().out
+
+
+def test_install_with_gpu_auto_takes_the_card_of_the_server(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card(tmp_path, monkeypatch)
+    assert install(home, tmp_path, "movies,tdarr", "--gpu", "auto") == 0
+    assert state(home)["gpu"] == "intel"
+    assert "/dev/dri:/dev/dri" in (home / "compose.yaml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "packages, wanted", [("movies", "amd"), ("audiobooks", "intel"), ("audiobooks", "auto")]
+)
+def test_install_refuses_a_card_that_would_do_nothing(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch, packages: str,
+    wanted: str,
+) -> None:  # fmt: skip
+    """Not in this server, or nothing installed that converts video."""
+    card(tmp_path, monkeypatch)
+    assert install(home, tmp_path, packages, "--gpu", wanted) == 1
+    assert not (home / "arr.json").exists()
+
+
+def test_install_with_a_terminal_asks_about_the_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    card(tmp_path, monkeypatch)
+    asked: List[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "")
+    place = Home(tmp_path / "arr")
+    ctx = Context(place, Console(interactive=True), Docker(place))
+    chosen = State(packages=["movies"])
+    install_module.pick_gpu(ctx, chosen, "")
+    assert chosen.gpu == "intel" and "Intel" in asked[0]
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+    install_module.pick_gpu(ctx, chosen, "")
+    assert chosen.gpu == ""
+
+
+def test_gpu_on_and_off(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert install(home, tmp_path, "movies,tdarr") == 0
+    card(tmp_path, monkeypatch)
+    calls.compose.clear()
+    assert run(home, "gpu", "on", "--no-apply") == 0
+    assert state(home)["gpu"] == "intel" and calls.compose == []
+    compose_file = home / "compose.yaml"
+    assert "/dev/dri:/dev/dri" in compose_file.read_text(encoding="utf-8")
+    assert run(home, "gpu", "off", "--no-apply") == 0
+    assert state(home)["gpu"] == ""
+    assert "/dev/dri" not in compose_file.read_text(encoding="utf-8")
+
+
+def test_gpu_on_switches_jellyfin_over_and_off_switches_it_back(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert install(home, tmp_path, "movies") == 0
+    card(tmp_path, monkeypatch)
+    database = home / "config/jellyfin/data/data/jellyfin.db"
+    with FakeJellyfin(database) as jellyfin:
+        jellyfin.person("admin", "password")
+        jellyfin.make_key("arr")
+        monkeypatch.setattr("arrcli.gpucli.jellyfin_url", lambda: jellyfin.url)
+        calls.compose.clear()
+        assert run(home, "gpu", "on") == 0
+        assert ("up", "-d", "jellyfin") in calls.compose  # nothing else starts again
+        assert jellyfin.encoding["HardwareAccelerationType"] == "qsv"
+        assert run(home, "gpu", "off") == 0
+        assert jellyfin.encoding["HardwareAccelerationType"] == "none"
+
+
+def test_gpu_on_says_where_to_click_when_jellyfin_is_not_arrs(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    assert install(home, tmp_path, "movies") == 0
+    card(tmp_path, monkeypatch)
+    capsys.readouterr()
+    assert run(home, "gpu", "on") == 0  # no key in Jellyfin's database
+    assert "Hardwarebeschleunigung" in capsys.readouterr().out
+
+
+def test_gpu_on_needs_a_card_and_something_that_converts(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    assert install(home, tmp_path, "movies") == 0
+    assert run(home, "gpu", "on") == 1
+    assert "grafikkarte.md" in capsys.readouterr().err
+    card(tmp_path, monkeypatch)
+    assert run(home, "gpu", "on", "nvidia") == 1
+    other = tmp_path / "books"
+    assert install(other, tmp_path, "audiobooks") == 0
+    assert run(other, "gpu", "on") == 1
+    assert state(home)["gpu"] == ""
+
+
+def test_gpu_status_says_what_the_server_has(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    assert install(home, tmp_path, "movies") == 0
+    card(tmp_path, monkeypatch, "0x1002")
+    capsys.readouterr()
+    assert run(home, "gpu") == 0
+    said = capsys.readouterr().out
+    assert "AMD" in said and "aus" in said and "arr gpu on" in said
+
+
+def test_adding_tdarr_points_at_an_unused_card(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    assert install(home, tmp_path, "movies") == 0
+    card(tmp_path, monkeypatch)
+    capsys.readouterr()
+    assert run(home, "add", "tdarr") == 0
+    said = capsys.readouterr().out
+    assert "arr gpu on" in said and "http://" in said
+
+
+def test_credentials_show_the_login_of_tdarr(
+    home: Path, tmp_path: Path, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert install(home, tmp_path, "movies,tdarr") == 0
+    env = envfile.read(home / ".env")
+    capsys.readouterr()
+    assert run(home, "credentials") == 0
+    said = capsys.readouterr().out
+    assert f"tdarr: Benutzer admin  Passwort {env['TDARR_PASSWORD']}" in said
+    assert env["TDARR_API_KEY"] not in said
+    assert run(home, "credentials", "--show-keys") == 0
+    assert env["TDARR_API_KEY"] in capsys.readouterr().out
+
+
+def test_connect_enters_tdarr_into_filmarr(home: Path, tmp_path: Path, calls: Calls) -> None:
+    assert install(home, tmp_path, "movies,filmarr,tdarr") == 0
+    calls.logs_text = "setup code: SETUP-1234\n"
+    with FakeApp("filmarr") as filmarr:
+        assert run(home, "connect", "tdarr", "filmarr", "--filmarr-url", filmarr.url) == 0
+        (row,) = filmarr.connections
+    assert row["kind"] == "tdarr" and row["base_url"] == "http://tdarr:8266"
+    assert row["api_key"] == envfile.read(home / ".env")["TDARR_API_KEY"]
+
+
+def test_gpu_off_again_still_puts_jellyfin_right(
+    home: Path, tmp_path: Path, calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a move to a server without a card, Jellyfin's own setting still names one."""
+    assert install(home, tmp_path, "movies") == 0
+    with FakeJellyfin(home / "config/jellyfin/data/data/jellyfin.db") as jellyfin:
+        jellyfin.person("admin", "password")
+        jellyfin.make_key("arr")
+        jellyfin.encoding["HardwareAccelerationType"] = "qsv"
+        monkeypatch.setattr("arrcli.gpucli.jellyfin_url", lambda: jellyfin.url)
+        assert run(home, "gpu", "off") == 0
+        assert jellyfin.encoding["HardwareAccelerationType"] == "none"

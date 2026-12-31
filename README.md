@@ -49,6 +49,7 @@ git clone https://github.com/Opa3/arr.git /opt/arr-cli && sudo /opt/arr-cli/inst
 | `requests` | Seerr (braucht `movies` oder `series`) |
 | `audioarr` | AudioARR (braucht `audiobooks`) |
 | `filmarr` | Filmarr (braucht `movies` oder `series`) |
+| `tdarr` | Tdarr: rechnet Filme und Serien im Hintergrund in ein kleineres Format um (braucht `movies` oder `series`, [mehr](docs/grafikkarte.md)) |
 | `usenet` | SABnzbd |
 | `vpn` | gluetun: qBittorrent, Prowlarr und Mousehole laufen im VPN; welche Dienste noch (bis hin zu allen), wählst du bei der Installation oder mit `arr vpn` und `v` in der Oberfläche |
 | `mam` | Mousehole: hält die Adresse bei MyAnonamouse aktuell (braucht `audiobooks`) |
@@ -91,6 +92,8 @@ Ohne Fragen: `sudo ./install.sh -y --packages audiobooks,movies,requests --media
 - `arr updater status | on | off`: AudioARR und Filmarr aus der App heraus aktualisieren, mit
   Sicherung und Rückweg, ohne ihnen Docker-Zugang zu geben; `arr update audioarr` macht dasselbe
   von Hand
+- `arr gpu status | on | off`: Jellyfin und Tdarr rechnen Videos mit der [Grafikkarte](docs/grafikkarte.md)
+  um (Intel, AMD, NVIDIA)
 - `arr custom list | edit | example`: eigene Dienste in `compose.custom.yaml`
 
 `arr --help` zeigt sie mit Beispielen.

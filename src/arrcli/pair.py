@@ -346,6 +346,9 @@ class Member:
     """PUID and PGID: whom the files on the NAS belong to. The same on both servers."""
     nas: Dict[str, str] = field(default_factory=dict)
     """``State.nas`` of this server."""
+    gpu: Optional[str] = None
+    """``State.gpu`` as a person chose it on this server; ``None``: nobody did, it follows the
+    other one as far as this server has such a card."""
 
     @property
     def seal(self) -> Seal:

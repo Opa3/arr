@@ -1359,3 +1359,24 @@ def test_n_can_be_left_without_doing_anything(
     app, screen = make(installed, ["ESC"])
     app.handle("n")
     assert actions == [] and screen.outside_runs == 0
+
+
+# --- the graphics card (key t) ------------------------------------------------------------------
+
+
+def test_t_switches_the_graphics_card_on_and_off(
+    installed: Context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    actions: List[str] = []
+    monkeypatch.setattr(tui.gpucli, "cmd_gpu", lambda ctx, a: actions.append(a.action))
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    app, screen = make(installed, ["2", "2", "ESC"])
+    app.draw()
+    assert "t Grafikkarte" in screen.text()
+    app.handle("t")
+    state = installed.home.load_state()
+    state.gpu = "intel"
+    installed.home.save_state(state)
+    app.handle("t")
+    app.handle("t")
+    assert actions == ["on", "off"] and screen.outside_runs == 2

@@ -37,6 +37,7 @@ from arrcli import (
     backupcli,
     files,
     gate,
+    gpu,
     install,
     monitor,
     nas,
@@ -486,6 +487,7 @@ def _adapt(job: Job, index: Index) -> None:
     ctx, home, member = job.ctx, job.ctx.home, job.member
     state, env = home.load_state(), home.env()
     state.nas = dict(member.nas)
+    _adapt_card(job, state)
     for key in gate.OWN:
         env.pop(key, None)
     env.update(member.own)
@@ -507,6 +509,27 @@ def _adapt(job: Job, index: Index) -> None:
     install.ensure_folders(ctx, state, env)
     install.check_compose(ctx)
     _listeners(job, state)
+
+
+def _adapt_card(job: Job, state: State) -> None:
+    """``state`` comes from the other server, and so do Jellyfin's settings. The graphics card is
+    this server's own: say what Jellyfin has to be switched to if that differs."""
+    theirs, member = state.gpu, job.member
+    wanted = theirs if member.gpu is None else member.gpu
+    card = gpu.for_this_server(wanted)
+    state.gpu = card
+    if card != wanted:  # a device that is not there would keep Jellyfin from starting
+        instead = f"nimmt hier die {gpu.TITLES[card]}-Grafik" if card else "startet hier ohne"
+        why = (
+            f"Die {gpu.TITLES[wanted]}-Grafik des anderen Servers gibt es hier nicht: "
+            f"Jellyfin {instead}."
+        )
+    elif card != theirs:
+        why = "Jellyfin bringt die Einstellung zur Grafikkarte vom anderen Server mit."
+    else:
+        return
+    how = f"on {card}" if card else "off"
+    job.note(f"{why} Nach einer Übernahme Jellyfin umstellen: sudo arr gpu {how}")
 
 
 def _listeners(job: Job, state: State) -> None:

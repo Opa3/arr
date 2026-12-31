@@ -130,6 +130,8 @@ class FakeApp(FakeServer):
         self.connections: List[Dict[str, Any]] = []
         self.libraries: List[Dict[str, Any]] = []
         self.test_ok = True
+        self.unknown_kinds: set = set()
+        """Connections that this version does not have yet (it answers 422, as FastAPI does)."""
 
     def _new_key(self) -> str:
         self.keys_made += 1
@@ -205,6 +207,8 @@ class FakeApp(FakeServer):
         if not rest and method == "GET":
             return 200, [self._row(c) for c in self.connections], {}
         if not rest and method == "POST":
+            if body["kind"] in self.unknown_kinds:
+                return 422, {"detail": [{"loc": ["body", "kind"], "msg": "unknown"}]}, {}
             if any(c["kind"] == body["kind"] for c in self.connections):
                 return 409, {"detail": "exists"}, {}
             row = {"id": len(self.connections) + 1, **body}
@@ -613,6 +617,18 @@ class FakeJellyfin(FakeServer):
         self.keys: List[Dict[str, str]] = []
         self.libraries: List[Dict[str, Any]] = []
         self.scans = 0
+        self.encoding: Dict[str, Any] = {
+            "HardwareAccelerationType": "none",
+            "VaapiDevice": "/dev/dri/renderD128",
+            "QsvDevice": "",
+            "EnableHardwareEncoding": False,
+            "HardwareDecodingCodecs": ["h264", "vc1"],
+            "EnableDecodingColorDepth10Hevc": False,
+            "EnableDecodingColorDepth10Vp9": False,
+            "EnableTonemapping": False,
+            "EnableVppTonemapping": False,
+            "EncodingThreadCount": -1,
+        }
 
     def person(self, user: str, password: str) -> None:
         """Somebody goes through the setup in the browser."""
@@ -665,6 +681,11 @@ class FakeJellyfin(FakeServer):
             return 200, self._offered(query["libraryContentType"]), {}
         if route == "GET /Library/VirtualFolders":
             return 200, self.libraries, {}
+        if route == "GET /System/Configuration/encoding":
+            return 200, self.encoding, {}
+        if route == "POST /System/Configuration/encoding":
+            self.encoding = body
+            return 204, None, {}
         if route == "POST /Library/VirtualFolders":
             if query["paths"] not in self.folders:
                 return 400, "The specified path does not exist.", {}

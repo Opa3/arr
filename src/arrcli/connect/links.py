@@ -20,7 +20,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from arrcli import firstrun
 from arrcli.catalog import SERVICES
-from arrcli.connect import logins, setup, written
+from arrcli.connect import hwaccel, logins, setup, written
 from arrcli.connect.keys import Found
 from arrcli.connect.managed import sabnzbd_category
 from arrcli.connect.servarr import Servarr, explain, fields_of, fill, norm_url, tag_id
@@ -54,7 +54,7 @@ CLIENTS = {"qbittorrent": "QBittorrent", "sabnzbd": "Sabnzbd"}
 FLARESOLVERR_TAG = "flaresolverr"
 LOGIN = "Anmeldung"
 ACCOUNT = "Konto"
-SETUP_KINDS = ("login", "account", "libraries", "unpackerr", "recyclarr")
+SETUP_KINDS = ("login", "account", "libraries", "hwaccel", "unpackerr", "recyclarr")
 """What arr only does in an installation of its own (``Options.logins``)."""
 READ_AT_START = ("unpackerr", "recyclarr")
 """Services without an API for their settings: arr writes their files (``written.py``), and they
@@ -81,6 +81,7 @@ def _service_links() -> List[Link]:
     links: List[Link] = [Link("", s, LOGIN, "login") for s in logins.SERVICES_WITH_LOGIN]
     for name in setup.LIBRARIES:
         links += [Link("", name, ACCOUNT, "account"), Link("", name, "Bibliotheken", "libraries")]
+    links += [Link("", "jellyfin", "Grafikkarte", "hwaccel")]
     # After the libraries of Jellyfin, which Seerr reads, and before what goes into Seerr.
     links += [Link("jellyfin", "seerr", LOGIN, "seerr_setup")]
     links += [Link("", a, "Stammordner", "root_folder") for a in ARRS]
@@ -100,7 +101,7 @@ APP_SOURCES = {
     "audioarr": ["prowlarr", "sabnzbd", "qbittorrent", "audiobookshelf", "filmarr"],
     "filmarr": [
         "seerr", "radarr", "sonarr", "jellyfin", "bazarr", "prowlarr", "sabnzbd", "qbittorrent",
-        "audioarr",
+        "audioarr", "tdarr",
     ],
 }  # fmt: skip
 
@@ -134,6 +135,8 @@ def selected(options: Options) -> List[Link]:
         if link.target not in options.installed:
             continue
         if link.kind in SETUP_KINDS and not options.logins:
+            continue
+        if link.kind == "hwaccel" and not options.gpu:
             continue
         if link.source and link.source not in options.installed:
             continue
@@ -429,6 +432,50 @@ def libraries(net: Net, link: Link) -> None:
     except HttpError as error:
         return net.error(link, error)
     net.say(link, "done", f"angelegt: {_in_words(missing)}.")
+
+
+def graphics_card(net: Net, link: Link) -> None:
+    """Let Jellyfin convert on the card that its container has. What a person chose there
+    themselves stays (``--force`` sets it)."""
+    name, options = link.target, net.options
+    where = "Dashboard → Wiedergabe → Transkodierung → Hardwarebeschleunigung"
+    wanted = hwaccel.TYPES[options.gpu]
+    if name in options.planned:
+        return net.say(link, "todo", f"würde {hwaccel.NAMES[wanted]} einschalten (Trockenlauf).")
+    item, url = net.item(name), net.control(name)
+    if not item.api_key:
+        if firstrun.answers(name, url) and firstrun.is_set_up(name, url):
+            return net.say(
+                link, "manual", f"das Konto ist von dir. Dort unter {where}: "
+                f"„{hwaccel.NAMES[wanted]}“.",
+            )  # fmt: skip
+        return net.say(link, "blocked", "dazu fehlt noch das Konto.")
+    jellyfin = setup.Jellyfin(url, item.api_key)
+    try:
+        have = hwaccel.current(jellyfin)
+        if have == wanted or (have != "none" and not options.force):
+            return net.say(
+                link, "already", f"ist schon eingestellt: {hwaccel.NAMES.get(have, have)}."
+            )
+        if options.dry_run:
+            return net.say(
+                link, "todo", f"würde {hwaccel.NAMES[wanted]} einschalten (Trockenlauf)."
+            )
+        abilities = _abilities(options)
+        hwaccel.switch_on(jellyfin, options.gpu, options.gpu_device, abilities)
+    except HttpError as error:
+        return net.error(link, error)
+    note = ""
+    if options.gpu != "nvidia" and not hwaccel.read_vainfo(abilities)[0]:
+        note = (
+            " Welche Formate die Karte kann, ließ sich nicht abfragen: bitte dort unter "
+            f"{where} prüfen."
+        )
+    net.say(link, "done", f"{hwaccel.NAMES[wanted]} eingeschaltet.{note}")
+
+
+def _abilities(options: Options) -> str:
+    return options.vainfo(options.gpu_device) if options.vainfo else ""
 
 
 def _ebooks_have_a_place(options: Options, there: List[setup.Library]) -> None:
@@ -848,6 +895,7 @@ HANDLERS: Dict[str, Handler] = {
     "login": login,
     "account": account,
     "libraries": libraries,
+    "hwaccel": graphics_card,
     "seerr_setup": seerr_setup,
     "root_folder": root_folder,
     "download_client": download_client,

@@ -23,7 +23,7 @@ from arrcli.config import Home
 from arrcli.docker import Docker
 from arrcli.nas import EXTERN, NFS, SMB, Result
 from arrcli.ui import Console, UserError
-from test_cli import COMMON, Calls, calls, home, install, installed, run, state  # noqa: F401
+from test_cli import COMMON, Calls, calls, card, home, install, installed, run, state  # noqa: F401
 from test_nas import PASSWORD, FakeSystem, system  # noqa: F401
 
 OLD, NEW = "192.168.1.20", "192.168.1.30"
@@ -833,3 +833,28 @@ def test_an_older_backup_does_not_have_the_login(
     # A manifest that says there was none: a share for guests.
     plan = nascli.plan_from_backup(ctx, arguments, share, {"login": False}, "")  # type: ignore[arg-type]
     assert plan.user == ""
+
+
+@pytest.mark.parametrize("there, expected", [("", ""), ("0x8086", "intel"), ("0x1002", "amd")])
+def test_a_move_takes_the_graphics_card_only_as_far_as_the_new_server_has_one(
+    new: Callable[..., Tuple[int, Path]], old: Path, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], there: str, expected: str,
+) -> None:  # fmt: skip
+    """A device that is not there would keep Jellyfin from starting."""
+    card(tmp_path / "old-card", monkeypatch)
+    assert run(old, "gpu", "on", "--no-apply") == 0
+    nothing = tmp_path / "no-card"
+    monkeypatch.setattr("arrcli.gpu.DEV", nothing)
+    monkeypatch.setattr("arrcli.gpu.DRM", nothing)
+    if there:
+        card(tmp_path / "new-card", monkeypatch, there)
+    media = tmp_path / "new" / "media"
+    (media / "books" / "A Book").mkdir(parents=True)
+    capsys.readouterr()
+    code, home = new("--media-dir", str(media))
+    assert code == 0, capsys.readouterr().err
+    assert state(home)["gpu"] == expected
+    text = (home / "compose.yaml").read_text(encoding="utf-8")
+    assert ("/dev/dri" in text) == bool(expected)
+    said = capsys.readouterr()
+    assert ("Intel-Grafik" in said.out + said.err) == (expected != "intel")

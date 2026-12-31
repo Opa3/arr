@@ -401,3 +401,43 @@ def test_link_apps_needs_both() -> None:
 
 def _unused(_value: Optional[object] = None) -> None:  # keep the import list honest
     return None
+
+
+# --- Tdarr ---------------------------------------------------------------------------------------
+
+
+def _with_tdarr(config_root: Path, apps: Dict[str, FakeApp], **kw: Any) -> wire.Options:
+    installed = ["filmarr", "radarr", "tdarr"]
+    return _options(config_root, apps, installed=installed, tdarr_api_key="tapi_secret", **kw)
+
+
+def test_filmarr_learns_about_tdarr_with_the_key_of_the_installation(
+    config_root: Path, apps: Dict[str, FakeApp]
+) -> None:
+    store = Store()
+    options = _with_tdarr(config_root, apps)
+    report = wire.run(options, store.secret_store(), _logs(apps), ["filmarr"])
+    rows = {c["kind"]: c for c in apps["filmarr"].connections}
+    assert rows["tdarr"]["base_url"] == "http://tdarr:8266"
+    assert rows["tdarr"]["api_key"] == "tapi_secret"
+    assert "tapi_secret" not in "\n".join(line.text for line in report.lines)
+
+
+def test_tdarr_in_the_tunnel_is_entered_at_gluetun(
+    config_root: Path, apps: Dict[str, FakeApp]
+) -> None:
+    options = _with_tdarr(config_root, apps, tunnelled=["tdarr"])
+    wire.run(options, Store().secret_store(), _logs(apps), ["filmarr"])
+    rows = {c["kind"]: c for c in apps["filmarr"].connections}
+    assert rows["tdarr"]["base_url"] == "http://gluetun:8266"
+
+
+def test_a_filmarr_that_does_not_know_tdarr_yet_is_no_failure(
+    config_root: Path, apps: Dict[str, FakeApp]
+) -> None:
+    apps["filmarr"].unknown_kinds = {"tdarr"}
+    options = _with_tdarr(config_root, apps)
+    report = wire.run(options, Store().secret_store(), _logs(apps), ["filmarr"])
+    assert not report.failed, [line.text for line in report.lines]
+    assert any("arr update filmarr" in line.text for line in report.lines)
+    assert [c["kind"] for c in apps["filmarr"].connections] == ["radarr"]
