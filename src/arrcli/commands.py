@@ -474,18 +474,22 @@ def notes_extras(state: State, ip: str, names: Optional[List[str]] = None) -> Li
             f"dahin kann es jeder im Netz tun) und qBittorrent als Instanz eintragen: {url}"
         )
     if "tdarr" in names:
-        steered = (
-            " Filmarr steuert es, sobald deine Version Tdarr kennt: `arr connect filmarr` trägt "
-            "es dort ein."
-            if "filmarr" in services
-            else ""
-        )
-        notes.append(
+        login = (
             f"Tdarr (http://{ip}:{SERVICES['tdarr'].published_port}, Benutzer admin, Passwort: "
-            "arr credentials) tut nichts, bis du dort Bibliotheken und Abläufe anlegst: Filme "
-            "liegen unter /data/movies, Serien unter /data/tv, Zwischendateien unter /temp."
-            + steered
+            "arr credentials)"
         )
+        if "filmarr" in services:
+            notes.append(
+                f"{login}: Filmarr steuert es, ab Version 0.9.0 (ein älteres: `arr update "
+                "filmarr`, dann `arr connect filmarr`). Einschalten in Filmarr unter "
+                "Einstellungen → Verkleinern; eigene Bibliotheken auf dieselben Ordner legst du "
+                "in Tdarr nicht an."
+            )
+        else:
+            notes.append(
+                f"{login} tut nichts, bis du dort Bibliotheken und Abläufe anlegst: Filme liegen "
+                "unter /data/movies, Serien unter /data/tv, Zwischendateien unter /temp."
+            )
     if "unpackerr" in names:
         notes.append(
             "Unpackerr entpackt, was Radarr und Sonarr als RAR-Archiv aus einem Torrent bekommen; "
