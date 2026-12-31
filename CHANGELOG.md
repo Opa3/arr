@@ -4,6 +4,10 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+## [0.7.0] - 2026-12-31
+
+Grafikkarte für Jellyfin und Tdarr. Neue Installationen starten mit AudioARR 0.18.1 und Filmarr 0.9.0.
+
 ### Neu
 
 - **Grafikkarte**: `sudo arr gpu on` gibt Jellyfin und Tdarr die Grafikkarte, auch die im Prozessor
@@ -12,8 +16,8 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
   die Karte (Umzug, zweiter Server) starten die Dienste ohne sie. Alles dazu:
   [Grafikkarte und Tdarr](docs/grafikkarte.md).
 - **Tdarr** als Paket (`arr add tdarr`): rechnet Filme und Serien im Hintergrund in ein kleineres
-  Format um, mit Anmeldung ab dem ersten Start. `arr connect` trägt es in Filmarr ein, ab der Version,
-  die Tdarr kennt.
+  Format um, mit Anmeldung ab dem ersten Start. `arr connect` trägt es in Filmarr ein (ab Filmarr
+  0.9.0), das damit große Filme und Serien verkleinern kann.
 
 ## [0.6.0] - 2026-12-24
 

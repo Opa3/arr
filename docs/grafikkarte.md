@@ -81,10 +81,12 @@ weniger umgerechnet werden.
 - Oberfläche: `http://<Server>:8265`, Benutzer `admin`, Passwort aus `sudo arr credentials`.
 - Die Filme liegen dort unter `/data/movies`, die Serien unter `/data/tv`, Zwischendateien unter
   `/temp` (auf dem Server: `transcode` im Medienordner).
-- **Tdarr tut nichts, bis du Bibliotheken und Abläufe anlegst.** Ein Ablauf kann die Originale
-  ersetzen, das lässt sich nicht zurücknehmen: erst an ein paar Dateien ausprobieren.
-- Mit Filmarr: `sudo arr connect filmarr` trägt Tdarr dort ein, sobald deine Version von Filmarr
-  es kennt.
+- **Mit Filmarr (ab 0.9.0):** `sudo arr connect filmarr` trägt Tdarr dort ein. Was umgerechnet wird,
+  stellst du in Filmarr unter **Einstellungen → Verkleinern** ein, von Haus aus ist es aus. Filmarr
+  legt seine Bibliotheken in Tdarr selbst an; eigene auf dieselben Ordner legst du dann nicht an.
+  Alles dazu: [Verkleinern](https://github.com/Opa3/Filmarr/blob/main/docs/verkleinern.md).
+- **Ohne Filmarr** tut Tdarr nichts, bis du dort Bibliotheken und Abläufe anlegst.
+- Ein ersetztes Original lässt sich nicht zurückholen: erst an ein paar Dateien ausprobieren.
 - Es arbeitet an einer Datei auf der Grafikkarte und an einer auf dem Prozessor, ohne Karte nur an
   einer auf dem Prozessor.
 
