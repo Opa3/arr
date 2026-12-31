@@ -1,9 +1,11 @@
-"""Versions that a new installation starts with.
+"""Which version of AudioARR and Filmarr arr takes: the newest release each app has published on
+GitHub. So a new release of an app needs nothing new in arr.
 
-AudioARR and Filmarr are pinned to a fixed release on purpose (never ``main``, never
-``latest``): an update is a decision, made with ``arr update --audioarr X.Y.Z``. Bump the two
-numbers when the apps publish a release that arr has been tried with.
+``.env`` of an installation still holds a number, never ``latest``: arr has to know what runs, to
+go back to it when an update goes wrong. ``arr update`` moves it on (``safeupdate.py``). Whoever
+names a version (``arr update --audioarr X.Y.Z``) keeps the app there (``State.fixed``).
 """
 
-AUDIOARR_VERSION = "0.19.0"
-FILMARR_VERSION = "0.10.0"
+FALLBACK = {"audioarr": "0.20.0", "filmarr": "0.11.0"}
+"""Only for the case that GitHub does not answer while a new installation is set up. It needs no
+care: the next ``arr update`` brings the newest."""

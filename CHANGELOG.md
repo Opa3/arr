@@ -4,6 +4,15 @@ Das Format folgt [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unveröffentlicht]
 
+### Geändert
+
+- AudioARR und Filmarr: `arr` nimmt jetzt immer ihr neuestes Release. Eine neue Installation fragt
+  GitHub danach, und `sudo arr update` bringt beide dorthin, mit Sicherung der Einstellungen und zurück
+  zur alten Version, wenn die neue nicht läuft. Für ein Release der Apps braucht es kein neues `arr`
+  mehr. Wer eine Version nennt (`arr update --audioarr X.Y.Z`), bleibt auf ihr, bis
+  `arr update audioarr` sie wieder löst. Wer schon vorher eine Version von Hand gesetzt hat und dort
+  bleiben will, nennt sie nach `arr self-update` noch einmal; sonst bringt `arr update` die neueste.
+
 ## [0.7.1] - 2026-12-31
 
 Neue Installationen starten mit AudioARR 0.19.0 und Filmarr 0.10.0.

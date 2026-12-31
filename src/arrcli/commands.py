@@ -314,6 +314,7 @@ def cmd_install(ctx: Context, a: argparse.Namespace) -> int:
         c.say("Abgebrochen.")
         return 1
 
+    install.pick_versions(ctx, state, settings)
     env = prepare.default_env(state, home, settings, str(media), puid, pgid, tz)
     if state.vpn_enabled:
         install.ask_vpn(
@@ -714,6 +715,17 @@ def _update_apps(ctx: Context, a: argparse.Namespace) -> int:
     if not c.confirm("Jetzt aktualisieren?", default=c.interactive):
         c.say("Abgebrochen.")
         return 1
+    return _update_safely(ctx, names, wanted)
+
+
+def _update_safely(
+    ctx: Context, names: List[str], wanted: Dict[str, str], named: bool = True
+) -> int:
+    """One app after the other: copy of its settings, the new version, and back if it does not
+    run. ``wanted``: the version the person named, else the newest. ``named`` False: the person
+    did not name the apps (plain ``arr update``). Then it is no failure if there is nothing to be
+    had right now, or if an app has an image of its own."""
+    c = ctx.console
     seen: List[Tuple[str, str]] = []
 
     def report(job: safeupdate.Job) -> None:
@@ -727,8 +739,9 @@ def _update_apps(ctx: Context, a: argparse.Namespace) -> int:
         if cut_off:
             c.warn(f"Ein früheres Update von {cut_off.title}: {cut_off.words()}")
         for name in names:
+            asked = wanted.get(name, "").lstrip("v")
             try:
-                job = safeupdate.update(ctx, name, wanted[name].lstrip("v"), report=report)
+                job = safeupdate.update(ctx, name, asked, report=report)
             except KeyboardInterrupt:
                 c.warn("Unterbrochen. arr stellt den Stand von vorher wieder her …")
                 stopped = safeupdate.recover(ctx, report)
@@ -736,8 +749,17 @@ def _update_apps(ctx: Context, a: argparse.Namespace) -> int:
                 return 130
             if job.state == "done":
                 c.ok(job.words())
-            elif job.code == "not_newer" and not wanted[name]:
+                safeupdate.hold(ctx.home, name, bool(asked))
+            elif job.code == "not_newer" and not asked:
                 c.ok(f"{job.title} {job.old} ist schon die neueste Version, die du haben kannst.")
+                safeupdate.hold(ctx.home, name, False)
+            elif job.code == "custom_image" and not named:
+                c.say(f"{job.title} bleibt, wie es ist: sein Image steht fest ({job.detail}).")
+            elif job.code in ("github_unreachable", "image_missing") and not named:
+                c.warn(
+                    f"{job.title} bleibt auf {job.old}. {safeupdate.WORDS[job.code]} Später noch "
+                    f"einmal: arr update {name}"
+                )
             else:
                 failed = True
                 c.fail(f"{job.title}: {job.words()}")
@@ -752,21 +774,27 @@ def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
     c = ctx.console
     gate.require_open(ctx.home.path)
     state, env = _load(ctx)
-    changes = {"AUDIOARR_VERSION": a.audioarr, "FILMARR_VERSION": a.filmarr}
-    for key, value in changes.items():
+    apps = updatable(state.services())
+    for name, value in (("audioarr", a.audioarr), ("filmarr", a.filmarr)):
         if value:
             if not VERSION_PATTERN.match(value):
                 raise UserError(f"„{value}“ ist keine Version wie 1.2.3.")
-            env[key] = value
-    for name, key in (("audioarr", "AUDIOARR_VERSION"), ("filmarr", "FILMARR_VERSION")):
-        if name in state.services():
-            c.say(f"{SERVICES[name].title}: {env.get(key)}")
-    apps = [SERVICES[n].title for n in ("audioarr", "filmarr") if n in state.services()]
+            env[SERVICES[name].version_env] = value
+            if name in apps and name not in state.fixed:
+                state.fixed.append(name)  # the person wants this one: it stays
+    newest = [n for n in apps if n not in state.fixed]
+    for name in apps:
+        title, version = SERVICES[name].title, env.get(SERVICES[name].version_env)
+        if name in newest:
+            c.say(f"{title}: {version}, danach die neueste Version (mit Sicherung und Rückweg)")
+        else:
+            c.say(f"{title}: bleibt auf {version} (feste Version). Neueste: arr update {name}")
+    titles = [SERVICES[n].title for n in apps]
     c.warn(
         "Neue Versionen können Daten umbauen. Vorher sichern: arr backup <Ordner>."
         + (
-            f" Die Hinweise zu den Versionen stehen im CHANGELOG von {' und '.join(apps)}."
-            if apps
+            f" Die Hinweise zu den Versionen stehen im CHANGELOG von {' und '.join(titles)}."
+            if titles
             else ""
         )
     )
@@ -781,10 +809,12 @@ def cmd_update(ctx: Context, a: argparse.Namespace) -> int:
         ctx.docker.compose("up", "-d")
         install.wait_for_containers(ctx, state.services(), seconds=90)
     install.reload_proxy(ctx, state, changed)
-    c.ok("Aktualisiert.")
+    code = _update_safely(ctx, newest, {}, named=False) if newest else 0
+    if not code:
+        c.ok("Aktualisiert.")
     for text in firstrun.notes(state):
         c.warn(text)
-    return 0
+    return code
 
 
 def cmd_destroy(ctx: Context, a: argparse.Namespace) -> int:
@@ -946,6 +976,7 @@ def cmd_add(ctx: Context, a: argparse.Namespace) -> int:
         offered = proxy.offer_new(state, added)
         if offered:
             c.say(f"Wird auch unter eigenem Namen angeboten: {service_titles(offered)}")
+    install.pick_versions(ctx, state, env)
     env = prepare.refresh_env(state, ctx.home, env)
     if state.vpn_enabled and prepare.vpn_missing(state, env):
         install.ask_vpn(ctx, state, env, "", "")
@@ -1108,6 +1139,9 @@ def _config_set(ctx: Context, env: Dict[str, str], a: argparse.Namespace) -> Non
     if key in ("PUID", "PGID", "MEDIA_ROOT"):
         gate.require_single(ctx.home.path, f"ein anderer Wert für {key}")
     value = install.check_known_setting(key, value)
+    for name in updatable(list(SERVICES)):
+        if key == SERVICES[name].version_env:
+            safeupdate.hold(ctx.home, name, True)
     if key == "ARR_DOMAIN":
         value = proxy.normalize_host(value)  # a pasted address becomes the name
     if key == "ARR_PROXY_IP":
@@ -1184,6 +1218,9 @@ def cmd_config(ctx: Context, a: argparse.Namespace) -> int:
             raise UserError(f"Ohne {a.key} geht es nicht. Ändern: arr config set {a.key} WERT")
         del env[a.key]
         ctx.home.save_env(env)
+        for name in updatable(list(SERVICES)):
+            if a.key == SERVICES[name].version_env:
+                safeupdate.hold(ctx.home, name, False)
         c.ok(f"{a.key} entfernt. Übernehmen: arr config apply")
         return 0
     # regenerate, apply: write the files again from arr.json and .env; apply also restarts

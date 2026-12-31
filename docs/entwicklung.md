@@ -142,12 +142,16 @@ ein eigener Runner dürfte keinen Code aus Pull Requests von Fremden ausführen.
 
 ## Wenn AudioARR oder Filmarr ein neues Release bekommt
 
-Die Versionen stehen in `src/arrcli/versions.py` (Vorgabe für neue Installationen) und in
-`.env` jeder Installation (`arr update --audioarr X.Y.Z --filmarr X.Y.Z`). Nach einem Release der
-Apps `versions.py` anheben, im `CHANGELOG.md` vermerken. Die Schnittstellen, die `arr` benutzt
-(`/api/v1/auth/*`, `/api/v1/settings/*`, `/api/v1/connections`), sind in den Anleitungen der Apps
-beschrieben; ändern sie sich, passt `connect/apps.py` und `connect/wire.py` an und `tests/fakes.py`
-mit.
+Dann ist in `arr` nichts zu tun. Die Installation fragt GitHub nach dem neuesten Release
+(`prepare.newest_version`), `arr update` holt es (`safeupdate.py`), und in `.env` steht die Nummer, die
+läuft. Wer eine Version nennt, hält die App dort fest (`State.fixed` in `arr.json`).
+`versions.FALLBACK` gilt nur, wenn GitHub bei einer Installation nicht antwortet, und muss nicht
+gepflegt werden.
+
+Die Schnittstellen, die `arr` benutzt (`/api/v1/auth/*`, `/api/v1/settings/*`, `/api/v1/connections`),
+sind in den Anleitungen der Apps beschrieben. Ändern sie sich, passt `connect/apps.py` und
+`connect/wire.py` an und `tests/fakes.py` mit, und zwar **bevor** das Release der App erscheint: neue
+Installationen bekommen es sofort.
 
 ## Der Update-Knopf der Apps
 

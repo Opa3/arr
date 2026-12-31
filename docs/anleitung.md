@@ -337,7 +337,8 @@ sie in der Firewall des Anbieters und lass nur offen, was hinein soll (80 und 44
 Alle Container hängen in einem Docker-Netz `arr_network` (Vorgabe `172.29.60.0/24`, in `.env`
 unter `ARR_SUBNET` änderbar) und sind dort unter ihrem Namen erreichbar: AudioARR spricht Radarr
 als `http://radarr:7878` an. Die Images kommen von den Projekten selbst oder von LinuxServer.io
-(`:latest`); AudioARR und Filmarr von `ghcr.io/opa3/…` in der Version aus `.env`.
+(`:latest`); AudioARR und Filmarr von `ghcr.io/opa3/…` in der Version aus `.env` (bei der
+Installation die neueste).
 
 ### Radarr und Sonarr für 4K
 
@@ -426,7 +427,7 @@ oder die Taste `p` in der Oberfläche). Bazarr für Untertitel gehört schon zu 
   startet die Container damit neu. `arr` benutzt die gepflegte Abspaltung
   `ghcr.io/nicholas-fedor/watchtower` (das Original läuft mit neuen Docker-Versionen nicht mehr
   zuverlässig) und setzt bei jedem Dienst ein Etikett: **ausgenommen sind AudioARR und Filmarr**
-  (ihre Version steht fest in `.env`, `arr update --audioarr X.Y.Z`), **gluetun** (die Dienste
+  (sie holt `arr update`, mit Sicherung und Rückweg), **gluetun** (die Dienste
   im Tunnel hängen an seinem Netz) **und die Dienste, die mit Docker arbeiten** (siehe unten). Eigene
   Dienste in `compose.custom.yaml` bleiben unberührt.
 
@@ -488,7 +489,7 @@ Braucht einer deiner Dienste mehr, steht das in `compose.custom.yaml` (`cap_add`
 | `arr status` | zeigen, was läuft |
 | `arr logs [-f] [--tail N] [Dienst …]` | Logs |
 | `arr pull [Dienst …]` | neue Images laden, ohne etwas umzustellen |
-| `arr update [--audioarr X.Y.Z] [--filmarr X.Y.Z]` | Images laden und neu starten, auf Wunsch AudioARR und Filmarr auf eine Version stellen |
+| `arr update [--audioarr X.Y.Z] [--filmarr X.Y.Z]` | Images laden und neu starten, AudioARR und Filmarr auf die neueste Version; mit Versionsnummer bleiben sie auf dieser |
 | `arr update audioarr\|filmarr …` | nur diese App, auf die neueste Version, mit Sicherung und Rückweg, siehe [unten](#audioarr-und-filmarr-aktualisieren) |
 | `arr updater …` | der Update-Knopf in AudioARR und Filmarr: `status`, `on`, `off`, siehe [Per Knopf](#per-knopf-aus-der-app) |
 | `arr add Paket\|Dienst …` | dazunehmen, starten |
@@ -1239,9 +1240,9 @@ neue Images und startet neu. `arr pull` lädt nur vor, ohne etwas zu ändern.
 
 ### AudioARR und Filmarr aktualisieren
 
-Die beiden haben feste Versionen in `.env`, damit ein Update nicht überrascht. Was neu ist, steht in
-ihrem Änderungsprotokoll. So kommt eine App auf die neueste Version, oder mit `--audioarr 0.19.0` auf
-eine bestimmte neuere:
+`sudo arr update` bringt auch diese beiden auf ihr neuestes Release; `arr` selbst braucht dafür nichts
+Neues. In `.env` steht trotzdem immer eine Versionsnummer, damit `arr` weiß, wohin es zurück kann. Was
+neu ist, steht im Änderungsprotokoll der App. Nur eine App:
 
 ```bash
 sudo arr update audioarr
@@ -1261,8 +1262,18 @@ Alle anderen Dienste laufen weiter. Die letzten drei Kopien bleiben liegen. Fäl
 aus, bringt `sudo arr updater run` die App wieder in Ordnung; ist der Knopf eingeschaltet, geschieht
 das nach dem Neustart von selbst.
 
-`arr update --audioarr 0.19.0 --filmarr 0.10.0` (ohne den Namen einer App) stellt die Versionen und lädt
-zugleich alle anderen Dienste neu. Diesen Rückweg hat es nicht, deshalb vorher `arr backup`.
+### Auf einer Version bleiben oder zurückgehen
+
+```bash
+sudo arr update --audioarr 0.19.0
+```
+
+(ebenso `--filmarr`). Die App kommt auf diese Version und **bleibt** dort: `arr update` rührt sie nicht
+mehr an, bis du `sudo arr update audioarr` eingibst oder in der App auf „Jetzt aktualisieren“ drückst.
+Dasselbe tut `arr config set AUDIOARR_VERSION 0.19.0` (danach `arr config apply`). Auf diesem Weg gibt
+es keine Sicherung und keinen automatischen Rückweg, deshalb vorher `arr backup`. Eine ältere Version
+kommt nicht immer mit der Datenbank einer neueren zurecht; die Kopien von vor den letzten Updates
+liegen in `/opt/arr/updater/<App>/backups`.
 
 ### Per Knopf aus der App
 

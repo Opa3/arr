@@ -138,7 +138,8 @@ def status(ctx: Context) -> int:
         )
     for name, version in versions.items():
         c.say("")
-        c.say(f"{SERVICES[name].title} {version}")
+        held = "  (feste Version)" if name in state.fixed else ""
+        c.say(f"{SERVICES[name].title} {version}{held}")
         job = updater.last_job(ctx.home, name)
         if job:
             when = (job.finished_at or job.started_at).replace("T", " ").replace("Z", " UTC")

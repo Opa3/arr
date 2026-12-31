@@ -214,8 +214,8 @@ class Service:
     network_mode: str = ""
     """``host`` or ``none`` instead of the network of arr (no ports, no address)."""
     auto_update: bool = True
-    """Watchtower (if installed) updates it. Not the apps (their version is pinned: an update is
-    ``arr update``), not gluetun (a new gluetun cuts the tunnel of everything inside it) and not
+    """Watchtower (if installed) updates it. Not the apps (``.env`` holds their version: an update
+    is ``arr update``), not gluetun (a new gluetun cuts the tunnel of everything inside it) and not
     what works with Docker (``docker``): a bad image would be close to the server the next night."""
     gpu: bool = False
     """It converts video, and gets the graphics card once that is switched on (``arr gpu``)."""
@@ -225,7 +225,7 @@ class Service:
     settings: Tuple[Setting, ...] = ()
     releases: str = ""
     """The repository on GitHub whose releases are the versions of the image. Such a service has a
-    fixed version in ``.env`` (``version_env``) and can be updated by itself, with a copy of its
+    version number in ``.env`` (``version_env``) and can be updated by itself, with a copy of its
     settings and a way back (``safeupdate.py``), from its own web page too (``updater.py``)."""
 
     @property

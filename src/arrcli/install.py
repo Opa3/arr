@@ -9,7 +9,18 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from arrcli import backrest, compose, files, firstrun, gpu, prepare, providers, proxy, updater
+from arrcli import (
+    backrest,
+    compose,
+    files,
+    firstrun,
+    gpu,
+    prepare,
+    providers,
+    proxy,
+    updater,
+    versions,
+)
 from arrcli.catalog import (
     BACKREST,
     CADDY,
@@ -25,6 +36,7 @@ from arrcli.catalog import (
     service_titles,
     settings_of,
     tunnel_capable,
+    updatable,
 )
 from arrcli.config import Home, State, owner_of
 from arrcli.connect import written
@@ -679,6 +691,24 @@ def wait_for_containers(ctx: Context, names: List[str], seconds: int = 120) -> L
             return []
         time.sleep(3)
     return missing
+
+
+def pick_versions(ctx: Context, state: State, env: Dict[str, str]) -> None:
+    """The version each app starts with that has none in ``env`` yet: its newest release."""
+    for name in updatable(state.services()):
+        svc = SERVICES[name]
+        if env.get(svc.version_env):
+            continue
+        version = prepare.newest_version(name, ctx.docker.image_absent)
+        if version:
+            ctx.console.say(f"{svc.title}: neueste Version ist {version}")
+        else:
+            version = versions.FALLBACK[name]
+            ctx.console.warn(
+                f"GitHub sagt gerade nicht, was die neueste Version von {svc.title} ist: arr "
+                f"nimmt {version}. Die neueste holt später: sudo arr update {name}"
+            )
+        env[svc.version_env] = version
 
 
 def check_app_images(

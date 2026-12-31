@@ -140,7 +140,10 @@ def run(ctx: Context) -> List[Job]:
                 job = Job(app=name, new="", started_at=safeupdate.now())
                 done.append(safeupdate.finish(job, "failed", report, Stop("bad_request")))
                 continue
-            done.append(safeupdate.update(ctx, name, request["version"], request["id"], report))
+            job = safeupdate.update(ctx, name, request["version"], request["id"], report)
+            if job.state == "done":  # an admin wanted the newer one: no longer held
+                safeupdate.hold(home, name, False)
+            done.append(job)
     return done
 
 

@@ -51,3 +51,10 @@ def home(tmp_path: Path) -> Home:
 @pytest.fixture
 def ctx(home: Home) -> Context:
     return Context(home, Console(assume_yes=True), Docker(home))
+
+
+@pytest.fixture(autouse=True)
+def no_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nor GitHub and ghcr.io: a test that wants releases brings its own stand-in."""
+    monkeypatch.setenv("ARR_GITHUB_API", "http://127.0.0.1:9")
+    monkeypatch.setattr(Docker, "image_absent", lambda self, image: False)
